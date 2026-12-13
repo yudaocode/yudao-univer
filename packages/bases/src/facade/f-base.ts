@@ -92,6 +92,7 @@ import {
   FBasePermission,
   FBasePivotView,
   FBaseTable,
+  registerBaseFacadeResolver,
 } from './f-base-entities';
 
 export interface ICreateBaseSharedViewOptions
@@ -117,6 +118,19 @@ export interface IDuplicateBaseTableOptions {
   regenerateViewIds?: boolean;
 }
 
+const BASE_FACADE_BY_MODEL = new WeakMap<BaseUnitModel, FBase>();
+
+registerBaseFacadeResolver((model, commandService) => {
+  const cached = BASE_FACADE_BY_MODEL.get(model);
+  if (cached) return cached;
+  return new FBase(
+    model,
+    undefined as unknown as Injector,
+    commandService,
+    undefined as unknown as IUniverInstanceService
+  );
+});
+
 export class FBase extends FCoreBase {
   constructor(
     private readonly _baseModel: BaseUnitModel,
@@ -125,6 +139,9 @@ export class FBase extends FCoreBase {
     @IUniverInstanceService private readonly _instanceService: IUniverInstanceService
   ) {
     super();
+    if (this._injector || !BASE_FACADE_BY_MODEL.has(this._baseModel)) {
+      BASE_FACADE_BY_MODEL.set(this._baseModel, this);
+    }
   }
 
   override ensureNotDisposed(): void {
@@ -206,7 +223,7 @@ export class FBase extends FCoreBase {
   getTables(): FBaseTable[] {
     return this._baseModel
       .getTables()
-      .map((t) => new FBaseTable(this._baseModel, this._commandService, t.id));
+      .map((t) => new FBaseTable(this._baseModel, this._commandService, t.id, this));
   }
 
   getTable(tableId: string): IBaseTable | undefined {
@@ -217,20 +234,20 @@ export class FBase extends FCoreBase {
   getTableById(tableId: string): FBaseTable | null {
     const tbl = this._baseModel.getTable(tableId);
     if (!tbl) return null;
-    return new FBaseTable(this._baseModel, this._commandService, tableId);
+    return new FBaseTable(this._baseModel, this._commandService, tableId, this);
   }
 
   getTableByName(displayName: string): FBaseTable | null {
     const trimmed = displayName.trim();
     const tbl = this._baseModel.getTables().find((t) => t.name === trimmed || t.name === displayName);
     if (!tbl) return null;
-    return new FBaseTable(this._baseModel, this._commandService, tbl.id);
+    return new FBaseTable(this._baseModel, this._commandService, tbl.id, this);
   }
 
   getActiveTable(): FBaseTable | null {
     const tbl = this._baseModel.getActiveTable();
     if (!tbl) return null;
-    return new FBaseTable(this._baseModel, this._commandService, tbl.id);
+    return new FBaseTable(this._baseModel, this._commandService, tbl.id, this);
   }
 
   getTableEntities(): FBaseTable[] {
@@ -266,7 +283,7 @@ export class FBase extends FCoreBase {
     if (!ok || !createdId) {
       throw new Error(`[UniverBases] Failed to insert table "${displayName}".`);
     }
-    return new FBaseTable(this._baseModel, this._commandService, createdId);
+    return new FBaseTable(this._baseModel, this._commandService, createdId, this);
   }
 
   duplicateTable(
@@ -949,12 +966,12 @@ export class FBase extends FCoreBase {
 
   undo(): boolean {
     void this._injector;
-    this._instanceService.focusUnit(this.getId());
+    this._instanceService?.focusUnit(this.getId());
     return this._commandService.syncExecuteCommand(UndoCommand.id);
   }
 
   redo(): boolean {
-    this._instanceService.focusUnit(this.getId());
+    this._instanceService?.focusUnit(this.getId());
     return this._commandService.syncExecuteCommand(RedoCommand.id);
   }
 }

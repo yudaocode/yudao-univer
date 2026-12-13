@@ -14,6 +14,7 @@ export type BoardActiveTool =
   | 'select'
   | 'hand'
   | 'frame'
+  | 'container'
   | 'swimlane'
   | 'sticky'
   | 'shape'

@@ -1,7 +1,10 @@
-import { generateRandomId } from '@univerjs/core';
+import { generateRandomId, Tools } from '@univerjs/core';
 import { createDefaultPdfUnitData } from '../models/pdf-unit-model';
 import {
+  extractPdfTableThemeFromElement,
+  formatPdfListLines,
   type IPdfDynamicFontSizeConfig,
+  type IPdfListElement,
   type IPdfPage,
   type IPdfPageElement,
   type IPdfPolygonPoint,
@@ -10,14 +13,20 @@ import {
   type IPdfTableCellStyle,
   type IPdfTableColumn,
   type IPdfTableMerge,
+  type IPdfTableTheme,
+  type IPdfTableThemeOptions,
   type IPdfUnitData,
+  isPdfListPresetOrdered,
   mmToPt,
   type PdfBarcodeFormat,
   type PdfDateTimeKind,
   PdfElementType,
+  type PdfListPresetId,
   type PdfTableBorderStyle,
   type PdfTextOverflowMode,
   ptToMm,
+  resolvePdfTableThemePreset,
+  resolvePdfTableThemeStyle,
   resolvePolygonNormalizedPoints,
 } from '../types/pdf-data';
 import {
@@ -274,12 +283,36 @@ function convertElementToPdfmeItem(
     if (el.reason !== undefined) base.reason = el.reason;
     base.fontSize = el.style?.fontSize ?? 10;
   } else if (el.type === PdfElementType.LIST) {
+    const resolvedPreset = el.listPreset ?? el.presetId;
     base.type = 'text';
-    base.content = el.items
-      .map((it, idx) => `${el.listType === 'ordered' ? `${idx + 1}.` : '•'} ${it}`)
-      .join('\n');
+    base.univerElementType = PdfElementType.LIST;
+    base.listType = el.listType;
+    base.listItems = [...el.items];
+    if (resolvedPreset) {
+      base.listPreset = resolvedPreset;
+      base.presetId = resolvedPreset;
+    }
+    if (el.startNumber !== undefined) {
+      base.startNumber = el.startNumber;
+    }
+    if (el.itemLevels && el.itemLevels.length > 0) {
+      base.itemLevels = [...el.itemLevels];
+    }
+    if (el.itemChecked && el.itemChecked.length > 0) {
+      base.itemChecked = [...el.itemChecked];
+    }
+    if (el.overflow) {
+      base.overflow = el.overflow;
+    }
+    if (el.metadata && Object.keys(el.metadata).length > 0) {
+      base.univerMetadata = Tools.deepClone(el.metadata);
+    }
+    base.content = formatPdfListLines(el).join('\n');
     base.fontSize = el.style?.fontSize ?? 10;
     base.fontColor = el.style?.color ?? '#334155';
+    if (el.style?.fontFamily) base.fontName = el.style.fontFamily;
+    if (el.style?.backgroundColor) base.backgroundColor = el.style.backgroundColor;
+    if (el.style?.lineHeight !== undefined) base.lineHeight = el.style.lineHeight;
     base.alignment = 'left';
   } else if (el.type === PdfElementType.STAMP) {
     base.type = 'text';
@@ -384,11 +417,21 @@ function convertElementToPdfmeItem(
       lineHeight: 1,
       fontColor: el.bodyStyle?.color ?? '#334155',
       borderColor: el.borderColor ?? '#cbd5e1',
-      backgroundColor: '#ffffff',
+      backgroundColor: el.bodyStyle?.backgroundColor ?? '#ffffff',
       alternateBackgroundColor: el.zebraStripeColor ?? el.stripedColor ?? '#f8fafc',
       borderWidth: bwMm,
       padding: { top: 2, right: 3, bottom: 2, left: 3 },
     };
+    const extractedTheme = extractPdfTableThemeFromElement(el);
+    if (extractedTheme.themeId !== null) {
+      base.themeId = extractedTheme.themeId;
+    }
+    if (extractedTheme.hasExplicitTheme || el.themeOptions !== undefined) {
+      base.themeOptions = { ...extractedTheme.themeOptions };
+    }
+    if (el.metadata && Object.keys(el.metadata).length > 0) {
+      base.univerMetadata = Tools.deepClone(el.metadata);
+    }
     if (el.avoidOrphanHeader !== undefined) base.avoidOrphanHeader = el.avoidOrphanHeader;
     if (el.showPageSubtotal !== undefined) base.showPageSubtotal = el.showPageSubtotal;
     if (el.pageSubtotalLabel) base.pageSubtotalLabel = el.pageSubtotalLabel;
@@ -790,11 +833,51 @@ function convertPdfmeItemToElement(
                   left: mmToPt(bodyStyles.borderWidth.left),
                 }
               : undefined;
+        const rawThemeId =
+          typeof item.themeId === 'string'
+            ? item.themeId
+            : item.themeId === null
+              ? null
+              : undefined;
+        const rawThemeOptions =
+          item.themeOptions && typeof item.themeOptions === 'object'
+            ? ({ ...(item.themeOptions as IPdfTableThemeOptions) } as IPdfTableThemeOptions)
+            : undefined;
+        const savedMeta =
+          item.univerMetadata && typeof item.univerMetadata === 'object'
+            ? Tools.deepClone(item.univerMetadata as Record<string, unknown>)
+            : undefined;
+        const preset = rawThemeId ? resolvePdfTableThemePreset(rawThemeId) : undefined;
+        const resolvedStyle =
+          rawThemeId !== undefined || rawThemeOptions !== undefined
+            ? resolvePdfTableThemeStyle(rawThemeId ?? null, rawThemeOptions)
+            : undefined;
+        const rebuiltMetadata: Record<string, unknown> | undefined =
+          savedMeta || rawThemeId !== undefined || rawThemeOptions !== undefined
+            ? {
+                ...(savedMeta ?? {}),
+                ...(rawThemeId ? { themePresetId: rawThemeId } : {}),
+                ...(rawThemeId !== undefined || rawThemeOptions !== undefined
+                  ? {
+                      themeMode: (savedMeta?.themeMode as string | undefined) ?? 'object',
+                      tableTheme: {
+                        styleId: rawThemeId ?? null,
+                        options: resolvedStyle?.options ?? rawThemeOptions,
+                      } satisfies IPdfTableTheme,
+                    }
+                  : {}),
+                ...(preset ? { tableThemePreset: Tools.deepClone(preset) } : {}),
+              }
+            : undefined;
         element = {
           id,
           type: PdfElementType.TABLE,
           name: item.name,
           bindingField: item.name,
+          ...(rawThemeId !== undefined ? { themeId: rawThemeId } : {}),
+          ...(rawThemeOptions !== undefined
+            ? { themeOptions: resolvedStyle?.options ?? rawThemeOptions }
+            : {}),
           columns:
             savedColDefs && savedColDefs.length === heads.length
               ? savedColDefs
@@ -809,8 +892,15 @@ function convertPdfmeItemToElement(
           showHead: typeof item.showHead === 'boolean' ? item.showHead : true,
           headerHeight: typeof item.headerHeight === 'number' ? item.headerHeight : 24,
           rowHeight: typeof item.rowHeight === 'number' ? item.rowHeight : 22,
-          borderColor: tableStyles?.borderColor ?? bodyStyles?.borderColor ?? '#cbd5e1',
-          borderWidth: typeof tableStyles?.borderWidth === 'number' ? mmToPt(tableStyles.borderWidth) : 1,
+          borderColor:
+            tableStyles?.borderColor ??
+            bodyStyles?.borderColor ??
+            resolvedStyle?.borderColor ??
+            '#cbd5e1',
+          borderWidth:
+            typeof tableStyles?.borderWidth === 'number'
+              ? mmToPt(tableStyles.borderWidth)
+              : (resolvedStyle?.borderWidth ?? 1),
           ...(borderStyle ? { borderStyle } : {}),
           ...(resolvedBorderWidths ? { borderWidths: resolvedBorderWidths } : {}),
           ...(Array.isArray(item.merges) ? { merges: (item.merges as IPdfTableMerge[]).map((m) => ({ ...m })) } : {}),
@@ -822,8 +912,9 @@ function convertPdfmeItemToElement(
                 headerStyle: {
                   fontSize: headStyles.fontSize ?? 10,
                   fontWeight: 'bold',
-                  color: headStyles.fontColor ?? '#1f2329',
-                  backgroundColor: headStyles.backgroundColor ?? '#f1f5f9',
+                  color: headStyles.fontColor ?? resolvedStyle?.headTextColor ?? '#1f2329',
+                  backgroundColor:
+                    headStyles.backgroundColor ?? resolvedStyle?.headBgColor ?? '#f1f5f9',
                   ...(typeof headStyles.characterSpacing === 'number'
                     ? { characterSpacing: headStyles.characterSpacing }
                     : {}),
@@ -834,7 +925,8 @@ function convertPdfmeItemToElement(
             ? {
                 bodyStyle: {
                   fontSize: bodyStyles.fontSize ?? 9.5,
-                  color: bodyStyles.fontColor ?? '#334155',
+                  color: bodyStyles.fontColor ?? resolvedStyle?.bodyTextColor ?? '#334155',
+                  ...(bodyStyles.backgroundColor ? { backgroundColor: bodyStyles.backgroundColor } : {}),
                   ...(typeof bodyStyles.characterSpacing === 'number'
                     ? { characterSpacing: bodyStyles.characterSpacing }
                     : {}),
@@ -852,6 +944,7 @@ function convertPdfmeItemToElement(
           ...(typeof item.pageSubtotalLabel === 'string' ? { pageSubtotalLabel: item.pageSubtotalLabel } : {}),
           ...(typeof item.showGrandTotal === 'boolean' ? { showGrandTotal: item.showGrandTotal } : {}),
           ...(typeof item.grandTotalLabel === 'string' ? { grandTotalLabel: item.grandTotalLabel } : {}),
+          ...(rebuiltMetadata ? { metadata: rebuiltMetadata } : {}),
           transform,
         };
       } else if (t === 'ellipse') {
@@ -986,6 +1079,76 @@ function convertPdfmeItemToElement(
             verticalAlign: item.verticalAlignment ?? 'middle',
             lineHeight: item.lineHeight ?? 1.4,
             padding: 4,
+          },
+          transform,
+        };
+      } else if (
+        t === 'list' ||
+        item.univerElementType === PdfElementType.LIST ||
+        Array.isArray(item.listItems) ||
+        typeof item.listPreset === 'string' ||
+        typeof item.presetId === 'string'
+      ) {
+        const rawPreset = (
+          typeof item.listPreset === 'string'
+            ? item.listPreset
+            : typeof item.presetId === 'string'
+              ? item.presetId
+              : undefined
+        ) as PdfListPresetId | undefined;
+        const rawListType = item.listType;
+        const resolvedListType: IPdfListElement['listType'] =
+          rawListType === 'ordered' ||
+          rawListType === 'bullet' ||
+          rawListType === 'check' ||
+          rawListType === 'unordered'
+            ? rawListType
+            : isPdfListPresetOrdered(rawPreset)
+              ? 'ordered'
+              : rawPreset === 'checklist'
+                ? 'check'
+                : 'bullet';
+        const items = Array.isArray(item.listItems)
+          ? item.listItems.map((x) => String(x ?? ''))
+          : typeof item.content === 'string' && item.content.length > 0
+            ? item.content.split(/\r?\n/)
+            : ['Item 1'];
+        const itemLevels = Array.isArray(item.itemLevels)
+          ? item.itemLevels.map((lv) => Math.max(0, Math.min(8, Math.floor(Number(lv) || 0))))
+          : undefined;
+        const itemChecked = Array.isArray(item.itemChecked)
+          ? item.itemChecked.map((ck) => Boolean(ck))
+          : undefined;
+        const startNumber =
+          typeof item.startNumber === 'number' && Number.isFinite(item.startNumber)
+            ? Math.max(1, Math.floor(item.startNumber))
+            : undefined;
+        const savedMeta =
+          item.univerMetadata && typeof item.univerMetadata === 'object'
+            ? Tools.deepClone(item.univerMetadata as Record<string, unknown>)
+            : undefined;
+        element = {
+          id,
+          type: PdfElementType.LIST,
+          name: item.name,
+          bindingField: item.name,
+          listType: resolvedListType,
+          ...(rawPreset ? { presetId: rawPreset, listPreset: rawPreset } : {}),
+          ...(startNumber !== undefined ? { startNumber } : {}),
+          ...(itemLevels ? { itemLevels } : {}),
+          ...(itemChecked ? { itemChecked } : {}),
+          ...(item.overflow === 'clip' || item.overflow === 'expand'
+            ? { overflow: item.overflow }
+            : {}),
+          items,
+          opacity: item.opacity ?? 1,
+          ...(savedMeta ? { metadata: savedMeta } : {}),
+          style: {
+            ...(typeof item.fontName === 'string' ? { fontFamily: item.fontName } : {}),
+            fontSize: item.fontSize ?? 10,
+            color: item.fontColor ?? '#334155',
+            ...(item.backgroundColor ? { backgroundColor: item.backgroundColor } : {}),
+            ...(typeof item.lineHeight === 'number' ? { lineHeight: item.lineHeight } : {}),
           },
           transform,
         };

@@ -1,8 +1,10 @@
-import { generateRandomId, type ICommandService, Tools } from '@univerjs/core';
+import { generateRandomId, type ICommandService, type Injector, Tools } from '@univerjs/core';
 import { FBase } from '@univerjs/core/facade';
 import {
   ChartTypeString,
+  type IBasicShapeData,
   type IChartErrorBars,
+  type IShapeData,
   type IShapeLineStyle,
   type ISlideChartDataSource,
   type ISlideChartElement,
@@ -54,6 +56,70 @@ export class FImageBuilder extends FBase {
     return this._info.subUnitId;
   }
 
+  get elementId(): string {
+    return this._info.elementId;
+  }
+
+  set elementId(val: string) {
+    this._info.elementId = val;
+  }
+
+  get source(): string {
+    return this._info.source;
+  }
+
+  set source(val: string) {
+    this._info.source = val;
+  }
+
+  get imageSourceType(): string | number | undefined {
+    return this._info.imageSourceType;
+  }
+
+  set imageSourceType(val: string | number | undefined) {
+    this._info.imageSourceType = val;
+  }
+
+  get transform(): ISlideDrawingTransform {
+    return this._info.transform;
+  }
+
+  set transform(val: ISlideDrawingTransform) {
+    this._info.transform = Tools.deepClone(val);
+  }
+
+  get crop(): { left?: number; top?: number; right?: number; bottom?: number } | undefined {
+    return this._info.crop;
+  }
+
+  set crop(val: { left?: number; top?: number; right?: number; bottom?: number } | undefined) {
+    this._info.crop = val ? Tools.deepClone(val) : undefined;
+  }
+
+  get prstGeom(): ShapeTypeEnum | string | undefined {
+    return this._info.prstGeom;
+  }
+
+  set prstGeom(val: ShapeTypeEnum | string | undefined) {
+    this._info.prstGeom = val;
+  }
+
+  get adjustValues(): Record<string, number> | undefined {
+    return this._info.adjustValues;
+  }
+
+  set adjustValues(val: Record<string, number> | undefined) {
+    this._info.adjustValues = val ? Tools.deepClone(val) : undefined;
+  }
+
+  get shapeData(): (Partial<IBasicShapeData> & Record<string, unknown>) | undefined {
+    return this._info.shapeData;
+  }
+
+  set shapeData(val: (Partial<IBasicShapeData> & Record<string, unknown>) | undefined) {
+    this._info.shapeData = val ? Tools.deepClone(val) : undefined;
+  }
+
   setSource(source: string, sourceType?: string | number): this {
     this._info.source = source;
     if (sourceType !== undefined) {
@@ -96,13 +162,51 @@ export class FImageBuilder extends FBase {
     return this;
   }
 
-  setPrstGeom(prstGeom: ShapeTypeEnum): this {
+  setPrstGeom(prstGeom: ShapeTypeEnum | string): this {
     this._info.prstGeom = prstGeom;
+    this._info.shapeData = {
+      ...(this._info.shapeData ?? {}),
+      shapeType: prstGeom,
+    };
     return this;
   }
 
   setAdjustValues(adjustValues: Record<string, number>): this {
     this._info.adjustValues = Tools.deepClone(adjustValues);
+    this._info.shapeData = {
+      ...(this._info.shapeData ?? {}),
+      adjustValues: Tools.deepClone(adjustValues),
+    };
+    return this;
+  }
+
+  setClipShape(prstGeom: ShapeTypeEnum | string, adjustValues?: Record<string, number>): this {
+    this._info.prstGeom = prstGeom;
+    if (adjustValues !== undefined) {
+      this._info.adjustValues = Tools.deepClone(adjustValues);
+    }
+    this._info.shapeData = {
+      ...(this._info.shapeData ?? {}),
+      shapeType: prstGeom,
+      ...(adjustValues !== undefined ? { adjustValues: Tools.deepClone(adjustValues) } : {}),
+    };
+    return this;
+  }
+
+  setShapeData(shapeData: Record<string, unknown> | Partial<IBasicShapeData>): this {
+    const cloned = Tools.deepClone(shapeData) as Partial<IBasicShapeData> & Record<string, unknown>;
+    this._info.shapeData = {
+      ...(this._info.shapeData ?? {}),
+      ...cloned,
+    };
+    if (typeof cloned.shapeType === 'string' && cloned.shapeType) {
+      this._info.prstGeom = cloned.shapeType;
+    } else if (typeof cloned.prstGeom === 'string' && cloned.prstGeom) {
+      this._info.prstGeom = cloned.prstGeom;
+    }
+    if (cloned.adjustValues && typeof cloned.adjustValues === 'object') {
+      this._info.adjustValues = Tools.deepClone(cloned.adjustValues as Record<string, number>);
+    }
     return this;
   }
 
@@ -168,7 +272,19 @@ export class FImageBuilder extends FBase {
   }
 }
 
+export { FImageBuilder as FSlideImageBuilder };
+
 export class FImage extends FPageElement {
+  constructor(
+    model: SlideUnitModel,
+    commandService: ICommandService,
+    slideId: string,
+    elementId: string,
+    injector?: Injector
+  ) {
+    super(model, commandService, slideId, elementId, undefined, injector);
+  }
+
   getImageData(): ISlideImageElement | undefined {
     const el = this.getData();
     return el && el.type === 'image' ? el : undefined;
@@ -203,6 +319,63 @@ export class FImage extends FPageElement {
 
   setCrop(crop?: { left?: number; top?: number; right?: number; bottom?: number }): this {
     this._patchElement({ crop: crop ? Tools.deepClone(crop) : undefined } as Partial<ISlideImageElement>);
+    return this;
+  }
+
+  getClipShape(): ShapeTypeEnum | string | undefined {
+    const img = this.getImageData();
+    return img?.prstGeom ?? img?.shapeData?.shapeType;
+  }
+
+  getPrstGeom(): ShapeTypeEnum | string | undefined {
+    return this.getClipShape();
+  }
+
+  getAdjustValues(): Record<string, number> | undefined {
+    const img = this.getImageData();
+    const adj = img?.adjustValues ?? img?.shapeData?.adjustValues;
+    return adj ? Tools.deepClone(adj) : undefined;
+  }
+
+  setClipShape(prstGeom: ShapeTypeEnum | string, adjustValues?: Record<string, number>): this {
+    const img = this.getImageData();
+    const nextShapeData: IShapeData = {
+      ...(img?.shapeData ? Tools.deepClone(img.shapeData) : {}),
+      shapeType: prstGeom,
+      ...(adjustValues !== undefined ? { adjustValues: Tools.deepClone(adjustValues) } : {}),
+    };
+    this._patchElement({
+      prstGeom,
+      ...(adjustValues !== undefined ? { adjustValues: Tools.deepClone(adjustValues) } : {}),
+      shapeData: nextShapeData,
+    } as Partial<ISlideImageElement>);
+    return this;
+  }
+
+  getShapeData(): IShapeData | undefined {
+    const img = this.getImageData();
+    return img?.shapeData ? Tools.deepClone(img.shapeData) : undefined;
+  }
+
+  setShapeData(shapeData: Partial<IShapeData> | Record<string, unknown>): this {
+    const img = this.getImageData();
+    const cloned = Tools.deepClone(shapeData) as Partial<IBasicShapeData> & Record<string, unknown>;
+    const merged = {
+      ...(img?.shapeData ? Tools.deepClone(img.shapeData) : {}),
+      ...cloned,
+    } as IShapeData;
+    const patch: Partial<ISlideImageElement> = {
+      shapeData: merged,
+    };
+    if (typeof cloned.shapeType === 'string' && cloned.shapeType) {
+      patch.prstGeom = cloned.shapeType;
+    } else if (typeof cloned.prstGeom === 'string' && cloned.prstGeom) {
+      patch.prstGeom = cloned.prstGeom;
+    }
+    if (cloned.adjustValues && typeof cloned.adjustValues === 'object') {
+      patch.adjustValues = Tools.deepClone(cloned.adjustValues as Record<string, number>);
+    }
+    this._patchElement(patch);
     return this;
   }
 
@@ -243,7 +416,9 @@ export class FImage extends FPageElement {
       crop: img?.crop ? Tools.deepClone(img.crop) : undefined,
       prstGeom: img?.prstGeom,
       adjustValues: img?.adjustValues ? Tools.deepClone(img.adjustValues) : undefined,
-      shapeData: img?.shapeData ? Tools.deepClone(img.shapeData) : undefined,
+      shapeData: img?.shapeData
+        ? (Tools.deepClone(img.shapeData) as Partial<IBasicShapeData> & Record<string, unknown>)
+        : undefined,
     };
     return new FImageBuilder(this.getUnitId(), this._slideId, info);
   }
@@ -456,12 +631,13 @@ export class FSlideChart extends FPageElement {
     commandService: ICommandService,
     slideId: string,
     elementId: string,
-    private readonly _legacyBooleanReturn = false
+    private readonly _legacyBooleanReturn = false,
+    injector?: Injector
   ) {
-    super(model, commandService, slideId, elementId);
+    super(model, commandService, slideId, elementId, undefined, injector);
   }
 
-  get unitId(): string {
+  override get unitId(): string {
     return this.getUnitId();
   }
 

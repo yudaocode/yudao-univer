@@ -11,7 +11,7 @@ import {
   UpdateBaseRecordCommand,
   UpdateBaseViewCommand,
 } from '@yudaocode/univer-bases';
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   BaseChevronDownIcon,
   BaseChevronRightIcon,
@@ -21,6 +21,13 @@ import {
   BasePlusIcon,
   BaseTrashIcon,
 } from '../../icons/base-icons';
+import {
+  DEFAULT_BASE_GUTTER_WIDTH,
+  DEFAULT_BASE_HEADER_HEIGHT,
+  DEFAULT_BASE_VIEWPORT_HEIGHT,
+  DEFAULT_BASE_VIEWPORT_WIDTH,
+  resolveBaseGridRowHeight,
+} from '../../services/base-ui-state.service';
 import { useActiveBaseWorkspace } from '../hooks/useActiveBaseUnit';
 import { FieldConfigPopover } from './FieldConfigPopover';
 import { GridCellEditor } from './GridCellEditor';
@@ -53,32 +60,125 @@ export const GridView: React.FC<{
   const [creatingFieldOpen, setCreatingFieldOpen] = useState(false);
   const [collapsedGroupKeys, setCollapsedGroupKeys] = useState<Record<string, boolean>>({});
 
-  if (!unit || !snapshot) return null;
-  const unitId = unit.getUnitId();
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const theadRef = useRef<HTMLTableSectionElement | null>(null);
+  const gutterThRef = useRef<HTMLTableCellElement | null>(null);
+
   const { table, view, visibleFields, rows, groups, summaryByField, columnColors } = query;
-  const selectedSet = new Set(selectionState.selectedRecordIds);
-  const activeConfiguringFieldId = configuringFieldId ?? uiState?.configuringFieldId ?? null;
+  const disableEdit = Boolean(uiState?.disableEdit);
   const resolveColWidth = (field: IBaseField): number =>
     view.fieldSettings?.[field.id]?.width ?? field.width ?? 150;
+
+  const rowHeightMode = (view.config as { rowHeight?: string } | undefined)?.rowHeight;
+  const computedRowHeight = resolveBaseGridRowHeight(rowHeightMode);
+  const fieldIdsKey = visibleFields.map((f) => `${f.id}:${resolveColWidth(f)}`).join(',');
+  const recordIdsKey = rows.map((r) => r.recordId).join(',');
+
+  // Register live DOM + model layout metrics for FBaseRenderedView.getViewport() & hitTest()
+  useEffect(() => {
+    if (!uiStateService) return;
+    const syncLayout = () => {
+      const container = scrollContainerRef.current;
+      const measuredW = container?.clientWidth ?? 0;
+      const measuredH = container?.clientHeight ?? 0;
+      const measuredHeaderH = theadRef.current?.getBoundingClientRect().height ?? 0;
+      const measuredGutterW = gutterThRef.current?.getBoundingClientRect().width ?? 0;
+
+      uiStateService.setViewLayout(view.id, {
+        viewId: view.id,
+        viewType: view.type,
+        gutterWidth: measuredGutterW > 0 ? Math.round(measuredGutterW) : DEFAULT_BASE_GUTTER_WIDTH,
+        headerHeight:
+          measuredHeaderH > 0 ? Math.round(measuredHeaderH) : DEFAULT_BASE_HEADER_HEIGHT,
+        rowHeight: computedRowHeight,
+        fieldIds: visibleFields.map((f) => f.id),
+        fieldWidths: visibleFields.map((f) => resolveColWidth(f)),
+        recordIds: rows.map((r) => r.recordId),
+        viewportWidth: measuredW > 0 ? measuredW : DEFAULT_BASE_VIEWPORT_WIDTH,
+        viewportHeight: measuredH > 0 ? measuredH : DEFAULT_BASE_VIEWPORT_HEIGHT,
+      });
+    };
+
+    syncLayout();
+
+    const container = scrollContainerRef.current;
+    if (container && typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(() => syncLayout());
+      ro.observe(container);
+      return () => ro.disconnect();
+    }
+    return undefined;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [uiStateService, view.id, view.type, computedRowHeight, fieldIdsKey, recordIdsKey]);
+
+  // Apply scrollToField / scrollToRecord offsets onto live DOM scroll container
+  const desiredScroll = uiState?.scrollOffsets[view.id];
+  useEffect(() => {
+    if (!desiredScroll) return;
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    if (el.scrollLeft !== desiredScroll.x || el.scrollTop !== desiredScroll.y) {
+      if (typeof el.scrollTo === 'function') {
+        try {
+          el.scrollTo({ left: desiredScroll.x, top: desiredScroll.y });
+        } catch {
+          // JSDOM may not implement scrollTo options
+        }
+      }
+      el.scrollLeft = desiredScroll.x;
+      el.scrollTop = desiredScroll.y;
+    }
+  }, [desiredScroll?.x, desiredScroll?.y]);
+
+  if (!unit || !snapshot) return null;
+  const unitId = unit.getUnitId();
+  const selectedSet = new Set(selectionState.selectedRecordIds);
+  const activeConfiguringFieldId = disableEdit
+    ? null
+    : (configuringFieldId ?? uiState?.configuringFieldId ?? null);
 
   const toggleGroupCollapse = (key: string) => {
     setCollapsedGroupKeys((prev) => ({ ...prev, [key]: !prev[key] }));
   };
 
+  const syncRowSelection = (nextRecordIds: string[]) => {
+    selectionService.setSelectedRecords(nextRecordIds);
+    uiStateService?.setSelection(
+      nextRecordIds.length > 0
+        ? {
+            type: 'records',
+            tableId: table.id,
+            viewId: view.id,
+            recordId: nextRecordIds[0],
+            recordIds: nextRecordIds,
+          }
+        : null
+    );
+  };
+
   const renderDataRow = (row: IBaseEvaluatedRow, displayIndex: number) => {
     const isSelected = selectedSet.has(row.recordId);
+    const rowIdxZeroBased = Math.max(0, displayIndex - 1);
     return (
       <tr
         key={row.recordId}
         className={`univer-bases-grid__row ${isSelected ? 'is-selected' : ''}`}
-        style={row.rowColor ? { backgroundColor: row.rowColor } : undefined}
+        style={{
+          height: computedRowHeight,
+          ...(row.rowColor ? { backgroundColor: row.rowColor } : {}),
+        }}
         data-testid={`bases-grid-row-${row.recordId}`}
       >
         <td className="univer-bases-grid__index-cell">
           <input
             type="checkbox"
             checked={isSelected}
-            onChange={() => selectionService.toggleRecordSelected(row.recordId)}
+            onChange={() => {
+              const nextIds = isSelected
+                ? selectionState.selectedRecordIds.filter((id) => id !== row.recordId)
+                : [...selectionState.selectedRecordIds, row.recordId];
+              syncRowSelection(nextIds);
+            }}
             aria-label={`选择第 ${displayIndex} 行`}
           />
           <span className="univer-bases-grid__row-num">{displayIndex}</span>
@@ -107,14 +207,41 @@ export const GridView: React.FC<{
         {visibleFields.map((field, colIdx) => {
           const colW = resolveColWidth(field);
           const cellBg = row.cellColors?.[field.id] ?? columnColors?.[field.id];
+          const isCellSelected =
+            uiState?.selection?.recordId === row.recordId &&
+            uiState?.selection?.fieldId === field.id;
+          const isCellExternalEditing = Boolean(
+            !disableEdit &&
+              uiState?.editingCell?.recordId === row.recordId &&
+              uiState?.editingCell?.fieldId === field.id
+          );
+
           return (
             <td
               key={field.id}
-              className={`univer-bases-grid__cell ${colIdx === 0 ? 'is-primary-sticky' : ''}`}
+              className={`univer-bases-grid__cell ${colIdx === 0 ? 'is-primary-sticky' : ''} ${isCellSelected ? 'is-selected-cell' : ''}`}
+              data-testid={`bases-grid-cell-${row.recordId}-${field.id}`}
+              data-selected-cell={isCellSelected || undefined}
               style={{
                 width: colW,
                 minWidth: Math.min(140, colW),
                 ...(cellBg ? { backgroundColor: cellBg } : {}),
+              }}
+              onClick={() => {
+                selectionService.setSelectedRecords([row.recordId]);
+                uiStateService?.setSelection({
+                  type: 'cell',
+                  tableId: table.id,
+                  viewId: view.id,
+                  recordId: row.recordId,
+                  recordIds: [row.recordId],
+                  fieldId: field.id,
+                  fieldIds: [field.id],
+                  startRow: rowIdxZeroBased,
+                  endRow: rowIdxZeroBased,
+                  startColumn: colIdx,
+                  endColumn: colIdx,
+                });
               }}
             >
               <GridCellEditor
@@ -122,7 +249,31 @@ export const GridView: React.FC<{
                 table={table}
                 row={row}
                 field={field}
+                readOnly={disableEdit}
+                externalEditing={isCellExternalEditing}
+                externalInitialValue={
+                  isCellExternalEditing ? uiState?.editingCell?.initialValue : undefined
+                }
+                personOptions={uiState?.personOptions ?? []}
+                groupOptions={uiState?.groupOptions ?? []}
+                onStartEditing={() => {
+                  uiStateService?.setEditingCell({
+                    tableId: table.id,
+                    viewId: view.id,
+                    recordId: row.recordId,
+                    fieldId: field.id,
+                  });
+                }}
+                onStopEditing={() => {
+                  if (
+                    uiState?.editingCell?.recordId === row.recordId &&
+                    uiState?.editingCell?.fieldId === field.id
+                  ) {
+                    uiStateService?.setEditingCell(null);
+                  }
+                }}
                 onUpdateCell={(val) => {
+                  if (disableEdit) return;
                   commandService.syncExecuteCommand(UpdateBaseRecordCommand.id, {
                     unitId,
                     tableId: table.id,
@@ -131,6 +282,7 @@ export const GridView: React.FC<{
                   });
                 }}
                 onOpenLinkPicker={() => {
+                  if (disableEdit) return;
                   const targetTid = getLinkTargetTableId(field);
                   if (targetTid) {
                     selectionService.openLinkPicker({
@@ -199,8 +351,12 @@ export const GridView: React.FC<{
   };
 
   return (
-    <div className="univer-bases-grid-wrapper" data-testid="bases-grid-view">
-      {selectionState.selectedRecordIds.length > 0 && (
+    <div
+      className="univer-bases-grid-wrapper"
+      data-testid="bases-grid-view"
+      data-disable-edit={disableEdit}
+    >
+      {selectionState.selectedRecordIds.length > 0 && !disableEdit && (
         <div className="univer-bases-bulk-bar">
           <span>已选中 {selectionState.selectedRecordIds.length} 条记录</span>
           <button
@@ -212,7 +368,7 @@ export const GridView: React.FC<{
                 tableId: table.id,
                 recordIds: selectionState.selectedRecordIds,
               });
-              selectionService.clearSelection();
+              syncRowSelection([]);
             }}
           >
             <BaseTrashIcon />
@@ -221,19 +377,30 @@ export const GridView: React.FC<{
         </div>
       )}
 
-      <div className="univer-bases-grid-scroll">
+      <div
+        className="univer-bases-grid-scroll"
+        data-testid="bases-grid-scroll-container"
+        ref={scrollContainerRef}
+        onScroll={(e) => {
+          const target = e.currentTarget;
+          uiStateService?.setScrollOffset(view.id, {
+            x: target.scrollLeft,
+            y: target.scrollTop,
+          });
+        }}
+      >
         <table className="univer-bases-grid-table">
-          <thead>
+          <thead ref={theadRef}>
             <tr>
-              <th className="univer-bases-grid__index-header">
+              <th className="univer-bases-grid__index-header" ref={gutterThRef}>
                 <input
                   type="checkbox"
                   checked={rows.length > 0 && rows.every((r) => selectedSet.has(r.recordId))}
                   onChange={(e) => {
                     if (e.target.checked) {
-                      selectionService.setSelectedRecords(rows.map((r) => r.recordId));
+                      syncRowSelection(rows.map((r) => r.recordId));
                     } else {
-                      selectionService.clearSelection();
+                      syncRowSelection([]);
                     }
                   }}
                   aria-label="全选所有行"
@@ -252,6 +419,7 @@ export const GridView: React.FC<{
                     <div
                       className="univer-bases-grid__th-inner"
                       onClick={() => {
+                        if (disableEdit) return;
                         setCreatingFieldOpen(false);
                         const next = activeConfiguringFieldId === field.id ? null : field.id;
                         setConfiguringFieldId(next);
@@ -263,7 +431,7 @@ export const GridView: React.FC<{
                       {field.required && <span className="univer-bases-required-dot">*</span>}
                     </div>
 
-                    {activeConfiguringFieldId === field.id && (
+                    {activeConfiguringFieldId === field.id && !disableEdit && (
                       <FieldConfigPopover
                         mode="edit"
                         unitData={snapshot}
@@ -283,32 +451,35 @@ export const GridView: React.FC<{
               })}
 
               <th className="univer-bases-grid__add-field-th">
-                <div className="univer-bases-popover-anchor">
-                  <button
-                    type="button"
-                    className="univer-bases-add-field-btn"
-                    data-testid="bases-grid-add-field"
-                    onClick={() => {
-                      setConfiguringFieldId(null);
-                      setCreatingFieldOpen((v) => !v);
-                    }}
-                  >
-                    <BasePlusIcon />
-                    <span>新增字段</span>
-                  </button>
+                {!disableEdit && (
+                  <div className="univer-bases-popover-anchor">
+                    <button
+                      type="button"
+                      className="univer-bases-add-field-btn"
+                      data-testid="bases-grid-add-field"
+                      onClick={() => {
+                        setConfiguringFieldId(null);
+                        uiStateService?.setConfiguringFieldId(null);
+                        setCreatingFieldOpen((v) => !v);
+                      }}
+                    >
+                      <BasePlusIcon />
+                      <span>新增字段</span>
+                    </button>
 
-                  {creatingFieldOpen && (
-                    <FieldConfigPopover
-                      mode="create"
-                      unitData={snapshot}
-                      table={table}
-                      onExecuteCommand={(cmdId, cmdParams) =>
-                        commandService.syncExecuteCommand(cmdId, cmdParams)
-                      }
-                      onClose={() => setCreatingFieldOpen(false)}
-                    />
-                  )}
-                </div>
+                    {creatingFieldOpen && (
+                      <FieldConfigPopover
+                        mode="create"
+                        unitData={snapshot}
+                        table={table}
+                        onExecuteCommand={(cmdId, cmdParams) =>
+                          commandService.syncExecuteCommand(cmdId, cmdParams)
+                        }
+                        onClose={() => setCreatingFieldOpen(false)}
+                      />
+                    )}
+                  </div>
+                )}
               </th>
             </tr>
           </thead>
@@ -319,25 +490,27 @@ export const GridView: React.FC<{
               : rows.map((row, idx) => renderDataRow(row, idx + 1))}
 
             {/* Quick Append Row */}
-            <tr className="univer-bases-grid__append-row">
-              <td colSpan={visibleFields.length + 2}>
-                <button
-                  type="button"
-                  className="univer-bases-append-row-btn"
-                  data-testid="bases-grid-append-record"
-                  onClick={() => {
-                    commandService.syncExecuteCommand(AddBaseRecordCommand.id, {
-                      unitId,
-                      tableId: table.id,
-                      cells: { [table.primaryFieldId]: '' },
-                    });
-                  }}
-                >
-                  <BasePlusIcon />
-                  <span>新增记录</span>
-                </button>
-              </td>
-            </tr>
+            {!disableEdit && (
+              <tr className="univer-bases-grid__append-row">
+                <td colSpan={visibleFields.length + 2}>
+                  <button
+                    type="button"
+                    className="univer-bases-append-row-btn"
+                    data-testid="bases-grid-append-record"
+                    onClick={() => {
+                      commandService.syncExecuteCommand(AddBaseRecordCommand.id, {
+                        unitId,
+                        tableId: table.id,
+                        cells: { [table.primaryFieldId]: '' },
+                      });
+                    }}
+                  >
+                    <BasePlusIcon />
+                    <span>新增记录</span>
+                  </button>
+                </td>
+              </tr>
+            )}
           </tbody>
 
           <tfoot>
@@ -369,8 +542,10 @@ export const GridView: React.FC<{
                       <select
                         className="univer-bases-summary-select"
                         aria-label={`${field.name} 汇总方式`}
+                        disabled={disableEdit}
                         value={curMode}
                         onChange={(e) => {
+                          if (disableEdit) return;
                           const nextMode = e.target.value as BaseSummaryType;
                           commandService.syncExecuteCommand(UpdateBaseViewCommand.id, {
                             unitId,

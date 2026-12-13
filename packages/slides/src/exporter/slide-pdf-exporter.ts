@@ -38,6 +38,7 @@ import {
   type ICompileSlideTemplateOptions,
 } from '../template/slide-template-engine';
 import {
+  documentDataToPlainText,
   type ISlideChartElement,
   type ISlideElement,
   type ISlidePage,
@@ -46,9 +47,14 @@ import {
   type ISlideSmartArtElement,
   type ISlideTheme,
   type ISlideUnitData,
+  type ISmartArtPresentationShape,
+  rebuildSmartArtPresentationShapes,
+  ShapeTypeEnum,
   SLIDE_THEME_PRESETS,
   SlidePrintHandoutOrder,
   SlidePrintLayoutType,
+  SmartArtPresentationShapeRoleEnum,
+  smartArtItemsToData,
 } from '../types/slide-data';
 
 export interface ISlidePdfExportOptions {
@@ -670,9 +676,13 @@ function renderSmartArtOntoPdf(
   tf: ISlideFrameTransform
 ): void {
   const m = createCoordinateMapper(tf);
-  const palette = resolveChartPalette(undefined, theme);
-  const items = smartArt.items.length > 0 ? smartArt.items : [{ id: '1', title: '步骤 1' }];
-  const topPad = smartArt.title ? 26 : 8;
+  const palette = resolveChartPalette(
+    smartArt.accentColor ? [smartArt.accentColor, ...resolveChartPalette(undefined, theme)] : undefined,
+    theme
+  );
+  const items = smartArt.items && smartArt.items.length > 0 ? smartArt.items : [{ id: '1', title: '步骤 1' }];
+  const topPad = smartArt.title ? 26 : 4;
+  const bodyH = Math.max(40, smartArt.height - topPad - 4);
 
   if (smartArt.title) {
     drawSafeTextLine(
@@ -688,47 +698,247 @@ function renderSmartArtOntoPdf(
     );
   }
 
-  const n = items.length;
-  const gap = 12;
-  const cardW = Math.max(48, (smartArt.width - 16 - gap * (n - 1)) / n);
-  const cardH = Math.min(96, smartArt.height - topPad - 16);
-  const cardY = smartArt.y + topPad + (smartArt.height - topPad - cardH) / 2;
+  let presShapes: Record<string, ISmartArtPresentationShape> | undefined =
+    smartArt.presentationShapes && Object.keys(smartArt.presentationShapes).length > 0
+      ? smartArt.presentationShapes
+      : smartArt.smartArtData?.presentationShapes &&
+          Object.keys(smartArt.smartArtData.presentationShapes).length > 0
+        ? smartArt.smartArtData.presentationShapes
+        : undefined;
+  let presOrder: string[] =
+    smartArt.presentationShapeOrder && smartArt.presentationShapeOrder.length > 0
+      ? smartArt.presentationShapeOrder
+      : smartArt.smartArtData?.presentationShapeOrder ?? [];
+  let vpW = smartArt.smartArtData?.viewport?.width || smartArt.width || 600;
+  let vpH = smartArt.smartArtData?.viewport?.height || bodyH;
 
-  items.forEach((item, idx) => {
-    const cx = smartArt.x + 8 + idx * (cardW + gap);
-    const col = parseColorRgb(item.color || smartArt.accentColor || palette[idx % palette.length]);
-    page.drawRectangle({
-      x: m.x(cx),
-      y: m.rectY(cardY, cardH),
-      width: m.len(cardW),
-      height: m.len(cardH),
-      color: rgb(col.r, col.g, col.b),
-    });
-    drawSafeTextLine(
-      page,
-      ctx,
-      item.title,
-      m.x(cx + cardW / 2),
-      m.y(cardY + cardH / 2 + (item.subtitle ? -2 : 4)),
-      m.len(11),
-      { r: 1, g: 1, b: 1 },
-      true,
-      'center'
+  if (!presShapes) {
+    const computed = smartArt.smartArtData
+      ? rebuildSmartArtPresentationShapes(smartArt.smartArtData, smartArt.width, bodyH, palette)
+      : smartArtItemsToData({
+          layout: smartArt.layout ?? smartArt.smartArtType ?? 'process',
+          layoutId: smartArt.layoutId,
+          items,
+          width: smartArt.width,
+          height: bodyH,
+          rebuildFromItems: true,
+        });
+    presShapes = computed.presentationShapes;
+    presOrder = computed.presentationShapeOrder;
+    vpW = computed.viewport?.width || smartArt.width || 600;
+    vpH = computed.viewport?.height || bodyH;
+  }
+
+  const order = presOrder.length > 0 ? presOrder : Object.keys(presShapes);
+  const sx = Math.max(1, smartArt.width) / Math.max(1, vpW);
+  const sy = bodyH / Math.max(1, vpH);
+
+  // Pass 1: Vector connectors, arrows, hierarchy tree branches & timeline spines
+  for (const sid of order) {
+    const ps = presShapes[sid];
+    if (!ps || ps.role === SmartArtPresentationShapeRoleEnum.Node) continue;
+    const pTf = ps.transform;
+    const x1 = smartArt.x + (pTf.flipX ? pTf.left + pTf.width : pTf.left) * sx;
+    const y1 = smartArt.y + topPad + (pTf.flipY ? pTf.top + pTf.height : pTf.top) * sy;
+    const x2 = smartArt.x + (pTf.flipX ? pTf.left : pTf.left + pTf.width) * sx;
+    const y2 = smartArt.y + topPad + (pTf.flipY ? pTf.top : pTf.top + pTf.height) * sy;
+    const lineCol = parseColorRgb(ps.shapeData.stroke?.color, { r: 0.39, g: 0.45, b: 0.55 });
+    const thickness = Math.max(0.6, m.len(ps.shapeData.stroke?.width ?? 1.5));
+    const st = String(ps.shapeData.shapeType || '');
+
+    if (st === ShapeTypeEnum.BentConnector3) {
+      if (Math.abs(y2 - y1) >= Math.abs(x2 - x1)) {
+        const midY = (y1 + y2) / 2;
+        page.drawLine({
+          start: { x: m.x(x1), y: m.y(y1) },
+          end: { x: m.x(x1), y: m.y(midY) },
+          thickness,
+          color: rgb(lineCol.r, lineCol.g, lineCol.b),
+        });
+        page.drawLine({
+          start: { x: m.x(x1), y: m.y(midY) },
+          end: { x: m.x(x2), y: m.y(midY) },
+          thickness,
+          color: rgb(lineCol.r, lineCol.g, lineCol.b),
+        });
+        page.drawLine({
+          start: { x: m.x(x2), y: m.y(midY) },
+          end: { x: m.x(x2), y: m.y(y2) },
+          thickness,
+          color: rgb(lineCol.r, lineCol.g, lineCol.b),
+        });
+      } else {
+        const midX = (x1 + x2) / 2;
+        page.drawLine({
+          start: { x: m.x(x1), y: m.y(y1) },
+          end: { x: m.x(midX), y: m.y(y1) },
+          thickness,
+          color: rgb(lineCol.r, lineCol.g, lineCol.b),
+        });
+        page.drawLine({
+          start: { x: m.x(midX), y: m.y(y1) },
+          end: { x: m.x(midX), y: m.y(y2) },
+          thickness,
+          color: rgb(lineCol.r, lineCol.g, lineCol.b),
+        });
+        page.drawLine({
+          start: { x: m.x(midX), y: m.y(y2) },
+          end: { x: m.x(x2), y: m.y(y2) },
+          thickness,
+          color: rgb(lineCol.r, lineCol.g, lineCol.b),
+        });
+      }
+    } else if (st === ShapeTypeEnum.RightArrow) {
+      const cy = (y1 + y2) / 2;
+      page.drawLine({
+        start: { x: m.x(x1), y: m.y(cy) },
+        end: { x: m.x(x2), y: m.y(cy) },
+        thickness,
+        color: rgb(lineCol.r, lineCol.g, lineCol.b),
+      });
+      const dir = x2 >= x1 ? 1 : -1;
+      const headPts = [
+        { x: m.x(x2), y: m.y(cy) },
+        { x: m.x(x2 - dir * 5), y: m.y(cy - 3.5) },
+        { x: m.x(x2 - dir * 5), y: m.y(cy + 3.5) },
+      ];
+      drawPolygonPdf(page, headPts, lineCol, null, 0);
+    } else {
+      page.drawLine({
+        start: { x: m.x(x1), y: m.y(y1) },
+        end: { x: m.x(x2), y: m.y(y2) },
+        thickness,
+        color: rgb(lineCol.r, lineCol.g, lineCol.b),
+      });
+    }
+  }
+
+  // Pass 2: Vector node shapes (chevrons, ellipses, trapezoids, gears, quadrants, hierarchy boxes) & recursive labels
+  let nodeIdx = 0;
+  for (const sid of order) {
+    const ps = presShapes[sid];
+    if (!ps || ps.role !== SmartArtPresentationShapeRoleEnum.Node) continue;
+    const cx = smartArt.x + ps.transform.left * sx;
+    const cy = smartArt.y + topPad + ps.transform.top * sy;
+    const sw = Math.max(14, ps.transform.width * sx);
+    const sh = Math.max(12, ps.transform.height * sy);
+    const fillCol = parseColorRgb(
+      ps.shapeData.fill?.color || smartArt.accentColor || palette[nodeIdx % palette.length]
     );
-    if (item.subtitle) {
+    const strokeCol = parseColorRgb(ps.shapeData.stroke?.color, { r: 1, g: 1, b: 1 });
+    const strokeW = m.len(ps.shapeData.stroke?.width ?? 1);
+    const st = String(ps.shapeData.shapeType || ShapeTypeEnum.RoundRect);
+    nodeIdx += 1;
+
+    if (st === ShapeTypeEnum.Ellipse) {
+      page.drawEllipse({
+        x: m.x(cx + sw / 2),
+        y: m.y(cy + sh / 2),
+        xScale: m.len(sw / 2),
+        yScale: m.len(sh / 2),
+        color: rgb(fillCol.r, fillCol.g, fillCol.b),
+        borderColor: rgb(strokeCol.r, strokeCol.g, strokeCol.b),
+        borderWidth: strokeW,
+      });
+    } else if (st === ShapeTypeEnum.Chevron) {
+      const notch = Math.min(sw * 0.2, sh * 0.42);
+      const midY = cy + sh / 2;
+      const pts = [
+        { x: m.x(cx), y: m.y(cy) },
+        { x: m.x(cx + sw - notch), y: m.y(cy) },
+        { x: m.x(cx + sw), y: m.y(midY) },
+        { x: m.x(cx + sw - notch), y: m.y(cy + sh) },
+        { x: m.x(cx), y: m.y(cy + sh) },
+        { x: m.x(cx + notch), y: m.y(midY) },
+      ];
+      drawPolygonPdf(page, pts, fillCol, strokeCol, strokeW);
+    } else if (st === ShapeTypeEnum.Trapezoid) {
+      const inset = Math.min(sw * 0.16, 26);
+      const pts = [
+        { x: m.x(cx + inset), y: m.y(cy) },
+        { x: m.x(cx + sw - inset), y: m.y(cy) },
+        { x: m.x(cx + sw), y: m.y(cy + sh) },
+        { x: m.x(cx), y: m.y(cy + sh) },
+      ];
+      drawPolygonPdf(page, pts, fillCol, strokeCol, strokeW);
+    } else if (st === ShapeTypeEnum.NonIsoscelesTrapezoid) {
+      const inset = Math.min(sw * 0.16, 26);
+      const pts = [
+        { x: m.x(cx), y: m.y(cy) },
+        { x: m.x(cx + sw), y: m.y(cy) },
+        { x: m.x(cx + sw - inset), y: m.y(cy + sh) },
+        { x: m.x(cx + inset), y: m.y(cy + sh) },
+      ];
+      drawPolygonPdf(page, pts, fillCol, strokeCol, strokeW);
+    } else if (st === ShapeTypeEnum.Parallelogram) {
+      const skew = Math.min(sw * 0.1, sh * 0.35);
+      const pts = [
+        { x: m.x(cx + skew), y: m.y(cy) },
+        { x: m.x(cx + sw), y: m.y(cy) },
+        { x: m.x(cx + sw - skew), y: m.y(cy + sh) },
+        { x: m.x(cx), y: m.y(cy + sh) },
+      ];
+      drawPolygonPdf(page, pts, fillCol, strokeCol, strokeW);
+    } else if (st === ShapeTypeEnum.Gear6) {
+      const teeth = 8;
+      const pts: Array<{ x: number; y: number }> = [];
+      for (let i = 0; i < teeth * 2; i++) {
+        const ang = -Math.PI / 2 + (i * Math.PI * 2) / (teeth * 2);
+        const rx = (sw / 2) * (i % 2 === 0 ? 1 : 0.76);
+        const ry = (sh / 2) * (i % 2 === 0 ? 1 : 0.76);
+        pts.push({
+          x: m.x(cx + sw / 2 + rx * Math.cos(ang)),
+          y: m.y(cy + sh / 2 + ry * Math.sin(ang)),
+        });
+      }
+      drawPolygonPdf(page, pts, fillCol, strokeCol, strokeW);
+    } else {
+      page.drawRectangle({
+        x: m.x(cx),
+        y: m.rectY(cy, sh),
+        width: m.len(sw),
+        height: m.len(sh),
+        color: rgb(fillCol.r, fillCol.g, fillCol.b),
+        borderColor: rgb(strokeCol.r, strokeCol.g, strokeCol.b),
+        borderWidth: strokeW,
+      });
+    }
+
+    const rawText =
+      ps.shapeData.shapeText?.text ??
+      documentDataToPlainText(ps.shapeData.shapeText?.dataModel?.doc) ??
+      '';
+    if (rawText) {
+      const lines = rawText.split('\n').filter((l) => l.length > 0);
+      const titleLine = lines[0] ?? '';
+      const subLine = lines.length > 1 ? lines.slice(1).join(' ') : '';
+      const titleFs = sh < 22 ? 8.5 : 10.5;
       drawSafeTextLine(
         page,
         ctx,
-        item.subtitle,
-        m.x(cx + cardW / 2),
-        m.y(cardY + cardH / 2 + 13),
-        m.len(9),
-        { r: 0.92, g: 0.95, b: 1 },
-        false,
+        titleLine,
+        m.x(cx + sw / 2),
+        m.y(cy + sh / 2 + (subLine && sh >= 28 ? -2 : 3.5)),
+        m.len(titleFs),
+        { r: 1, g: 1, b: 1 },
+        true,
         'center'
       );
+      if (subLine && sh >= 28) {
+        drawSafeTextLine(
+          page,
+          ctx,
+          subLine,
+          m.x(cx + sw / 2),
+          m.y(cy + sh / 2 + 11),
+          m.len(8.5),
+          { r: 0.92, g: 0.95, b: 1 },
+          false,
+          'center'
+        );
+      }
     }
-  });
+  }
 }
 
 async function renderSingleElementOntoPdf(

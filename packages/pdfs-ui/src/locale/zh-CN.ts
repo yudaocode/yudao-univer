@@ -73,6 +73,21 @@ const locale = {
       snap: '磁吸',
       fitWidth: '100%',
     },
+    inspector: {
+      tableThemeStyle: '表格主题样式',
+      tableThemeCustom: '自定义样式',
+      firstRow: '标题首行',
+      lastRow: '汇总末行',
+      bandedRows: '斑马纹行',
+      bandedColumns: '斑马纹列',
+      firstColumn: '强调首列',
+      lastColumn: '强调末列',
+      listPresetStyle: '列表编号/符号样式',
+      listStartNumber: '起始编号',
+      listIndentLevel: '缩进层级',
+      indentIncrease: '增加缩进',
+      indentDecrease: '减少缩进',
+    },
   },
 };
 

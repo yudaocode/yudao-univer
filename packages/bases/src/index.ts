@@ -1,4 +1,4 @@
-export const VERSION = '1.6.302';
+export const VERSION = '1.6.303';
 
 export * from './types/base-data';
 export * from './engine/base-formula-engine';

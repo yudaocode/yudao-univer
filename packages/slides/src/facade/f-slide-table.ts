@@ -5,6 +5,7 @@ import {
   type ICommandService,
   type IDocumentBody,
   type IDocumentData,
+  type Injector,
   type ITextStyle,
   Tools,
 } from '@univerjs/core';
@@ -13,6 +14,7 @@ import {
   applyTextStyleToTableCell,
   buildFrozenSlideTableTheme,
   documentDataToPlainText,
+  type IShapeData,
   type ISlidePlaceholderData,
   type ISlideTableBorder,
   type ISlideTableBuilderInfo,
@@ -535,14 +537,247 @@ export class FSlideTableCell extends FBase {
   }
 }
 
+export class FSlideTableRange extends FBase implements ISlideTableRange {
+  readonly startRow: number;
+  readonly endRow: number;
+  readonly startColumn: number;
+  readonly endColumn: number;
+  readonly rowSpan: number;
+  readonly colSpan: number;
+
+  constructor(
+    private readonly _table: FSlideTable,
+    startRow: number,
+    startColumn: number,
+    rowSpan = 1,
+    colSpan = 1
+  ) {
+    super();
+    const rs = Math.max(1, rowSpan);
+    const cs = Math.max(1, colSpan);
+    this.startRow = startRow;
+    this.startColumn = startColumn;
+    this.rowSpan = rs;
+    this.colSpan = cs;
+    this.endRow = startRow + rs - 1;
+    this.endColumn = startColumn + cs - 1;
+  }
+
+  getTable(): FSlideTable {
+    return this._table;
+  }
+
+  getStartRow(): number {
+    return this.startRow;
+  }
+
+  getEndRow(): number {
+    return this.endRow;
+  }
+
+  getStartColumn(): number {
+    return this.startColumn;
+  }
+
+  getEndColumn(): number {
+    return this.endColumn;
+  }
+
+  getRowSpan(): number {
+    return this.rowSpan;
+  }
+
+  getColumnSpan(): number {
+    return this.colSpan;
+  }
+
+  getRange(): {
+    startRow: number;
+    endRow: number;
+    startColumn: number;
+    endColumn: number;
+    rowSpan: number;
+    colSpan: number;
+  } {
+    return {
+      startRow: this.startRow,
+      endRow: this.endRow,
+      startColumn: this.startColumn,
+      endColumn: this.endColumn,
+      rowSpan: this.rowSpan,
+      colSpan: this.colSpan,
+    };
+  }
+
+  setText(text: string): this {
+    this._table.setCellText(this.startRow, this.startColumn, text);
+    return this;
+  }
+
+  setFillColor(color: string): this {
+    this._table.setCellBackground(this, color);
+    return this;
+  }
+
+  setBackgroundColor(color: string): this {
+    this._table.setCellBackground(this, color);
+    return this;
+  }
+
+  merge(): this {
+    this._table.mergeCells(this);
+    return this;
+  }
+
+  unmerge(): this {
+    this._table.unmergeCell(this.startRow, this.startColumn);
+    return this;
+  }
+}
+
 export class FSlideTable extends FPageElement {
   constructor(
     model: SlideUnitModel,
     commandService: ICommandService,
     slideId: string,
-    elementId: string
+    elementId: string,
+    injector?: Injector
   ) {
-    super(model, commandService, slideId, elementId);
+    super(model, commandService, slideId, elementId, undefined, injector);
+  }
+
+  override get elementId(): string {
+    return this._elementId;
+  }
+
+  override get unitId(): string {
+    return this._model.getUnitId();
+  }
+
+  override get subUnitId(): string {
+    return this._slideId;
+  }
+
+  override get slideModel(): SlideUnitModel {
+    return this._model;
+  }
+
+  override get injector(): Injector {
+    return super.injector;
+  }
+
+  override getName(): string {
+    return this.getTableData()?.name ?? '';
+  }
+
+  override setName(name: string): this {
+    return this.setTableName(name);
+  }
+
+  override getDescription(): string {
+    const tbl = this.getTableData();
+    return tbl?.description ?? tbl?.altText ?? '';
+  }
+
+  override setDescription(description: string): this {
+    return this.setTableDescription(description);
+  }
+
+  override setPosition(left: number, top: number): this {
+    return this.setTransform({ left, top });
+  }
+
+  override setSize(width: number, height: number): this {
+    return this.resize(width, height);
+  }
+
+  override isSelectable(): boolean {
+    return super.isSelectable();
+  }
+
+  override setSelectable(selectable: boolean): this {
+    return super.setSelectable(selectable);
+  }
+
+  override isVisible(): boolean {
+    return super.isVisible();
+  }
+
+  override setVisible(visible: boolean): this {
+    return super.setVisible(visible);
+  }
+
+  override getRichText(): string {
+    const tbl = this.getTableData();
+    if (!tbl) return '';
+    if (tbl.shapeData?.shapeText?.text !== undefined) {
+      return tbl.shapeData.shapeText.text;
+    }
+    if (tbl.shapeData?.shapeText?.dataModel?.doc) {
+      return documentDataToPlainText(tbl.shapeData.shapeText.dataModel.doc);
+    }
+    return (tbl.cells ?? [])
+      .map((row) =>
+        (row ?? [])
+          .filter((cell) => !cell?.mergedInto)
+          .map((cell) => cell?.text ?? '')
+          .join('\t')
+      )
+      .join('\n');
+  }
+
+  override setRichText(text: string | Record<string, unknown>): this {
+    const tbl = this.getTableData();
+    if (!tbl) return this;
+    let plain = '';
+    let doc: IDocumentData | undefined;
+    if (typeof text === 'string') {
+      plain = text;
+      doc = plainTextToDocumentData(plain);
+    } else if (text && typeof text === 'object') {
+      if ('body' in text && text.body && typeof text.body === 'object') {
+        doc = Tools.deepClone(text as unknown as IDocumentData);
+        plain = documentDataToPlainText(doc);
+      } else if ('dataStream' in text && typeof text.dataStream === 'string') {
+        plain = text.dataStream.replace(/\r\n$/, '').replace(/\r/g, '\n');
+        doc = plainTextToDocumentData(plain);
+      } else if ('text' in text && typeof text.text === 'string') {
+        plain = text.text;
+        doc = plainTextToDocumentData(plain);
+      } else {
+        plain = JSON.stringify(text);
+        doc = plainTextToDocumentData(plain);
+      }
+    }
+    const nextShapeData: IShapeData = {
+      ...(tbl.shapeData ? Tools.deepClone(tbl.shapeData) : {}),
+      shapeText: {
+        ...(tbl.shapeData?.shapeText ? Tools.deepClone(tbl.shapeData.shapeText) : {}),
+        isRichText: typeof text !== 'string',
+        isHorizontal: true,
+        text: plain,
+        ...(doc ? { dataModel: { doc } } : {}),
+      },
+    };
+    const patch: Partial<ISlideTableElement> = { shapeData: nextShapeData };
+    if (plain.includes('\t') && Array.isArray(tbl.cells)) {
+      const nextCells = Tools.deepClone(tbl.cells);
+      const lines = plain.split('\n');
+      for (let r = 0; r < Math.min(lines.length, nextCells.length); r++) {
+        const parts = lines[r].split('\t');
+        for (let c = 0; c < Math.min(parts.length, nextCells[r].length); c++) {
+          if (!nextCells[r][c]?.mergedInto) {
+            nextCells[r][c] = {
+              ...(nextCells[r][c] ?? { text: '' }),
+              text: parts[c],
+            };
+          }
+        }
+      }
+      patch.cells = nextCells;
+    }
+    this._patchElement(patch);
+    return this;
   }
 
   getTableData(): ISlideTableElement | undefined {
@@ -565,46 +800,79 @@ export class FSlideTable extends FPageElement {
     return tbl ? (tbl.cols ?? (tbl.cells[0]?.length ?? 0)) : 0;
   }
 
-  getTableRange(): ISlideTableRange {
-    return {
-      startRow: 0,
-      endRow: Math.max(0, this.getRowCount() - 1),
-      startColumn: 0,
-      endColumn: Math.max(0, this.getColumnCount() - 1),
-    };
+  getTableRange(): FSlideTableRange {
+    return new FSlideTableRange(
+      this,
+      0,
+      0,
+      Math.max(1, this.getRowCount()),
+      Math.max(1, this.getColumnCount())
+    );
   }
 
-  getRowsRange(startRow: number, count = 1): ISlideTableRange {
+  getRowsRange(startRow: number, count = 1): FSlideTableRange {
     const maxR = Math.max(0, this.getRowCount() - 1);
     const sr = Math.max(0, Math.min(maxR, startRow));
     const er = Math.max(sr, Math.min(maxR, sr + Math.max(1, count) - 1));
-    return {
-      startRow: sr,
-      endRow: er,
-      startColumn: 0,
-      endColumn: Math.max(0, this.getColumnCount() - 1),
-    };
+    return new FSlideTableRange(
+      this,
+      sr,
+      0,
+      er - sr + 1,
+      Math.max(1, this.getColumnCount())
+    );
   }
 
-  getColumnsRange(startColumn: number, count = 1): ISlideTableRange {
+  getColumnsRange(startColumn: number, count = 1): FSlideTableRange {
     const maxC = Math.max(0, this.getColumnCount() - 1);
     const sc = Math.max(0, Math.min(maxC, startColumn));
     const ec = Math.max(sc, Math.min(maxC, sc + Math.max(1, count) - 1));
-    return {
-      startRow: 0,
-      endRow: Math.max(0, this.getRowCount() - 1),
-      startColumn: sc,
-      endColumn: ec,
-    };
+    return new FSlideTableRange(
+      this,
+      0,
+      sc,
+      Math.max(1, this.getRowCount()),
+      ec - sc + 1
+    );
   }
 
-  getCellRange(row: number, column: number): ISlideTableRange {
-    return {
-      startRow: row,
-      endRow: row,
-      startColumn: column,
-      endColumn: column,
-    };
+  getCellRange(row: number, column: number): FSlideTableRange {
+    const tbl = this.getTableData();
+    const cells = tbl?.cells;
+    if (!cells || row < 0 || column < 0) {
+      return new FSlideTableRange(this, row, column, 1, 1);
+    }
+
+    let anchorRow = row;
+    let anchorCol = column;
+    const cell = cells[row]?.[column];
+    if (cell?.mergedInto) {
+      anchorRow = cell.mergedInto.r;
+      anchorCol = cell.mergedInto.c;
+    } else {
+      // Fallback scan for master cells defining rowSpan/colSpan without explicit mergedInto on covered slave cells
+      outer: for (let mr = 0; mr <= Math.min(row, cells.length - 1); mr++) {
+        const mRow = cells[mr];
+        if (!mRow) continue;
+        for (let mc = 0; mc <= Math.min(column, mRow.length - 1); mc++) {
+          if (mr === row && mc === column) continue;
+          const mCell = mRow[mc];
+          if (!mCell || mCell.mergedInto) continue;
+          const rs = Math.max(1, mCell.rowSpan ?? 1);
+          const cs = Math.max(1, mCell.colSpan ?? 1);
+          if ((rs > 1 || cs > 1) && mr + rs > row && mc + cs > column) {
+            anchorRow = mr;
+            anchorCol = mc;
+            break outer;
+          }
+        }
+      }
+    }
+
+    const masterCell = cells[anchorRow]?.[anchorCol];
+    const rowSpan = Math.max(1, masterCell?.rowSpan ?? 1);
+    const colSpan = Math.max(1, masterCell?.colSpan ?? 1);
+    return new FSlideTableRange(this, anchorRow, anchorCol, rowSpan, colSpan);
   }
 
   getCell(r: number, c: number): FSlideTableCell {

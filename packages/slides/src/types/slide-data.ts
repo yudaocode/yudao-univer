@@ -24,6 +24,7 @@ import type {
   ISlideTableStyleOptions,
   ISlideThemeData,
   ISmartArtData,
+  ISmartArtPresentationShape,
   ISmartArtShapeData,
   PageTypeEnum,
   ShapeTypeEnum,
@@ -893,7 +894,7 @@ export interface ISlideImageElement extends ISlideElementBase {
   svgContent?: string;
   fit?: 'contain' | 'cover' | 'fill';
   crop?: ISlideImageCrop;
-  prstGeom?: ShapeTypeEnum;
+  prstGeom?: ShapeTypeEnum | string;
   adjustValues?: Record<string, number>;
   shapeData?: IShapeData;
   borderRadius?: number;
@@ -1054,10 +1055,14 @@ export interface ISlideSmartArtItem {
 export interface ISlideSmartArtElement extends ISlideElementBase {
   type: 'smartArt';
   layout: SlideSmartArtLayout;
+  smartArtType?: SlideSmartArtLayout;
+  layoutId?: string;
   items: ISlideSmartArtItem[];
   title?: string;
   accentColor?: string;
   smartArtData?: ISmartArtData;
+  presentationShapes?: Record<string, ISmartArtPresentationShape>;
+  presentationShapeOrder?: string[];
   shapeData?: IShapeData;
 }
 

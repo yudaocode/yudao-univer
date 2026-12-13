@@ -9,7 +9,9 @@ import {
   computeSmartSnapWithEqualGap,
   DeleteSelectedPdfElementsCommand,
   DuplicateSelectedPdfElementsCommand,
+  extractPdfTableThemeFromElement,
   formatPdfDateTimeValue,
+  formatPdfListItemRows,
   type IPdfAnnotationElement,
   type IPdfBarcodeElement,
   type IPdfCheckboxElement,
@@ -48,6 +50,7 @@ import {
   renderQrCodeDataUrl,
   resolveMultiVariableText,
   resolvePdfCropBoxPt,
+  resolvePdfTableThemeStyle,
   resolvePolygonNormalizedPoints,
   SetPdfPageCropBoxCommand,
   smoothSignatureStrokeQuadratic,
@@ -2107,7 +2110,18 @@ const ListElementView: React.FC<{
   const st = element.style;
   const fontSizePx = (st?.fontSize ?? 10.5) * zoom;
   const paddingPx = (st?.padding ?? 6) * zoom;
-  const baseStartNum = Math.max(1, Math.floor(element.startNumber ?? 1));
+  const formattedRows = useMemo(
+    () => formatPdfListItemRows(element),
+    [
+      element.items,
+      element.listType,
+      element.presetId,
+      element.listPreset,
+      element.startNumber,
+      element.itemLevels,
+      element.itemChecked,
+    ]
+  );
 
   if (isEditing) {
     return (
@@ -2134,6 +2148,8 @@ const ListElementView: React.FC<{
   return (
     <div
       className="univer-pdf-text-box"
+      data-testid={`pdf-canvas-list-${element.id}`}
+      data-list-preset={element.listPreset ?? element.presetId ?? element.listType}
       style={{
         fontSize: fontSizePx,
         color: st?.color || '#31363F',
@@ -2142,43 +2158,34 @@ const ListElementView: React.FC<{
         padding: paddingPx,
       }}
     >
-      {element.items.map((item, idx) => {
-        const lvl = Math.max(0, Math.min(8, Math.floor(element.itemLevels?.[idx] ?? 0)));
-        return (
-          <div
-            key={idx}
+      {formattedRows.map((row, idx) => (
+        <div
+          key={idx}
+          data-testid={`pdf-canvas-list-item-${idx}`}
+          data-list-marker={row.marker}
+          data-list-level={row.level}
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 5 * zoom,
+            paddingLeft: row.level * 14 * zoom,
+          }}
+        >
+          <span
+            className="univer-pdf-list-marker"
             style={{
-              display: 'flex',
+              fontWeight: 600,
+              color: st?.color || '#2C53F1',
+              display: 'inline-flex',
               alignItems: 'center',
-              gap: 5 * zoom,
-              paddingLeft: lvl * 14 * zoom,
+              flexShrink: 0,
             }}
           >
-            <span style={{ fontWeight: 600, color: '#2C53F1', display: 'inline-flex', alignItems: 'center' }}>
-              {element.listType === 'ordered' ? (
-                `${baseStartNum + idx}.`
-              ) : element.listType === 'check' ? (
-                <svg
-                  viewBox="0 0 14 14"
-                  width={11 * zoom}
-                  height={11 * zoom}
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.6"
-                >
-                  <rect x="1.5" y="1.5" width="11" height="11" rx="2" />
-                  <path d="M4 7.2L6.2 9.4L10.2 4.8" strokeLinecap="round" strokeLinejoin="round" />
-                </svg>
-              ) : lvl % 2 === 1 ? (
-                '◦'
-              ) : (
-                '•'
-              )}
-            </span>
-            <span>{item}</span>
-          </div>
-        );
-      })}
+            {row.marker}
+          </span>
+          <span>{row.text}</span>
+        </div>
+      ))}
     </div>
   );
 };
@@ -2666,11 +2673,29 @@ const TableElementView: React.FC<{ element: IPdfTableElement; pageHeight: number
   const headerH = showHead ? (element.headerHeight ?? 26) * zoom : 0;
   const rowH = (element.rowHeight ?? 24) * zoom;
   const rawRows = element.rows ?? [];
-  const stripeBg = element.zebraStripeColor ?? element.stripedColor;
+  const extractedTheme = useMemo(() => extractPdfTableThemeFromElement(element), [element]);
+  const resolvedTheme = useMemo(
+    () =>
+      extractedTheme.hasExplicitTheme
+        ? resolvePdfTableThemeStyle(extractedTheme.themeId, extractedTheme.themeOptions)
+        : undefined,
+    [extractedTheme]
+  );
+  const themeOpts = extractedTheme.themeOptions;
+  const stripeBg =
+    (extractedTheme.hasExplicitTheme && !themeOpts.bandedRows
+      ? undefined
+      : (element.zebraStripeColor || element.stripedColor || resolvedTheme?.stripeBgColor)) ||
+    undefined;
   const baseBorderStyle = element.borderStyle ?? 'solid';
-  const baseBorderColor = element.borderColor || '#E3E5EA';
-  const baseBorderW = Math.max(0, (element.borderWidth ?? 0.85) * zoom);
-  const bw = element.borderWidths;
+  const baseBorderColor = element.borderColor || resolvedTheme?.borderColor || '#E3E5EA';
+  const baseBorderW = Math.max(
+    0,
+    (element.borderWidth ?? resolvedTheme?.borderWidth ?? 0.85) * zoom
+  );
+  const bw =
+    element.borderWidths ??
+    (extractedTheme.preset?.borderWidths ? extractedTheme.preset.borderWidths : undefined);
 
   const chunks = useMemo(
     () => paginatePdfTableRows(element, rawRows, pageHeight),
@@ -2733,6 +2758,9 @@ const TableElementView: React.FC<{ element: IPdfTableElement; pageHeight: number
   return (
     <div
       className="univer-pdf-table-box"
+      data-testid={`pdf-canvas-table-${element.id}`}
+      data-table-theme={extractedTheme.themeId ?? ''}
+      data-horizontal-lines-only={resolvedTheme?.horizontalLinesOnly ? 'true' : 'false'}
       style={{
         borderTop: outerBorderCss('top'),
         borderRight: outerBorderCss('right'),
@@ -2756,41 +2784,68 @@ const TableElementView: React.FC<{ element: IPdfTableElement; pageHeight: number
             pointerEvents: 'none',
           }}
         >
-          自动跨页 · 共 {chunks.length} 页
+          自动跨页 {'\u00B7'} 共 {chunks.length} 页
         </div>
       )}
 
-      {showHead && (
-        <div
-          className="univer-pdf-table-header"
-          style={{
-            height: headerH,
-            backgroundColor: element.headerStyle?.backgroundColor || '#F9FAFB',
-            color: element.headerStyle?.color || '#1B1C1F',
-            fontSize: (element.headerStyle?.fontSize ?? 10) * zoom,
-            fontWeight: element.headerStyle?.fontWeight || 'bold',
-            borderBottom: `${Math.max(0.8, bw?.bottom !== undefined ? bw.bottom * zoom : baseBorderW)}px ${baseBorderStyle} ${baseBorderColor}`,
-          }}
-        >
-          {element.columns.map((col, idx) => (
-            <div
-              key={col.id || idx}
-              className="univer-pdf-table-cell"
-              style={{
-                flex: `${col.widthRatio || 1} 1 0%`,
-                justifyContent:
-                  col.align === 'center' ? 'center' : col.align === 'right' ? 'flex-end' : 'flex-start',
-                borderRight:
-                  idx < colCount - 1 && (bw?.right === undefined || bw.right > 0)
-                    ? `${Math.max(0.8, (bw?.right ?? (element.borderWidth ?? 0.85)) * zoom)}px ${baseBorderStyle} ${baseBorderColor}`
-                    : undefined,
-              }}
-            >
-              <span>{col.header}</span>
-            </div>
-          ))}
-        </div>
-      )}
+      {showHead && (() => {
+        const headerEmphasis = !extractedTheme.hasExplicitTheme || themeOpts.firstRow;
+        const headBg = headerEmphasis
+          ? (element.headerStyle?.backgroundColor || resolvedTheme?.headBgColor || '#F9FAFB')
+          : (resolvedTheme?.bodyBgColor || element.bodyStyle?.backgroundColor || '#FFFFFF');
+        const headFg = headerEmphasis
+          ? (element.headerStyle?.color || resolvedTheme?.headTextColor || '#1B1C1F')
+          : (resolvedTheme?.bodyTextColor || element.bodyStyle?.color || '#31363F');
+        const headWeight = headerEmphasis
+          ? (element.headerStyle?.fontWeight || 'bold')
+          : 'normal';
+        return (
+          <div
+            className="univer-pdf-table-header"
+            data-testid="pdf-canvas-table-header"
+            style={{
+              height: headerH,
+              backgroundColor: headBg,
+              color: headFg,
+              fontSize: (element.headerStyle?.fontSize ?? 10) * zoom,
+              fontWeight: headWeight,
+              borderBottom: `${Math.max(0.8, bw?.bottom !== undefined ? bw.bottom * zoom : baseBorderW)}px ${baseBorderStyle} ${baseBorderColor}`,
+            }}
+          >
+            {element.columns.map((col, idx) => {
+              const headerColAccent =
+                !headerEmphasis &&
+                ((themeOpts.firstColumn && idx === 0) ||
+                  (themeOpts.lastColumn && idx === colCount - 1));
+              return (
+                <div
+                  key={col.id || idx}
+                  className="univer-pdf-table-cell"
+                  style={{
+                    flex: `${col.widthRatio || 1} 1 0%`,
+                    backgroundColor: headerColAccent
+                      ? (resolvedTheme?.firstColumnBgColor ?? headBg)
+                      : undefined,
+                    fontWeight: headerColAccent ? 'bold' : undefined,
+                    justifyContent:
+                      col.align === 'center'
+                        ? 'center'
+                        : col.align === 'right'
+                          ? 'flex-end'
+                          : 'flex-start',
+                    borderRight:
+                      idx < colCount - 1 && (bw?.right === undefined || bw.right > 0)
+                        ? `${Math.max(0.8, (bw?.right ?? (element.borderWidth ?? resolvedTheme?.borderWidth ?? 0.85)) * zoom)}px ${baseBorderStyle} ${baseBorderColor}`
+                        : undefined,
+                  }}
+                >
+                  <span>{col.header}</span>
+                </div>
+              );
+            })}
+          </div>
+        );
+      })()}
 
       {bodyRows.length > 0 && (
         <div
@@ -2812,11 +2867,21 @@ const TableElementView: React.FC<{ element: IPdfTableElement; pageHeight: number
               const endRow = rIdx + spanRows - 1;
 
               const cellStyle: IPdfTableCellStyle | undefined = element.cellStyles?.[key];
-              const tableTheme = element.metadata?.tableTheme as
-                | { options?: { firstRow?: boolean } }
-                | undefined;
               const isUnifiedFirstRow =
-                !showHead && Boolean(tableTheme?.options?.firstRow) && rIdx === 0;
+                !showHead && Boolean(themeOpts.firstRow) && rIdx === 0;
+              const isUnifiedLastRow =
+                Boolean(themeOpts.lastRow) &&
+                bodyRows.length > 1 &&
+                rIdx === bodyRows.length - 1;
+              const isFirstColumnAccent = Boolean(themeOpts.firstColumn) && cIdx === 0;
+              const isLastColumnAccent =
+                Boolean(themeOpts.lastColumn) && cIdx === colCount - 1;
+              const bandParityIdx =
+                !showHead && themeOpts.firstRow ? Math.max(0, rIdx - 1) : rIdx;
+              const isZebraRow =
+                !isUnifiedFirstRow && Boolean(themeOpts.bandedRows) && bandParityIdx % 2 === 1;
+              const isBandedColumn = Boolean(themeOpts.bandedColumns) && cIdx % 2 === 1;
+
               const vAlign =
                 cellStyle?.verticalAlign ??
                 metaVertAligns[key] ??
@@ -2849,36 +2914,78 @@ const TableElementView: React.FC<{ element: IPdfTableElement; pageHeight: number
                     : cellStyle?.fill && typeof cellStyle.fill === 'object'
                       ? cellStyle.fill.color
                       : undefined;
+
+              let themeRegionBg: string | undefined;
+              let themeRegionTextColor: string | undefined;
+              let themeRegionBold = false;
+              if (isUnifiedFirstRow) {
+                themeRegionBg =
+                  resolvedTheme?.headBgColor ??
+                  element.headerStyle?.backgroundColor ??
+                  '#F9FAFB';
+                themeRegionTextColor =
+                  resolvedTheme?.headTextColor ??
+                  element.headerStyle?.color ??
+                  '#182433';
+                themeRegionBold = true;
+              } else if (isUnifiedLastRow) {
+                themeRegionBg =
+                  resolvedTheme?.lastRowBgColor ??
+                  extractedTheme.preset?.lastRowBackgroundColor ??
+                  stripeBg ??
+                  '#F1F5F9';
+                themeRegionBold = true;
+              } else if (isFirstColumnAccent) {
+                themeRegionBg =
+                  resolvedTheme?.firstColumnBgColor ??
+                  extractedTheme.preset?.firstColumnBackgroundColor ??
+                  stripeBg ??
+                  '#F1F5F9';
+                themeRegionBold = true;
+              } else if (isLastColumnAccent) {
+                themeRegionBg =
+                  resolvedTheme?.lastColumnBgColor ??
+                  extractedTheme.preset?.firstColumnBackgroundColor ??
+                  stripeBg ??
+                  '#F1F5F9';
+                themeRegionBold = true;
+              } else if (isZebraRow && stripeBg) {
+                themeRegionBg = stripeBg;
+              } else if (isBandedColumn) {
+                themeRegionBg = resolvedTheme?.bandedColumnBgColor ?? stripeBg ?? '#F8FAFC';
+              }
+
               const resolvedBg =
                 cellStyle?.fill === null
                   ? 'transparent'
                   : (cellStyle?.backgroundColor ??
                     fillBg ??
-                    (isUnifiedFirstRow
-                      ? (element.headerStyle?.backgroundColor ?? '#F9FAFB')
-                      : rIdx % 2 === 1 && stripeBg
-                        ? stripeBg
-                        : (element.bodyStyle?.backgroundColor ?? '#FFFFFF')));
+                    themeRegionBg ??
+                    resolvedTheme?.bodyBgColor ??
+                    element.bodyStyle?.backgroundColor ??
+                    '#FFFFFF');
               const resolvedTextColor =
                 cellStyle?.color ??
                 cellStyle?.fontColor ??
-                (isUnifiedFirstRow
-                  ? (element.headerStyle?.color ?? '#182433')
-                  : (element.bodyStyle?.color ?? '#31363F'));
+                themeRegionTextColor ??
+                resolvedTheme?.bodyTextColor ??
+                element.bodyStyle?.color ??
+                '#31363F';
               const resolvedWeight =
                 cellStyle?.fontWeight ??
                 (cellStyle?.bold !== undefined
                   ? cellStyle.bold
                     ? 'bold'
                     : 'normal'
-                  : isUnifiedFirstRow
-                    ? (element.headerStyle?.fontWeight ?? 'bold')
+                  : themeRegionBold
+                    ? 'bold'
                     : (element.bodyStyle?.fontWeight ?? 'normal'));
 
               return (
                 <div
                   key={key}
                   className="univer-pdf-table-cell"
+                  data-testid={`pdf-canvas-table-cell-${rIdx}-${cIdx}`}
                   style={{
                     gridColumn: `${cIdx + 1} / span ${spanCols}`,
                     gridRow: `${rIdx + 1} / span ${spanRows}`,
@@ -2896,6 +3003,10 @@ const TableElementView: React.FC<{ element: IPdfTableElement; pageHeight: number
                       vAlign === 'top' ? 'flex-start' : vAlign === 'bottom' ? 'flex-end' : 'center',
                     justifyContent:
                       hAlign === 'center' ? 'center' : hAlign === 'right' ? 'flex-end' : 'flex-start',
+                    borderTop:
+                      isUnifiedLastRow && resolvedTheme
+                        ? `${Math.max(1, resolvedTheme.lastRowTopBorderWidth * zoom)}px ${cellBStyle} ${cellBColor}`
+                        : undefined,
                     borderRight:
                       endCol < colCount - 1 && rightW > 0
                         ? `${Math.max(0.8, rightW)}px ${cellBStyle} ${cellBColor}`

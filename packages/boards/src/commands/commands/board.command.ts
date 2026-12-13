@@ -250,12 +250,19 @@ export const UpdateBoardElementsCommand: ICommand<IUpdateBoardElementsCommandPar
         ) {
           preferWorldIds.add(item.id);
         }
-        afterSnapshot.elements[item.id] = {
+        const merged = {
           ...existing,
           ...clonedPatch,
           id: existing.id,
           type: existing.type,
         } as IBoardElement;
+        if ('parentId' in clonedPatch && (clonedPatch.parentId === undefined || clonedPatch.parentId === null)) {
+          delete merged.parentId;
+        }
+        if ('laneId' in clonedPatch && (clonedPatch.laneId === undefined || clonedPatch.laneId === null)) {
+          delete merged.laneId;
+        }
+        afterSnapshot.elements[item.id] = merged;
         changed = true;
       }
     }

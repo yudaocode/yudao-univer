@@ -8,6 +8,7 @@ import {
   DeleteSlideCommentCommand,
   DeleteSlideElementsCommand,
   extractSlideDatasetCodes,
+  getDefaultSmartArtUrnForLayout,
   getSlideEffectiveReadingOrder,
   GroupSlideElementsCommand,
   inspectSlideDeckAccessibility,
@@ -21,6 +22,7 @@ import {
   ISlideSelectionService,
   type ISlideShapeElement,
   type ISlideSmartArtElement,
+  type ISlideSmartArtItem,
   type ISlideTableElement,
   type ISlideTextElement,
   MergeSlideShapesCommand,
@@ -30,8 +32,10 @@ import {
   ReplaceSlideSnapshotCommand,
   ReplySlideCommentCommand,
   ResolveSlideCommentCommand,
+  resolveSmartArtCategoryAndLayout,
   SetSlideAnimationsCommand,
   SetSlideSizeCommand,
+  ShapeTypeEnum,
   SLIDE_THEME_PRESETS,
   type SlideActionTrigger,
   type SlideActionType,
@@ -45,9 +49,9 @@ import {
   type SlideShapeBooleanMode,
   type SlideShapeKind,
   type SlideSizePreset,
-  type SlideSmartArtLayout,
   type SlideTextWarpPreset,
   type SlideTransitionType,
+  SMARTART_OFFICEART_LAYOUT_CATALOG,
   SmartArtDirectionEnum,
   smartArtDataToItems,
   smartArtItemsToData,
@@ -81,6 +85,45 @@ const SAMPLE_DATASET_JSON = JSON.stringify(
   null,
   2
 );
+
+const SMARTART_CATALOG_GROUPS: Array<{
+  groupKey: string;
+  groupZh: string;
+  items: Array<(typeof SMARTART_OFFICEART_LAYOUT_CATALOG)[number]>;
+}> = [];
+
+for (const entry of SMARTART_OFFICEART_LAYOUT_CATALOG) {
+  let grp = SMARTART_CATALOG_GROUPS.find((g) => g.groupKey === entry.groupKey);
+  if (!grp) {
+    grp = { groupKey: entry.groupKey, groupZh: entry.groupZh, items: [] };
+    SMARTART_CATALOG_GROUPS.push(grp);
+  }
+  grp.items.push(entry);
+}
+
+function countSmartArtTreeNodes(list: ISlideSmartArtItem[]): number {
+  return list.reduce((sum, item) => sum + 1 + countSmartArtTreeNodes(item.children ?? []), 0);
+}
+
+function getSmartArtListAtParentPath(
+  rootList: ISlideSmartArtItem[],
+  parentPath: number[]
+): { list: ISlideSmartArtItem[]; parentNode: ISlideSmartArtItem | null } {
+  let currentList = rootList;
+  let parentNode: ISlideSmartArtItem | null = null;
+  for (const step of parentPath) {
+    const target = currentList[step];
+    if (!target) {
+      return { list: currentList, parentNode };
+    }
+    if (!target.children) {
+      target.children = [];
+    }
+    parentNode = target;
+    currentList = target.children;
+  }
+  return { list: currentList, parentNode };
+}
 
 export const SlidesInspectorPanel: React.FC = () => {
   const commandService = useDependency(ICommandService);
@@ -934,7 +977,7 @@ export const SlidesInspectorPanel: React.FC = () => {
                       {(
                         [
                           { mode: 'union', label: '布尔联合' },
-                          { mode: 'combine', label: '布尔组合' },
+                          { mode: 'combine', label: '布尔组合 (异或)' },
                           { mode: 'intersect', label: '布尔相交' },
                           { mode: 'subtract', label: '布尔剪除' },
                           { mode: 'fragment', label: '布尔拆分' },
@@ -1546,260 +1589,287 @@ export const SlidesInspectorPanel: React.FC = () => {
                   </div>
                 )}
 
-                {selectedEl.type === 'smartArt' && (
-                  <div className="univer-slides-field-section">
-                    <div className="univer-slides-section-heading">智能图示 SmartArt 节点</div>
-                    <label className="univer-slides-field-row">
-                      <span>图示布局</span>
-                      <select
-                        className="univer-slides-select"
-                        value={(selectedEl as ISlideSmartArtElement).layout}
-                        onChange={(e) => {
-                          const sa = selectedEl as ISlideSmartArtElement;
-                          const nextLayout = e.target.value as SlideSmartArtLayout;
-                          const baseData = smartArtItemsToData({
-                            layout: nextLayout,
-                            items: sa.items,
-                            width: sa.width,
-                            height: sa.height,
-                          });
-                          const synced = rebuildSmartArtPresentationShapes(
-                            baseData,
-                            sa.width,
-                            sa.height
-                          );
-                          patchElement({
-                            layout: nextLayout,
-                            smartArtData: synced,
-                          } as Partial<ISlideSmartArtElement>);
-                        }}
-                      >
-                        <option value="process">递进流程 (Process)</option>
-                        <option value="cycle">闭环循环 (Cycle)</option>
-                        <option value="hierarchy">组织架构 (Hierarchy)</option>
-                        <option value="list">分组列表 (List)</option>
-                        <option value="pyramid">战略金字塔 (Pyramid)</option>
-                        <option value="matrix">四象限矩阵 (Matrix)</option>
-                        <option value="funnel">转化漏斗 (Funnel)</option>
-                        <option value="timeline">里程碑时间轴 (Timeline)</option>
-                      </select>
-                    </label>
+                {selectedEl.type === 'smartArt' && (() => {
+                  const saEl = selectedEl as ISlideSmartArtElement;
+                  const currentUrn =
+                    saEl.layoutId ||
+                    saEl.smartArtData?.layout?.id ||
+                    getDefaultSmartArtUrnForLayout(saEl.layout);
+                  const isKnownCatalogUrn = SMARTART_OFFICEART_LAYOUT_CATALOG.some(
+                    (entry) => entry.urn === currentUrn
+                  );
+                  const treeItems: ISlideSmartArtItem[] =
+                    saEl.items && saEl.items.length > 0
+                      ? saEl.items
+                      : saEl.smartArtData
+                        ? smartArtDataToItems(saEl.smartArtData)
+                        : [];
+                  const totalTreeNodes = countSmartArtTreeNodes(treeItems);
 
-                    <label className="univer-slides-field-row">
-                      <span>排列方向</span>
-                      <select
-                        className="univer-slides-select"
-                        value={
-                          (selectedEl as ISlideSmartArtElement).smartArtData?.direction ??
-                          SmartArtDirectionEnum.LeftToRight
-                        }
-                        onChange={(e) => {
-                          const sa = selectedEl as ISlideSmartArtElement;
-                          const dir = e.target.value as SmartArtDirectionEnum;
-                          const baseData =
-                            sa.smartArtData ??
-                            smartArtItemsToData({
-                              layout: sa.layout,
-                              items: sa.items,
-                              width: sa.width,
-                              height: sa.height,
-                            });
-                          baseData.direction = dir;
-                          const synced = rebuildSmartArtPresentationShapes(
-                            baseData,
-                            sa.width,
-                            sa.height
-                          );
-                          patchElement({
-                            smartArtData: synced,
-                            items: smartArtDataToItems(synced),
-                          } as Partial<ISlideSmartArtElement>);
-                        }}
-                      >
-                        <option value="leftToRight">从左到右 (LTR)</option>
-                        <option value="rightToLeft">从右到左 (RTL)</option>
-                      </select>
-                    </label>
+                  const applySmartArtPatch = (
+                    nextItems: ISlideSmartArtItem[],
+                    nextUrn = currentUrn,
+                    nextDirection?: SmartArtDirectionEnum
+                  ) => {
+                    const resolvedUrn =
+                      nextUrn ||
+                      saEl.layoutId ||
+                      saEl.smartArtData?.layout?.id ||
+                      getDefaultSmartArtUrnForLayout(saEl.layout);
+                    const { internalLayout } = resolveSmartArtCategoryAndLayout(resolvedUrn);
+                    const direction =
+                      nextDirection ??
+                      saEl.smartArtData?.direction ??
+                      SmartArtDirectionEnum.LeftToRight;
+                    const baseData = smartArtItemsToData({
+                      layout: internalLayout,
+                      layoutId: resolvedUrn,
+                      items: nextItems,
+                      width: saEl.width,
+                      height: saEl.height,
+                      direction,
+                      smartArtData: saEl.smartArtData,
+                      rebuildFromItems: true,
+                    });
+                    const synced = rebuildSmartArtPresentationShapes(
+                      baseData,
+                      saEl.width,
+                      saEl.height
+                    );
+                    patchElement({
+                      layout: internalLayout,
+                      smartArtType: internalLayout,
+                      layoutId: resolvedUrn,
+                      items: nextItems,
+                      smartArtData: synced,
+                      presentationShapes: synced.presentationShapes,
+                      presentationShapeOrder: synced.presentationShapeOrder,
+                      shapeData: {
+                        ...(saEl.shapeData ?? { shapeType: ShapeTypeEnum.SmartArt }),
+                        shapeType: ShapeTypeEnum.SmartArt,
+                        smartArt: synced,
+                      },
+                    } as Partial<ISlideSmartArtElement>);
+                  };
 
-                    {(selectedEl as ISlideSmartArtElement).items.map((item, idx) => (
-                      <div key={item.id} className="univer-slides-smartart-node-group">
-                        <div className="univer-slides-smartart-row">
-                          <input
-                            className="univer-slides-input"
-                            value={item.title}
-                            onChange={(e) => {
-                              const sa = selectedEl as ISlideSmartArtElement;
-                              const nextItems = Tools.deepClone(sa.items);
-                              nextItems[idx].title = e.target.value;
-                              const synced = smartArtItemsToData({
-                                layout: sa.layout,
-                                items: nextItems,
-                                width: sa.width,
-                                height: sa.height,
-                              });
-                              patchElement({
-                                items: nextItems,
-                                smartArtData: synced,
-                              } as Partial<ISlideSmartArtElement>);
-                            }}
-                          />
-                          <input
-                            className="univer-slides-input"
-                            placeholder="副标题"
-                            value={item.subtitle ?? ''}
-                            onChange={(e) => {
-                              const sa = selectedEl as ISlideSmartArtElement;
-                              const nextItems = Tools.deepClone(sa.items);
-                              nextItems[idx].subtitle = e.target.value;
-                              const synced = smartArtItemsToData({
-                                layout: sa.layout,
-                                items: nextItems,
-                                width: sa.width,
-                                height: sa.height,
-                              });
-                              patchElement({
-                                items: nextItems,
-                                smartArtData: synced,
-                              } as Partial<ISlideSmartArtElement>);
-                            }}
-                          />
-                          <button
-                            type="button"
-                            className="univer-slides-mini-btn"
-                            title="降级为上一节点子项 (Demote)"
-                            disabled={idx === 0}
-                            onClick={() => {
-                              if (idx === 0) return;
-                              const sa = selectedEl as ISlideSmartArtElement;
-                              const nextItems = Tools.deepClone(sa.items);
-                              const [moved] = nextItems.splice(idx, 1);
-                              nextItems[idx - 1].children = [
-                                ...(nextItems[idx - 1].children ?? []),
-                                moved,
-                              ];
-                              const synced = smartArtItemsToData({
-                                layout: sa.layout,
-                                items: nextItems,
-                                width: sa.width,
-                                height: sa.height,
-                              });
-                              patchElement({
-                                items: nextItems,
-                                smartArtData: synced,
-                              } as Partial<ISlideSmartArtElement>);
-                            }}
-                          >
-                            降级
-                          </button>
-                          {(selectedEl as ISlideSmartArtElement).items.length > 1 && (
-                            <button
-                              type="button"
-                              className="univer-slides-mini-btn"
-                              onClick={() => {
-                                const sa = selectedEl as ISlideSmartArtElement;
-                                const nextItems = Tools.deepClone(sa.items).filter(
-                                  (_, i) => i !== idx
-                                );
-                                const synced = smartArtItemsToData({
-                                  layout: sa.layout,
-                                  items: nextItems,
-                                  width: sa.width,
-                                  height: sa.height,
-                                });
-                                patchElement({
-                                  items: nextItems,
-                                  smartArtData: synced,
-                                } as Partial<ISlideSmartArtElement>);
-                              }}
-                            >
-                              删除
-                            </button>
-                          )}
-                        </div>
-                        {(item.children ?? []).map((child, cIdx) => (
+                  const renderOutlineTree = (
+                    nodes: ISlideSmartArtItem[],
+                    parentPath: number[],
+                    depth: number
+                  ): React.ReactNode =>
+                    nodes.map((node, idx) => {
+                      const currentPath = [...parentPath, idx];
+                      const pathKey = `${node.id}-${currentPath.join('.')}`;
+                      return (
+                        <div
+                          key={pathKey}
+                          className="univer-slides-smartart-node-group"
+                          data-smartart-depth={depth}
+                        >
                           <div
-                            key={child.id}
                             className="univer-slides-smartart-row"
-                            style={{ paddingLeft: 16 }}
+                            style={{ paddingLeft: depth * 16 }}
                           >
+                            <span
+                              className="univer-slides-hint"
+                              style={{ minWidth: 22, fontWeight: 600 }}
+                            >
+                              L{depth + 1}
+                            </span>
                             <input
                               className="univer-slides-input"
-                              value={child.title}
+                              value={node.title}
                               onChange={(e) => {
-                                const sa = selectedEl as ISlideSmartArtElement;
-                                const nextItems = Tools.deepClone(sa.items);
-                                if (nextItems[idx]?.children?.[cIdx]) {
-                                  nextItems[idx].children![cIdx].title = e.target.value;
+                                const nextItems = Tools.deepClone(treeItems);
+                                const { list } = getSmartArtListAtParentPath(nextItems, parentPath);
+                                if (list[idx]) {
+                                  list[idx].title = e.target.value;
+                                  applySmartArtPatch(nextItems);
                                 }
-                                const synced = smartArtItemsToData({
-                                  layout: sa.layout,
-                                  items: nextItems,
-                                  width: sa.width,
-                                  height: sa.height,
-                                });
-                                patchElement({
-                                  items: nextItems,
-                                  smartArtData: synced,
-                                } as Partial<ISlideSmartArtElement>);
+                              }}
+                            />
+                            <input
+                              className="univer-slides-input"
+                              placeholder="副标题"
+                              value={node.subtitle ?? ''}
+                              onChange={(e) => {
+                                const nextItems = Tools.deepClone(treeItems);
+                                const { list } = getSmartArtListAtParentPath(nextItems, parentPath);
+                                if (list[idx]) {
+                                  list[idx].subtitle = e.target.value;
+                                  applySmartArtPatch(nextItems);
+                                }
                               }}
                             />
                             <button
                               type="button"
                               className="univer-slides-mini-btn"
-                              title="升级为顶级节点 (Promote)"
+                              title="添加子级节点 (Add Child)"
                               onClick={() => {
-                                const sa = selectedEl as ISlideSmartArtElement;
-                                const nextItems = Tools.deepClone(sa.items);
-                                const children = nextItems[idx].children ?? [];
-                                const [promoted] = children.splice(cIdx, 1);
-                                nextItems[idx].children = children;
-                                if (promoted) {
-                                  nextItems.splice(idx + 1, 0, promoted);
+                                const nextItems = Tools.deepClone(treeItems);
+                                const { list } = getSmartArtListAtParentPath(nextItems, parentPath);
+                                const target = list[idx];
+                                if (target) {
+                                  target.children = [
+                                    ...(target.children ?? []),
+                                    {
+                                      id: `sa-${generateRandomId(4)}`,
+                                      title: '新子级节点',
+                                      subtitle: '',
+                                    },
+                                  ];
+                                  applySmartArtPatch(nextItems);
                                 }
-                                const synced = smartArtItemsToData({
-                                  layout: sa.layout,
-                                  items: nextItems,
-                                  width: sa.width,
-                                  height: sa.height,
-                                });
-                                patchElement({
-                                  items: nextItems,
-                                  smartArtData: synced,
-                                } as Partial<ISlideSmartArtElement>);
+                              }}
+                            >
+                              +子项
+                            </button>
+                            <button
+                              type="button"
+                              className="univer-slides-mini-btn"
+                              title="升级至上一层级 (Promote)"
+                              disabled={depth === 0}
+                              onClick={() => {
+                                if (depth === 0) return;
+                                const nextItems = Tools.deepClone(treeItems);
+                                const grandParentPath = parentPath.slice(0, -1);
+                                const parentIdx = parentPath[parentPath.length - 1];
+                                const { list: parentSiblings } = getSmartArtListAtParentPath(
+                                  nextItems,
+                                  grandParentPath
+                                );
+                                const parentNode = parentSiblings[parentIdx];
+                                if (!parentNode || !parentNode.children) return;
+                                const [promoted] = parentNode.children.splice(idx, 1);
+                                if (parentNode.children.length === 0) {
+                                  delete parentNode.children;
+                                }
+                                if (promoted) {
+                                  parentSiblings.splice(parentIdx + 1, 0, promoted);
+                                  applySmartArtPatch(nextItems);
+                                }
                               }}
                             >
                               升级
                             </button>
+                            <button
+                              type="button"
+                              className="univer-slides-mini-btn"
+                              title="降级为上一同级节点子项 (Demote)"
+                              disabled={idx === 0}
+                              onClick={() => {
+                                if (idx === 0) return;
+                                const nextItems = Tools.deepClone(treeItems);
+                                const { list } = getSmartArtListAtParentPath(nextItems, parentPath);
+                                const prevSibling = list[idx - 1];
+                                if (!prevSibling) return;
+                                const [moved] = list.splice(idx, 1);
+                                if (moved) {
+                                  prevSibling.children = [...(prevSibling.children ?? []), moved];
+                                  applySmartArtPatch(nextItems);
+                                }
+                              }}
+                            >
+                              降级
+                            </button>
+                            {totalTreeNodes > 1 && (
+                              <button
+                                type="button"
+                                className="univer-slides-mini-btn"
+                                title="删除节点 (Delete)"
+                                onClick={() => {
+                                  const nextItems = Tools.deepClone(treeItems);
+                                  const { list, parentNode } = getSmartArtListAtParentPath(
+                                    nextItems,
+                                    parentPath
+                                  );
+                                  list.splice(idx, 1);
+                                  if (parentNode && parentNode.children && parentNode.children.length === 0) {
+                                    delete parentNode.children;
+                                  }
+                                  applySmartArtPatch(nextItems);
+                                }}
+                              >
+                                删除
+                              </button>
+                            )}
                           </div>
-                        ))}
-                      </div>
-                    ))}
+                          {node.children && node.children.length > 0 &&
+                            renderOutlineTree(node.children, currentPath, depth + 1)}
+                        </div>
+                      );
+                    });
 
-                    <button
-                      type="button"
-                      className="univer-slides-secondary-btn"
-                      onClick={() => {
-                        const sa = selectedEl as ISlideSmartArtElement;
-                        const nextItems = [
-                          ...Tools.deepClone(sa.items),
-                          { id: `sa-${generateRandomId(4)}`, title: '新阶段节点', subtitle: '关键动作' },
-                        ];
-                        const synced = smartArtItemsToData({
-                          layout: sa.layout,
-                          items: nextItems,
-                          width: sa.width,
-                          height: sa.height,
-                        });
-                        patchElement({
-                          items: nextItems,
-                          smartArtData: synced,
-                        } as Partial<ISlideSmartArtElement>);
-                      }}
-                    >
-                      + 添加图示节点
-                    </button>
-                  </div>
-                )}
+                  return (
+                    <div className="univer-slides-field-section">
+                      <div className="univer-slides-section-heading">智能图示 SmartArt 节点</div>
+                      <label className="univer-slides-field-row">
+                        <span>图示布局</span>
+                        <select
+                          className="univer-slides-select"
+                          value={currentUrn}
+                          onChange={(e) => {
+                            const nextUrn = e.target.value;
+                            applySmartArtPatch(Tools.deepClone(treeItems), nextUrn);
+                          }}
+                        >
+                          {!isKnownCatalogUrn && (
+                            <option value={currentUrn}>{currentUrn}</option>
+                          )}
+                          {SMARTART_CATALOG_GROUPS.map((grp) => (
+                            <optgroup key={grp.groupKey} label={grp.groupZh}>
+                              {grp.items.map((opt) => (
+                                <option key={opt.urn} value={opt.urn}>
+                                  {opt.labelZh}
+                                </option>
+                              ))}
+                            </optgroup>
+                          ))}
+                        </select>
+                      </label>
+
+                      <label className="univer-slides-field-row">
+                        <span>排列方向</span>
+                        <select
+                          className="univer-slides-select"
+                          value={
+                            saEl.smartArtData?.direction ??
+                            SmartArtDirectionEnum.LeftToRight
+                          }
+                          onChange={(e) => {
+                            const dir = e.target.value as SmartArtDirectionEnum;
+                            applySmartArtPatch(Tools.deepClone(treeItems), currentUrn, dir);
+                          }}
+                        >
+                          <option value="leftToRight">从左到右 (LTR)</option>
+                          <option value="rightToLeft">从右到左 (RTL)</option>
+                        </select>
+                      </label>
+
+                      <div className="univer-slides-smartart-tree">
+                        {renderOutlineTree(treeItems, [], 0)}
+                      </div>
+
+                      <button
+                        type="button"
+                        className="univer-slides-secondary-btn"
+                        onClick={() => {
+                          const nextItems = [
+                            ...Tools.deepClone(treeItems),
+                            {
+                              id: `sa-${generateRandomId(4)}`,
+                              title: '新阶段节点',
+                              subtitle: '关键动作',
+                            },
+                          ];
+                          applySmartArtPatch(nextItems);
+                        }}
+                      >
+                        + 添加图示节点
+                      </button>
+                    </div>
+                  );
+                })()}
 
                 {selectedEl.type === 'table' && (
                   <div className="univer-slides-field-section">

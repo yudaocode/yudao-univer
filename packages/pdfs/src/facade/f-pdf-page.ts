@@ -218,6 +218,7 @@ function isOrderedListPreset(presetId?: string): boolean {
   if (!presetId) return false;
   return (
     presetId.startsWith('ordered-') ||
+    presetId.startsWith('numbered') ||
     presetId === 'decimal' ||
     presetId === 'upper-alpha' ||
     presetId === 'lower-alpha' ||
@@ -665,6 +666,7 @@ export class FPdfPage {
         id,
         listType,
         presetId: resolvedPresetId,
+        listPreset: resolvedPresetId,
         startNumber: normalized.startNumber,
         itemLevels,
         items,

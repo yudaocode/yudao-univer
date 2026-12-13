@@ -37,7 +37,7 @@ function resolveSvgBgFlags(background: BoardPrintBackgroundMode): {
 }
 
 /**
- * Generates a self-contained, high-DPI print-ready HTML document (`@univerjs-pro/boards-print` parity)
+ * Generates a self-contained, high-DPI print-ready HTML document (`boards-print` parity)
  * supporting whole-board, selected-elements, and frame-per-page pagination modes.
  */
 export function exportBoardPrintHtml(

@@ -29,6 +29,7 @@ import {
   type IPdfTableThemePreset,
   type IPdfTextElement,
   type IPdfTextStyle,
+  isPdfListPresetOrdered,
   normalizeImageCrop,
   PDF_TABLE_THEME_PRESETS,
   type PdfAnnotationStatus,
@@ -1607,11 +1608,13 @@ export class FPdfList extends FPdfPageElement {
   }
 
   getPresetId(): PdfListPresetId | undefined {
-    return this._readListEl().presetId;
+    const el = this._readListEl();
+    return el.listPreset ?? el.presetId;
   }
 
   getPreset(): PdfListPresetId {
     const el = this._readListEl();
+    if (el.listPreset) return el.listPreset;
     if (el.presetId) return el.presetId;
     if (el.listType === 'ordered') return PdfListPresetId.ORDERED_DECIMAL_DOT;
     if (el.listType === 'check') return PdfListPresetId.UNORDERED_CHECK;
@@ -1620,13 +1623,7 @@ export class FPdfList extends FPdfPageElement {
 
   setPreset(presetId: PdfListPresetId): this {
     const el = this._readListEl();
-    const isOrdered =
-      presetId.startsWith('ordered-') ||
-      presetId === 'decimal' ||
-      presetId === 'upper-alpha' ||
-      presetId === 'lower-alpha' ||
-      presetId === 'upper-roman' ||
-      presetId === 'lower-roman';
+    const isOrdered = isPdfListPresetOrdered(presetId);
     const impliedType: 'bullet' | 'ordered' | 'check' = isOrdered
       ? 'ordered'
       : presetId === 'checklist'
@@ -1640,6 +1637,7 @@ export class FPdfList extends FPdfPageElement {
 
     return this.update({
       presetId,
+      listPreset: presetId,
       listType: impliedType,
       metadata: {
         ...(el.metadata ?? {}),
@@ -2042,7 +2040,7 @@ export class FPdfTable extends FPdfPageElement {
       return meta.themePresetId as unknown as Readonly<IPdfTableTheme> & string;
     }
     const storedObj = meta.tableTheme as IPdfTableTheme | undefined;
-    if (storedObj || meta.isUnifiedGridTable === true) {
+    if (storedObj || cur.themeId !== undefined || cur.themeOptions !== undefined || meta.isUnifiedGridTable === true) {
       const defaultOpts: Required<IPdfTableThemeOptions> = {
         firstRow: false,
         lastRow: false,
@@ -2052,14 +2050,18 @@ export class FPdfTable extends FPdfPageElement {
         bandedColumns: false,
       };
       return Tools.deepClone({
-        styleId: storedObj?.styleId ?? ((meta.themePresetId as string | undefined) ?? null),
+        styleId:
+          cur.themeId !== undefined
+            ? cur.themeId
+            : (storedObj?.styleId ?? ((meta.themePresetId as string | undefined) ?? null)),
         options: {
           ...defaultOpts,
           ...(storedObj?.options ?? {}),
+          ...(cur.themeOptions ?? {}),
         },
       }) as unknown as Readonly<IPdfTableTheme> & string;
     }
-    return (meta.themePresetId as string | undefined) as unknown as Readonly<IPdfTableTheme> & string;
+    return ((cur.themeId ?? (meta.themePresetId as string | undefined)) as unknown) as Readonly<IPdfTableTheme> & string;
   }
 
   getThemeObject(): Readonly<IPdfTableTheme> {
@@ -2067,7 +2069,10 @@ export class FPdfTable extends FPdfPageElement {
     const meta = cur.metadata ?? {};
     const storedObj = meta.tableTheme as IPdfTableTheme | undefined;
     return Tools.deepClone({
-      styleId: storedObj?.styleId ?? ((meta.themePresetId as string | undefined) ?? null),
+      styleId:
+        cur.themeId !== undefined
+          ? cur.themeId
+          : (storedObj?.styleId ?? ((meta.themePresetId as string | undefined) ?? null)),
       options: {
         firstRow: false,
         lastRow: false,
@@ -2076,6 +2081,7 @@ export class FPdfTable extends FPdfPageElement {
         bandedRows: false,
         bandedColumns: false,
         ...(storedObj?.options ?? {}),
+        ...(cur.themeOptions ?? {}),
       },
     });
   }
@@ -2112,6 +2118,8 @@ export class FPdfTable extends FPdfPageElement {
         : undefined;
 
       return this.update({
+        themeId: styleId ?? null,
+        themeOptions: resolvedOptions,
         ...(preset
           ? {
               borderColor: preset.borderColor,
@@ -2209,9 +2217,10 @@ export class FPdfTable extends FPdfPageElement {
     }
     const cur = this._readTableEl();
     return this.update({
+      themeId: preset.id,
       borderColor: preset.borderColor,
       borderWidth: preset.borderWidth,
-      ...(preset.borderWidths ? { borderWidths: preset.borderWidths } : {}),
+      borderWidths: preset.borderWidths,
       zebraStripeColor: preset.zebraStripeColor,
       stripedColor: preset.zebraStripeColor,
       headerStyle: {

@@ -2,9 +2,12 @@ import {
   type Dependency,
   DependentOn,
   ICommandService,
+  type ILanguagePack,
   Inject,
   Injector,
   IUniverInstanceService,
+  LocaleService,
+  LocaleType,
   Plugin,
   UniverInstanceType,
 } from '@univerjs/core';
@@ -45,6 +48,8 @@ import {
   ApplySlideSnapshotMutation,
   SetActiveSlideMutation,
 } from './commands/mutations/slide.mutation';
+import enUS from './locale/en-US';
+import zhCN from './locale/zh-CN';
 import { SlideUnitModel } from './models/slide-unit-model';
 import {
   type ISlideIoAdapter,
@@ -65,6 +70,51 @@ export interface IUniverSlidesConfig {
 
 export const UNIVER_SLIDES_PLUGIN_NAME = 'UNIVER_SLIDES_PLUGIN';
 
+function buildNonClobberingLocalePatch(
+  defaults: Record<string, unknown>,
+  existing: Record<string, unknown> | undefined
+): Record<string, unknown> {
+  if (!existing || typeof existing !== 'object') {
+    return { ...defaults };
+  }
+  const merged: Record<string, unknown> = {};
+  for (const [key, defVal] of Object.entries(defaults)) {
+    const curVal = existing[key];
+    if (
+      defVal &&
+      typeof defVal === 'object' &&
+      !Array.isArray(defVal)
+    ) {
+      merged[key] = buildNonClobberingLocalePatch(
+        defVal as Record<string, unknown>,
+        curVal && typeof curVal === 'object' && !Array.isArray(curVal)
+          ? (curVal as Record<string, unknown>)
+          : undefined
+      );
+    } else if (curVal === undefined) {
+      merged[key] = defVal;
+    } else {
+      merged[key] = curVal;
+    }
+  }
+  return merged;
+}
+
+function findExistingLocalePack(
+  localeService: LocaleService,
+  locale: LocaleType
+): Record<string, unknown> | undefined {
+  for (const val of Object.values(localeService as unknown as Record<string, unknown>)) {
+    if (val && typeof val === 'object' && !Array.isArray(val)) {
+      const candidate = (val as Record<string, unknown>)[locale];
+      if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)) {
+        return candidate as Record<string, unknown>;
+      }
+    }
+  }
+  return undefined;
+}
+
 export class UniverSlidesPlugin extends Plugin {
   static override pluginName = UNIVER_SLIDES_PLUGIN_NAME;
   static override packageName = '@yudaocode/univer-slides';
@@ -79,6 +129,22 @@ export class UniverSlidesPlugin extends Plugin {
   }
 
   override onStarting(): void {
+    if (this._injector.has(LocaleService)) {
+      const localeService = this._injector.get(LocaleService);
+      const existingZh = findExistingLocalePack(localeService, LocaleType.ZH_CN);
+      const existingEn = findExistingLocalePack(localeService, LocaleType.EN_US);
+      localeService.load({
+        [LocaleType.ZH_CN]: buildNonClobberingLocalePatch(
+          zhCN as unknown as Record<string, unknown>,
+          existingZh
+        ) as ILanguagePack,
+        [LocaleType.EN_US]: buildNonClobberingLocalePatch(
+          enUS as unknown as Record<string, unknown>,
+          existingEn
+        ) as ILanguagePack,
+      });
+    }
+
     this.disposeWithMe(
       this._univerInstanceService.registerCtorForType(
         UniverInstanceType.UNIVER_SLIDE,

@@ -487,6 +487,7 @@ export type BaseCellValue =
   | string[]
   | number[]
   | boolean[]
+  | IBasePerson
   | IBasePerson[]
   | IBaseAttachment[]
   | IBaseHyperlinkValue

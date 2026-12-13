@@ -15,6 +15,7 @@ import {
   DeleteSlideElementsCommand,
   DuplicateSlidePageCommand,
   ISlideSelectionService,
+  MergeSlideShapesCommand,
 } from '@yudaocode/univer-slides';
 import { map } from 'rxjs';
 import {
@@ -312,6 +313,51 @@ export const ZoomResetSlidesMenuFactory = makeBtn({
   params: { zoom: 0.85 },
 });
 
+export const MergeShapesUnionMenuFactory = makeBtn({
+  id: 'slides-ui.menu.merge-shapes-union',
+  commandId: MergeSlideShapesCommand.id,
+  title: 'slides.ribbon.mergeUnion',
+  label: 'slides.ribbon.mergeUnion',
+  icon: 'SlideShapeIcon',
+  params: { mode: 'union' },
+});
+
+export const MergeShapesCombineMenuFactory = makeBtn({
+  id: 'slides-ui.menu.merge-shapes-combine',
+  commandId: MergeSlideShapesCommand.id,
+  title: 'slides.ribbon.mergeCombine',
+  label: 'slides.ribbon.mergeCombine',
+  icon: 'SlideShapeIcon',
+  params: { mode: 'combine' },
+});
+
+export const MergeShapesIntersectMenuFactory = makeBtn({
+  id: 'slides-ui.menu.merge-shapes-intersect',
+  commandId: MergeSlideShapesCommand.id,
+  title: 'slides.ribbon.mergeIntersect',
+  label: 'slides.ribbon.mergeIntersect',
+  icon: 'SlideShapeIcon',
+  params: { mode: 'intersect' },
+});
+
+export const MergeShapesSubtractMenuFactory = makeBtn({
+  id: 'slides-ui.menu.merge-shapes-subtract',
+  commandId: MergeSlideShapesCommand.id,
+  title: 'slides.ribbon.mergeSubtract',
+  label: 'slides.ribbon.mergeSubtract',
+  icon: 'SlideShapeIcon',
+  params: { mode: 'subtract' },
+});
+
+export const MergeShapesFragmentMenuFactory = makeBtn({
+  id: 'slides-ui.menu.merge-shapes-fragment',
+  commandId: MergeSlideShapesCommand.id,
+  title: 'slides.ribbon.mergeFragment',
+  label: 'slides.ribbon.mergeFragment',
+  icon: 'SlideShapeIcon',
+  params: { mode: 'fragment' },
+});
+
 export const slidesMenuSchema: MenuSchemaType = {
   [RibbonStartGroup.FORMAT]: {
     ['slides-ui.menu.new-slide']: { order: 0, menuItemFactory: NewSlideMenuFactory },
@@ -378,6 +424,13 @@ export const slidesMenuSchema: MenuSchemaType = {
     ['slides-ui.menu.play-start']: { order: 1, menuItemFactory: PlayFromStartMenuFactory },
     ['slides-ui.menu.play-current']: { order: 2, menuItemFactory: PlayCurrentMenuFactory },
     ['slides-ui.menu.presenter-view']: { order: 3, menuItemFactory: PresenterViewMenuFactory },
+  },
+  [SLIDE_SHAPE_FORMAT_RIBBON_GROUP_ADVANCED]: {
+    ['slides-ui.menu.merge-shapes-union']: { order: 1, menuItemFactory: MergeShapesUnionMenuFactory },
+    ['slides-ui.menu.merge-shapes-combine']: { order: 2, menuItemFactory: MergeShapesCombineMenuFactory },
+    ['slides-ui.menu.merge-shapes-intersect']: { order: 3, menuItemFactory: MergeShapesIntersectMenuFactory },
+    ['slides-ui.menu.merge-shapes-subtract']: { order: 4, menuItemFactory: MergeShapesSubtractMenuFactory },
+    ['slides-ui.menu.merge-shapes-fragment']: { order: 5, menuItemFactory: MergeShapesFragmentMenuFactory },
   },
   [RibbonViewGroup.DISPLAY]: {
     [ToggleSlidesGridOperation.id]: { order: 1, menuItemFactory: ToggleGridMenuFactory },

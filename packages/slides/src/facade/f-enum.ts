@@ -2,6 +2,7 @@ import { FEnum } from '@univerjs/core/facade';
 import {
   ChartTypeBits,
   ChartTypeString,
+  FormulaShapeResultStatus,
   ImageFillModeEnum,
   PageElementTypeEnum,
   PageTypeEnum,
@@ -99,8 +100,12 @@ export interface IFSlidesEnumMixin {
   SmartArtLayoutPresetEnum: typeof SmartArtLayoutPresetEnum;
   ChartTypeString: typeof ChartTypeString;
   ChartTypeBits: typeof ChartTypeBits;
+  FormulaShapeResultStatus: typeof FormulaShapeResultStatus;
   SlidePrintLayoutType: typeof SlidePrintLayoutType;
   SlidePrintHandoutOrder: typeof SlidePrintHandoutOrder;
+  ShapeImageSourceTypeEnum: typeof SLIDE_SHAPE_IMAGE_SOURCE_TYPE_ENUM;
+  ChartLinePointShape: typeof SLIDE_CHART_ENUMS.ChartLinePointShape;
+  ChartThemeName: typeof SLIDE_CHART_ENUMS.ChartThemeName;
 }
 
 export class FSlidesEnumMixin extends FEnum implements IFSlidesEnumMixin {
@@ -292,6 +297,10 @@ export class FSlidesEnumMixin extends FEnum implements IFSlidesEnumMixin {
     return ChartTypeBits;
   }
 
+  override get FormulaShapeResultStatus(): typeof FormulaShapeResultStatus {
+    return FormulaShapeResultStatus;
+  }
+
   override get SlidePrintLayoutType(): typeof SlidePrintLayoutType {
     return SlidePrintLayoutType;
   }
@@ -476,6 +485,14 @@ const SLIDE_CHART_ENUMS = {
     Pin: 'pin',
     Arrow: 'arrow',
     None: 'none',
+    EmptyArrow: 'emptyArrow',
+    EmptyCircle: 'emptyCircle',
+    EmptyDiamond: 'emptyDiamond',
+    EmptyPin: 'emptyPin',
+    EmptyRect: 'emptyRect',
+    EmptyRoundRect: 'emptyRoundRect',
+    EmptySquare: 'emptySquare',
+    EmptyTriangle: 'emptyTriangle',
   },
   ChartMarkLineLabelPosition: { Start: 'start', Middle: 'middle', End: 'end' },
   ChartPieLabelPosition: { Auto: 'auto', Inside: 'inside', Outside: 'outside' },
@@ -526,6 +543,12 @@ const SLIDE_CHART_ENUMS = {
     Univer4: 'univer4',
     Univer5: 'univer5',
     Univer6: 'univer6',
+    UniverGradient1: 'univerGradient1',
+    UniverGradient2: 'univerGradient2',
+    UniverGradient3: 'univerGradient3',
+    UniverGradient4: 'univerGradient4',
+    UniverGradient5: 'univerGradient5',
+    UniverGradient6: 'univerGradient6',
   },
   ChartTitlePositionEnum: { Top: 'top', Left: 'left', Right: 'right', Bottom: 'bottom', Hide: 'hide' },
   ChartTreemapParentLabelLayout: { Banner: 'banner', Overlapping: 'overlapping', None: 'none' },

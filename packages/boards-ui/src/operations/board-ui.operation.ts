@@ -1,5 +1,6 @@
 import {
   CommandType,
+  generateRandomId,
   type IAccessor,
   ICommandService,
   type IOperation,
@@ -8,6 +9,7 @@ import {
 } from '@univerjs/core';
 import { ISidebarService } from '@univerjs/ui';
 import {
+  AddBoardElementsCommand,
   type BoardActiveTool,
   type BoardPrintBackgroundMode,
   type BoardPrintDpiScale,
@@ -15,6 +17,8 @@ import {
   type BoardPrintScope,
   type BoardUnitModel,
   computeBoardBounds,
+  createBoardContainerElement,
+  createBoardSwimlaneElement,
   IBoardIoService,
   IBoardSelectionService,
   SetBoardViewportCommand,
@@ -103,6 +107,78 @@ export const SetBoardToolOperation: IOperation<{ tool: BoardActiveTool }> = {
     if (!params?.tool) return false;
     accessor.get(IBoardSelectionService).setActiveTool(params.tool);
     return true;
+  },
+};
+
+export const InsertBoardContainerOperation: IOperation<{
+  left?: number;
+  top?: number;
+  width?: number;
+  height?: number;
+  title?: string;
+}> = {
+  id: 'boards-ui.operation.insert-container',
+  type: CommandType.OPERATION,
+  handler: (accessor: IAccessor, params) => {
+    const unit = accessor
+      .get(IUniverInstanceService)
+      .getCurrentUnitOfType<BoardUnitModel>(UniverInstanceType.UNIVER_BOARD);
+    if (!unit) return false;
+    const vp = unit.getViewport();
+    const left = params?.left ?? Math.round((240 - vp.panX) / vp.zoom);
+    const top = params?.top ?? Math.round((160 - vp.panY) / vp.zoom);
+    const container = createBoardContainerElement({
+      left,
+      top,
+      width: params?.width ?? 640,
+      height: params?.height ?? 360,
+      title: params?.title ?? '分组容器',
+    });
+    return accessor.get(ICommandService).syncExecuteCommand(AddBoardElementsCommand.id, {
+      unitId: unit.getUnitId(),
+      elements: [container],
+      placement: 'back',
+    });
+  },
+};
+
+export const InsertBoardSwimlaneOperation: IOperation<{
+  left?: number;
+  top?: number;
+  width?: number;
+  height?: number;
+  title?: string;
+  orientation?: 'vertical' | 'horizontal';
+}> = {
+  id: 'boards-ui.operation.insert-swimlane',
+  type: CommandType.OPERATION,
+  handler: (accessor: IAccessor, params) => {
+    const unit = accessor
+      .get(IUniverInstanceService)
+      .getCurrentUnitOfType<BoardUnitModel>(UniverInstanceType.UNIVER_BOARD);
+    if (!unit) return false;
+    const vp = unit.getViewport();
+    const left = params?.left ?? Math.round((220 - vp.panX) / vp.zoom);
+    const top = params?.top ?? Math.round((140 - vp.panY) / vp.zoom);
+    const swimlane = createBoardSwimlaneElement({
+      left,
+      top,
+      width: params?.width ?? 720,
+      height: params?.height ?? 360,
+      title: params?.title ?? '跨职能流程泳道',
+      orientation: params?.orientation ?? 'vertical',
+      headerSize: 40,
+      lanes: [
+        { id: `lane-${generateRandomId(4)}`, title: '泳道 1', size: 240, color: '#F8FAFC' },
+        { id: `lane-${generateRandomId(4)}`, title: '泳道 2', size: 240, color: '#FFFFFF' },
+        { id: `lane-${generateRandomId(4)}`, title: '泳道 3', size: 240, color: '#F8FAFC' },
+      ],
+    });
+    return accessor.get(ICommandService).syncExecuteCommand(AddBoardElementsCommand.id, {
+      unitId: unit.getUnitId(),
+      elements: [swimlane],
+      placement: 'back',
+    });
   },
 };
 

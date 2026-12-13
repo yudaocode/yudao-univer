@@ -1,5 +1,6 @@
 import { FEventName, type IEventBase } from '@univerjs/core/facade';
 import type {
+  FormulaShapeResultStatus,
   IPdfExportOptions,
   IPdfUnitData,
   ISilentPrintOptions,
@@ -64,6 +65,15 @@ export interface IBeforePdfPrintEventParams extends IEventBase {
   options?: ISilentPrintOptions | IPdfExportOptions;
 }
 
+export interface IFormulaShapeResultChangedEventParams extends IEventBase {
+  unitId: string;
+  subUnitId?: string;
+  shapeId: string;
+  formula?: string;
+  status: FormulaShapeResultStatus;
+  result?: unknown;
+}
+
 export interface IFPdfEventNameMixin {
   readonly PdfLoaded: 'PdfLoaded';
   readonly PdfDisposed: 'PdfDisposed';
@@ -73,6 +83,7 @@ export interface IFPdfEventNameMixin {
   readonly BeforePdfExport: 'BeforePdfExport';
   readonly PdfExported: 'PdfExported';
   readonly BeforePdfPrint: 'BeforePdfPrint';
+  readonly FormulaShapeResultChanged: 'FormulaShapeResultChanged';
 }
 
 export class FEventNamePdfsMixin implements IFPdfEventNameMixin {
@@ -107,11 +118,15 @@ export class FEventNamePdfsMixin implements IFPdfEventNameMixin {
   get BeforePdfPrint(): 'BeforePdfPrint' {
     return 'BeforePdfPrint';
   }
+
+  get FormulaShapeResultChanged(): 'FormulaShapeResultChanged' {
+    return 'FormulaShapeResultChanged';
+  }
 }
 
 FEventName.extend(FEventNamePdfsMixin);
 
-// Ensure already-cached `FEventName.get()` singleton also exposes all 8 PDF event names immediately
+// Ensure already-cached `FEventName.get()` singleton also exposes all PDF & shared event names immediately
 const cachedEventNameSingleton = (FEventName as unknown as { _instance?: Record<string, unknown> })
   ._instance;
 if (cachedEventNameSingleton) {
@@ -123,6 +138,7 @@ if (cachedEventNameSingleton) {
   cachedEventNameSingleton.BeforePdfExport = 'BeforePdfExport';
   cachedEventNameSingleton.PdfExported = 'PdfExported';
   cachedEventNameSingleton.BeforePdfPrint = 'BeforePdfPrint';
+  cachedEventNameSingleton.FormulaShapeResultChanged = 'FormulaShapeResultChanged';
 }
 
 export interface IPdfEventParamConfig {
@@ -134,6 +150,7 @@ export interface IPdfEventParamConfig {
   BeforePdfExport: IBeforePdfExportEventParams;
   PdfExported: IPdfExportedEventParams;
   BeforePdfPrint: IBeforePdfPrintEventParams;
+  FormulaShapeResultChanged: IFormulaShapeResultChangedEventParams;
 }
 
 declare module '@univerjs/core/facade' {

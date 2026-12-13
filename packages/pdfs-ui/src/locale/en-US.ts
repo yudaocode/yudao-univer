@@ -75,6 +75,21 @@ const locale: IPdfsUILocale = {
       snap: 'Snap',
       fitWidth: '100%',
     },
+    inspector: {
+      tableThemeStyle: 'Table Theme Style',
+      tableThemeCustom: 'Custom Style',
+      firstRow: 'Header First Row',
+      lastRow: 'Summary Last Row',
+      bandedRows: 'Banded Rows',
+      bandedColumns: 'Banded Columns',
+      firstColumn: 'First Column',
+      lastColumn: 'Last Column',
+      listPresetStyle: 'List Marker Preset',
+      listStartNumber: 'Start Number',
+      listIndentLevel: 'Indent Level',
+      indentIncrease: 'Indent',
+      indentDecrease: 'Outdent',
+    },
   },
 };
 

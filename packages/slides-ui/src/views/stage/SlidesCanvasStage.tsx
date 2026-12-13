@@ -5,11 +5,13 @@ import {
   AddSlideElementCommand,
   createDefaultSlideElement,
   DeleteSlideElementsCommand,
+  getPresetClipSvgPath,
   getShapeSvgPath,
   getTextWarpSvgPath,
   GroupSlideElementsCommand,
   type ISlideElement,
   type ISlideGroupElement,
+  type ISlideImageElement,
   type ISlideMediaElement,
   type ISlidePlaceholderSlot,
   ISlideSelectionService,
@@ -26,8 +28,8 @@ import {
   type SlideLayoutType,
   type SlideShapeBooleanMode,
   type SlideShapeKind,
-  type SlideSmartArtLayout,
   type SlideTransitionType,
+  SMARTART_OFFICEART_LAYOUT_CATALOG,
   UngroupSlideElementsCommand,
   UpdateSlideElementsCommand,
   UpdateSlideLayoutCommand,
@@ -101,13 +103,11 @@ const BOOLEAN_MERGE_CHOICES: Array<{ mode: SlideShapeBooleanMode; label: string 
   { mode: 'fragment', label: '拆分 (Fragment)' },
 ];
 
-const SMARTART_CHOICES: Array<{ kind: SlideSmartArtLayout; label: string }> = [
-  { kind: 'process', label: '递进流程图 (Process)' },
-  { kind: 'cycle', label: '闭环循环图 (Cycle)' },
-  { kind: 'hierarchy', label: '组织架构图 (Hierarchy)' },
-  { kind: 'list', label: '分组列表图 (List)' },
-  { kind: 'pyramid', label: '战略金字塔 (Pyramid)' },
-];
+const SMARTART_CHOICES = SMARTART_OFFICEART_LAYOUT_CATALOG.map((entry) => ({
+  urn: entry.urn,
+  kind: entry.internalLayout,
+  label: `${entry.groupZh.split(' ')[0]} · ${entry.labelZh}`,
+}));
 
 const LAYOUT_CHOICES: Array<{ kind: SlideLayoutType; label: string }> = [
   { kind: 'title', label: '标题幻灯片' },
@@ -1014,20 +1014,68 @@ export const SlidesCanvasStage: React.FC = () => {
         />
       );
     } else if (el.type === 'image' || el.type === 'svg') {
-      content = (
-        <img
-          src={el.src}
-          alt={el.altText || el.name || 'slide-media'}
-          draggable={false}
-          style={{
-            width: '100%',
-            height: '100%',
-            objectFit: el.fit ?? 'contain',
-            borderRadius: `${el.borderRadius ?? 0}px`,
-            pointerEvents: 'none',
-          }}
-        />
+      const imgEl = el as ISlideImageElement;
+      const clipGeom =
+        (typeof imgEl.prstGeom === 'string' && imgEl.prstGeom) ||
+        (typeof imgEl.shapeData?.shapeType === 'string' && imgEl.shapeData.shapeType) ||
+        undefined;
+      const clipPathD = getPresetClipSvgPath(
+        clipGeom,
+        Math.max(16, imgEl.width),
+        Math.max(16, imgEl.height),
+        imgEl.adjustValues ?? imgEl.shapeData?.adjustValues
       );
+      if (clipPathD) {
+        const clipDomId = `stage-img-clip-${imgEl.id}`;
+        const strokeColor = imgEl.shapeData?.stroke?.color;
+        const strokeWidth = imgEl.shapeData?.stroke?.width ?? 0;
+        content = (
+          <svg
+            viewBox={`0 0 ${Math.max(16, imgEl.width)} ${Math.max(16, imgEl.height)}`}
+            width="100%"
+            height="100%"
+            style={{ display: 'block', pointerEvents: 'none' }}
+          >
+            <defs>
+              <clipPath id={clipDomId}>
+                <path d={clipPathD} />
+              </clipPath>
+            </defs>
+            <image
+              href={imgEl.src}
+              x={0}
+              y={0}
+              width={Math.max(16, imgEl.width)}
+              height={Math.max(16, imgEl.height)}
+              preserveAspectRatio={imgEl.fit === 'cover' ? 'xMidYMid slice' : 'none'}
+              clipPath={`url(#${clipDomId})`}
+            />
+            {strokeColor && strokeWidth > 0 && (
+              <path
+                d={clipPathD}
+                fill="none"
+                stroke={strokeColor}
+                strokeWidth={strokeWidth}
+              />
+            )}
+          </svg>
+        );
+      } else {
+        content = (
+          <img
+            src={el.src}
+            alt={el.altText || el.name || 'slide-media'}
+            draggable={false}
+            style={{
+              width: '100%',
+              height: '100%',
+              objectFit: el.fit ?? 'contain',
+              borderRadius: `${el.borderRadius ?? 0}px`,
+              pointerEvents: 'none',
+            }}
+          />
+        );
+      }
     } else if (el.type === 'codeBlock') {
       const dark = el.codeTheme !== 'light';
       content = (
@@ -1423,14 +1471,19 @@ export const SlidesCanvasStage: React.FC = () => {
               <span>智能图示 SmartArt</span>
             </button>
             {openMenu === 'smartArt' && (
-              <div className="univer-slides-popover">
+              <div className="univer-slides-popover is-scrollable-grid">
                 {SMARTART_CHOICES.map((sa) => (
                   <button
-                    key={sa.kind}
+                    key={sa.urn}
                     type="button"
                     className="univer-slides-popover-item"
                     onClick={() =>
-                      insertElement('smartArt', { layout: sa.kind, title: sa.label } as Partial<ISlideElement>)
+                      insertElement('smartArt', {
+                        layout: sa.kind,
+                        smartArtType: sa.kind,
+                        layoutId: sa.urn,
+                        title: sa.label,
+                      } as Partial<ISlideElement>)
                     }
                   >
                     {sa.label}

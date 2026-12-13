@@ -24,11 +24,21 @@ export interface IBoardExportedEventParams extends IEventBase {
   byteLength: number;
 }
 
+export interface IFormulaShapeResultChangedEventParams extends IEventBase {
+  unitId: string;
+  subUnitId?: string;
+  pageId?: string;
+  elementId: string;
+  status: string;
+  value?: unknown;
+}
+
 export interface IFBoardEventNameMixin {
   readonly BoardLoaded: 'BoardLoaded';
   readonly BoardDisposed: 'BoardDisposed';
   readonly BoardSelectionChanged: 'BoardSelectionChanged';
   readonly BoardExported: 'BoardExported';
+  readonly FormulaShapeResultChanged: 'FormulaShapeResultChanged';
 }
 
 export class FEventNameBoardsMixin implements IFBoardEventNameMixin {
@@ -47,6 +57,10 @@ export class FEventNameBoardsMixin implements IFBoardEventNameMixin {
   get BoardExported(): 'BoardExported' {
     return 'BoardExported';
   }
+
+  get FormulaShapeResultChanged(): 'FormulaShapeResultChanged' {
+    return 'FormulaShapeResultChanged';
+  }
 }
 
 FEventName.extend(FEventNameBoardsMixin);
@@ -57,6 +71,7 @@ if (cachedSingleton) {
   cachedSingleton.BoardDisposed = 'BoardDisposed';
   cachedSingleton.BoardSelectionChanged = 'BoardSelectionChanged';
   cachedSingleton.BoardExported = 'BoardExported';
+  cachedSingleton.FormulaShapeResultChanged = 'FormulaShapeResultChanged';
 }
 
 export interface IBoardEventParamConfig {
@@ -64,6 +79,7 @@ export interface IBoardEventParamConfig {
   BoardDisposed: IBoardDisposedEventParams;
   BoardSelectionChanged: IBoardSelectionChangedEventParams;
   BoardExported: IBoardExportedEventParams;
+  FormulaShapeResultChanged: IFormulaShapeResultChangedEventParams;
 }
 
 declare module '@univerjs/core/facade' {

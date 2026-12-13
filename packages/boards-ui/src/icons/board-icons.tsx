@@ -35,6 +35,13 @@ export const BoardFrameIcon = createSvgIcon(
   </>
 );
 
+export const BoardContainerIcon = createSvgIcon(
+  <>
+    <rect x="2" y="2.5" width="12" height="11" rx="1.8" strokeDasharray="2.5 1.5" />
+    <path d="M2 5.8H14M4.8 4.1H8.4" />
+  </>
+);
+
 export const BoardSwimlaneIcon = createSvgIcon(
   <>
     <rect x="2" y="2.5" width="12" height="11" rx="1.4" />
@@ -251,6 +258,7 @@ export const BOARD_ICON_MAP: IconMap = {
   BoardSelectIcon,
   BoardHandIcon,
   BoardFrameIcon,
+  BoardContainerIcon,
   BoardSwimlaneIcon,
   BoardStickyIcon,
   BoardShapeIcon,

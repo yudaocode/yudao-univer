@@ -316,9 +316,12 @@ export class PdfUnitModel extends UnitModel<IPdfUnitData, UniverInstanceType.UNI
             })),
           };
         } else if (el.type === PdfElementType.TABLE) {
-          const themeId = el.metadata?.themePresetId as string | undefined;
+          const themeId = el.themeId ?? (el.metadata?.themePresetId as string | undefined);
           if (themeId) {
-            tableStyles[themeId] = { id: themeId };
+            tableStyles[themeId] = {
+              id: themeId,
+              ...(el.themeOptions ? { options: Tools.deepClone(el.themeOptions) } : {}),
+            };
           }
         } else if (el.type === PdfElementType.IMAGE) {
           const imgKey = el.resourceId || el.id;

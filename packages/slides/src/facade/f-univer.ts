@@ -1,10 +1,21 @@
-import { ICommandService, type ICreateUnitOptions, UniverInstanceType } from '@univerjs/core';
+import {
+  ICommandService,
+  type ICreateUnitOptions,
+  type Injector,
+  UniverInstanceType,
+} from '@univerjs/core';
 import { FUniver } from '@univerjs/core/facade';
 import {
+  AddSlideElementCommand,
+  AddSlidePageCommand,
   buildSlidesPrintHtml,
   createDefaultSlideUnitData,
+  DeleteSlideElementsCommand,
+  DeleteSlidePageCommand,
+  DuplicateSlidePageCommand,
   exportPptxBytes,
   exportSlidesToPdfBytes,
+  FormulaShapeResultStatus,
   importPptxBytes,
   type IPptxExportOptions,
   type IPptxImportOptions,
@@ -14,8 +25,11 @@ import {
   type ISlidePdfExportOptions,
   type ISlidePrintOptions,
   type ISlideUnitData,
+  ReorderSlidePagesCommand,
+  SetActiveSlidePageCommand,
   type SlideUnitModel,
   snapshotToProSlideData,
+  UpdateSlideElementsCommand,
 } from '@yudaocode/univer-slides';
 import { FSlideDeck, type FSlidePage } from './f-slide-deck';
 
@@ -189,6 +203,172 @@ function wrapPptxBytesAsFileOrBlob(bytes: Uint8Array, name = 'presentation.pptx'
 }
 
 export class FUniverSlidesMixin extends FUniver implements IFUniverSlidesMixin {
+  override _initialize(injector: Injector): void {
+    const commandService = injector.get(ICommandService);
+    this.disposeWithMe(
+      commandService.onCommandExecuted((commandInfo) => {
+        const params = (commandInfo.params ?? {}) as Record<string, unknown>;
+        const unitId =
+          typeof params.unitId === 'string'
+            ? params.unitId
+            : this.getActiveSlideDeck()?.getId() ?? '';
+
+        if (
+          commandInfo.id === AddSlidePageCommand.id ||
+          commandInfo.id === DuplicateSlidePageCommand.id
+        ) {
+          const deck = unitId ? this.getSlideDeck(unitId) : this.getActiveSlideDeck();
+          const slide = deck?.getActiveSlide() ?? null;
+          if (deck && slide) {
+            this.fireEvent(this.Event.SlideCreated, {
+              unitId: deck.getId(),
+              slideId: slide.getId(),
+              presentation: deck,
+              slide,
+            });
+          }
+        } else if (commandInfo.id === DeleteSlidePageCommand.id) {
+          const deck = unitId ? this.getSlideDeck(unitId) : this.getActiveSlideDeck();
+          const slideId = typeof params.slideId === 'string' ? params.slideId : '';
+          if (unitId) {
+            this.fireEvent(this.Event.SlideDeleted, {
+              unitId,
+              slideId,
+              presentation: deck,
+            });
+          }
+        } else if (commandInfo.id === ReorderSlidePagesCommand.id) {
+          const deck = unitId ? this.getSlideDeck(unitId) : this.getActiveSlideDeck();
+          const slideId = typeof params.slideId === 'string' ? params.slideId : '';
+          if (unitId) {
+            this.fireEvent(this.Event.SlideMoved, {
+              unitId,
+              slideId,
+              presentation: deck,
+              index: typeof params.toIndex === 'number' ? params.toIndex : undefined,
+            });
+          }
+        } else if (commandInfo.id === SetActiveSlidePageCommand.id) {
+          const deck = unitId ? this.getSlideDeck(unitId) : this.getActiveSlideDeck();
+          const slideId = typeof params.slideId === 'string' ? params.slideId : '';
+          if (deck && slideId) {
+            this.fireEvent(this.Event.ActiveSlideChanged, {
+              unitId: deck.getId(),
+              slideId,
+              presentation: deck,
+              slide: deck.getSlideById(slideId),
+            });
+          }
+        } else if (commandInfo.id === AddSlideElementCommand.id) {
+          const deck = unitId ? this.getSlideDeck(unitId) : this.getActiveSlideDeck();
+          const slideId =
+            typeof params.slideId === 'string'
+              ? params.slideId
+              : deck?.getActiveSlide()?.getId() ?? '';
+          const slide = deck && slideId ? deck.getSlideById(slideId) : null;
+          const elParam = params.element as { id?: string } | undefined;
+          const elements = slide?.getElements() ?? [];
+          const addedEl =
+            (elParam?.id ? slide?.getElementById(elParam.id) : null) ??
+            elements[elements.length - 1] ??
+            null;
+          if (deck && slide && addedEl) {
+            this.fireEvent(this.Event.SlideElementAdded, {
+              unitId: deck.getId(),
+              slideId: slide.getId(),
+              elementIds: [addedEl.getId()],
+              presentation: deck,
+              slide,
+              element: addedEl,
+            });
+          }
+        } else if (commandInfo.id === UpdateSlideElementsCommand.id) {
+          const deck = unitId ? this.getSlideDeck(unitId) : this.getActiveSlideDeck();
+          const slideId =
+            typeof params.slideId === 'string'
+              ? params.slideId
+              : deck?.getActiveSlide()?.getId() ?? '';
+          const slide = deck && slideId ? deck.getSlideById(slideId) : null;
+          const updates = Array.isArray(params.updates)
+            ? (params.updates as Array<{ id: string; patch?: Record<string, unknown> }>)
+            : [];
+          if (deck && slide && updates.length > 0) {
+            const ids = updates.map((u) => u.id);
+            this.fireEvent(this.Event.SlideElementUpdated, {
+              unitId: deck.getId(),
+              slideId: slide.getId(),
+              elementIds: ids,
+              presentation: deck,
+              slide,
+              element: ids[0] ? slide.getElementById(ids[0]) : null,
+            });
+            for (const upd of updates) {
+              const elData = slide.getData()?.elements?.[upd.id];
+              const fb = elData?.shapeData?.formulaBinding;
+              if (fb && typeof fb.formula === 'string') {
+                const status = !fb.formula.trim()
+                  ? FormulaShapeResultStatus.EMPTY
+                  : fb.lastValue?.value === undefined
+                    ? FormulaShapeResultStatus.PENDING
+                    : String(fb.lastValue.formatted ?? '').startsWith('#')
+                      ? FormulaShapeResultStatus.ERROR
+                      : FormulaShapeResultStatus.SUCCESS;
+                this.fireEvent(this.Event.FormulaShapeResultChanged, {
+                  unitId: deck.getId(),
+                  subUnitId: slide.getId(),
+                  elementId: upd.id,
+                  formula: fb.formula,
+                  status,
+                  value: fb.lastValue?.value,
+                  formatted: fb.lastValue?.formatted,
+                });
+              }
+            }
+          }
+        } else if (commandInfo.id === DeleteSlideElementsCommand.id) {
+          const deck = unitId ? this.getSlideDeck(unitId) : this.getActiveSlideDeck();
+          const slideId =
+            typeof params.slideId === 'string'
+              ? params.slideId
+              : deck?.getActiveSlide()?.getId() ?? '';
+          const elementIds = Array.isArray(params.elementIds)
+            ? (params.elementIds as string[])
+            : [];
+          if (deck && slideId && elementIds.length > 0) {
+            this.fireEvent(this.Event.SlideElementRemoved, {
+              unitId: deck.getId(),
+              slideId,
+              elementIds,
+              presentation: deck,
+              slide: deck.getSlideById(slideId),
+            });
+          }
+        } else if (
+          commandInfo.id === 'slide.operation.presentation.start' ||
+          commandInfo.id === 'slides-ui.operation.start-slideshow'
+        ) {
+          const deck = this.getActiveSlideDeck();
+          if (deck) {
+            this.fireEvent(this.Event.SlidePresentationStarted, {
+              unitId: deck.getId(),
+              slideId: deck.getActiveSlide()?.getId(),
+              presentation: deck,
+            });
+          }
+        } else if (commandInfo.id === 'slide.operation.presentation.stop') {
+          const deck = this.getActiveSlideDeck();
+          if (deck) {
+            this.fireEvent(this.Event.SlidePresentationEnded, {
+              unitId: deck.getId(),
+              slideId: deck.getActiveSlide()?.getId(),
+              presentation: deck,
+            });
+          }
+        }
+      })
+    );
+  }
+
   override createSlideDeck(
     data?: Partial<ISlideData> | Partial<ISlideUnitData>,
     options?: ICreateUnitOptions
@@ -367,16 +547,39 @@ export class FUniverSlidesMixin extends FUniver implements IFUniverSlidesMixin {
   override openSlidesPrintDialog(unitId?: string, options?: ISlidePrintOptions): boolean {
     const deck = unitId ? this.getSlideDeck(unitId) : this.getActiveSlideDeck();
     if (!deck) return false;
-    const commandService = this._injector.get(ICommandService);
-    if (commandService.hasCommand('slides-ui.operation.open-print-dialog')) {
-      return Boolean(
-        commandService.syncExecuteCommand('slides-ui.operation.open-print-dialog', {
-          unitId: deck.getId(),
-          options,
-        })
-      );
+
+    const beforeParams = {
+      unitId: deck.getId(),
+      presentation: deck,
+      options,
+    };
+    this.fireEvent(this.Event.BeforeSlidePrint, beforeParams);
+    if ((beforeParams as { cancel?: boolean }).cancel) {
+      return false;
     }
-    return true;
+
+    const commandService = this._injector.get(ICommandService);
+    for (const cmdId of ['slides-ui.operation.open-print-dialog', 'slide.operation.open-print-dialog']) {
+      if (commandService.hasCommand(cmdId)) {
+        return Boolean(
+          commandService.syncExecuteCommand(cmdId, {
+            unitId: deck.getId(),
+            options,
+          })
+        );
+      }
+    }
+
+    if (typeof window !== 'undefined' && typeof window.print === 'function') {
+      try {
+        window.print();
+        return true;
+      } catch {
+        return false;
+      }
+    }
+
+    return false;
   }
 
   override async printSlidesAsync(

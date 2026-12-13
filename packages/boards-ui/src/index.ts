@@ -11,6 +11,7 @@ export {
 export {
   BOARD_ICON_MAP,
   BoardBreakoutUsersIcon,
+  BoardContainerIcon,
   BoardLatexIcon,
   BoardPrintIcon,
   BoardResourceStencilIcon,
@@ -25,6 +26,8 @@ export {
   FitBoardToScreenOperation,
   type IExportBoardFileOperationParams,
   type IExportBoardImageOperationParams,
+  InsertBoardContainerOperation,
+  InsertBoardSwimlaneOperation,
   type IPrintBoardOperationParams,
   OpenBoardDocImportModalOperation,
   openBoardInspectorSidebar,
@@ -42,13 +45,43 @@ export {
   UniverBoardsUIPlugin,
 } from './plugin';
 export {
+  BoardInteractionMode,
+  type IBoardElementFindResult,
+  type IBoardRenderedLayoutInspectionOptions,
+  type IBoardScreenshotOptions,
+  type IBoardScreenshotResult,
+  type IBoardSettings,
+  type IBoardViewportPoint,
   UNIVER_BOARDS_LATEX_UI_PLUGIN_NAME,
   UniverBoardsLatexUIPlugin,
 } from '@yudaocode/univer-boards';
-export { BoardsInfiniteCanvas } from './views/canvas/BoardsInfiniteCanvas';
+export {
+  BoardUIRuntimeRegistry,
+  buildBoardElementNormalizedText,
+  buildBoardSvgSceneWithRuntime,
+  deleteBoardUIRuntime,
+  findBoardElementsByNormalizedText,
+  getOrCreateBoardUIRuntime,
+  type IBoardUIMeasuredConnectorInfo,
+  IBoardUIRuntimeRegistry,
+  type IBoardUIRuntimeViewport,
+  type IBoardUIUnitRuntimeEntry,
+  measureBoardConnectorsWithRuntime,
+  peekBoardUIRuntime,
+} from './services/board-ui-runtime.service';
+export { BoardsMainView } from './views/BoardsMainView';
+export {
+  BoardsInfiniteCanvas,
+  buildDropReparentElementUpdates,
+  computeResizedSwimlaneContainer,
+} from './views/canvas/BoardsInfiniteCanvas';
 export { BoardsStatusBar } from './views/footer/BoardsStatusBar';
 export { BoardsInspectorPanel } from './views/inspector/BoardsInspectorPanel';
-export { BoardsLeftSidebar, type BoardsLeftTab } from './views/left-sidebar/BoardsLeftSidebar';
+export {
+  BoardsLeftSidebar,
+  type BoardsLeftTab,
+  type IBoardsLeftSidebarProps,
+} from './views/left-sidebar/BoardsLeftSidebar';
 export {
   BoardsDocImportModal,
   type IBoardsDocImportModalProps,
@@ -71,4 +104,4 @@ export {
   type IBoardsVotingModalProps,
 } from './views/modals/BoardsVotingModal';
 
-export const VERSION = '1.6.302';
+export const VERSION = '1.6.303';

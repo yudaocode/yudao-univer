@@ -1,5 +1,6 @@
 import { Tools } from '@univerjs/core';
 import {
+  documentDataToPlainText,
   type ISlideChartElement,
   type ISlideConnectorElement,
   type ISlideElement,
@@ -11,9 +12,15 @@ import {
   type ISlideSmartArtItem,
   type ISlideTheme,
   type ISlideUnitData,
+  type ISmartArtPresentationShape,
+  mapPresetToInternalShape,
+  rebuildSmartArtPresentationShapes,
+  ShapeTypeEnum,
   SLIDE_THEME_PRESETS,
   type SlideShapeKind,
   type SlideTextWarpPreset,
+  SmartArtPresentationShapeRoleEnum,
+  smartArtItemsToData,
 } from '../types/slide-data';
 
 export function escapeSvgXml(str: string): string {
@@ -238,6 +245,34 @@ export function getShapeSvgPath(
     .map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${p.x.toFixed(2)} ${p.y.toFixed(2)}`)
     .concat('Z')
     .join(' ');
+}
+
+export function getPresetClipSvgPath(
+  prstGeom: string | undefined,
+  width: number,
+  height: number,
+  adjustValues?: Record<string, number>
+): string | null {
+  if (!prstGeom || prstGeom === 'rect' || prstGeom === 'none') {
+    return null;
+  }
+  const w = Math.max(1, width);
+  const h = Math.max(1, height);
+  const adj = adjustValues?.adj;
+  const cornerRadius =
+    adj !== undefined
+      ? Math.max(0, Math.round((adj / 50000) * (Math.min(w, h) / 2)))
+      : Math.min(18, Math.min(w, h) * 0.16);
+  if (prstGeom === ShapeTypeEnum.Trapezoid || prstGeom === 'trapezoid') {
+    const inset = w * 0.18;
+    return `M ${inset.toFixed(2)} 0 L ${(w - inset).toFixed(2)} 0 L ${w.toFixed(2)} ${h.toFixed(2)} L 0 ${h.toFixed(2)} Z`;
+  }
+  if (prstGeom === ShapeTypeEnum.NonIsoscelesTrapezoid || prstGeom === 'nonIsoscelesTrapezoid') {
+    const inset = w * 0.18;
+    return `M 0 0 L ${w.toFixed(2)} 0 L ${(w - inset).toFixed(2)} ${h.toFixed(2)} L ${inset.toFixed(2)} ${h.toFixed(2)} Z`;
+  }
+  const mapped = mapPresetToInternalShape(prstGeom);
+  return getShapeSvgPath(mapped, w, h, cornerRadius);
 }
 
 export function getTextWarpSvgPath(
@@ -1157,18 +1192,44 @@ export function renderSlideChartToSvgDataUri(chart: ISlideChartElement, theme?: 
   return svgToDataUri(renderSlideChartToSvg(chart, theme));
 }
 
+function buildGearPolygonPoints(
+  left: number,
+  top: number,
+  sw: number,
+  sh: number,
+  teeth = 8
+): Array<{ x: number; y: number }> {
+  const cx = left + sw / 2;
+  const cy = top + sh / 2;
+  const rxOuter = sw / 2;
+  const ryOuter = sh / 2;
+  const rxInner = rxOuter * 0.76;
+  const ryInner = ryOuter * 0.76;
+  const pts: Array<{ x: number; y: number }> = [];
+  const totalSteps = teeth * 2;
+  for (let i = 0; i < totalSteps; i++) {
+    const ang = -Math.PI / 2 + (i * Math.PI * 2) / totalSteps;
+    const rx = i % 2 === 0 ? rxOuter : rxInner;
+    const ry = i % 2 === 0 ? ryOuter : ryInner;
+    pts.push({ x: cx + rx * Math.cos(ang), y: cy + ry * Math.sin(ang) });
+  }
+  return pts;
+}
+
 /**
- * Pure-TS crisp vector SVG renderer for Slide SmartArt (`process`, `cycle`, `hierarchy`, `list`, `pyramid`).
+ * Pure-TS crisp vector SVG renderer for Slide SmartArt (all 28+ OfficeArt URN layouts & recursive multi-level trees).
  */
 export function renderSlideSmartArtToSvg(smartArt: ISlideSmartArtElement, theme?: ISlideTheme): string {
   const w = Math.max(180, Math.round(smartArt.width || 480));
   const h = Math.max(120, Math.round(smartArt.height || 240));
-  const palette = resolveChartPalette(smartArt.accentColor ? [smartArt.accentColor] : undefined, theme);
-  const fullPalette = resolveChartPalette(undefined, theme);
+  const fullPalette = resolveChartPalette(
+    smartArt.accentColor ? [smartArt.accentColor, ...resolveChartPalette(undefined, theme)] : undefined,
+    theme
+  );
   const fontFamily = theme?.minorFont ?? 'PingFang SC, Microsoft YaHei, Inter, Arial, sans-serif';
   const textColor = theme?.colors.text ?? '#0f172a';
   const items: ISlideSmartArtItem[] =
-    smartArt.items.length > 0
+    smartArt.items && smartArt.items.length > 0
       ? smartArt.items
       : [
           { id: 'sa-1', title: '阶段一', subtitle: '目标定义' },
@@ -1176,7 +1237,8 @@ export function renderSlideSmartArtToSvg(smartArt: ISlideSmartArtElement, theme?
           { id: 'sa-3', title: '阶段三', subtitle: '复盘增长' },
         ];
 
-  const topOffset = smartArt.title ? 28 : 8;
+  const topOffset = smartArt.title ? 28 : 4;
+  const bodyH = Math.max(60, h - topOffset - 4);
   const parts: string[] = [
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" font-family="${escapeSvgXml(fontFamily)}">`,
   ];
@@ -1187,158 +1249,192 @@ export function renderSlideSmartArtToSvg(smartArt: ISlideSmartArtElement, theme?
     );
   }
 
-  const layout = smartArt.layout;
+  // Resolve or compute `presentationShapes` for accurate OfficeArt URN & multi-level tree geometry
+  let presShapes: Record<string, ISmartArtPresentationShape> | undefined =
+    smartArt.presentationShapes && Object.keys(smartArt.presentationShapes).length > 0
+      ? smartArt.presentationShapes
+      : smartArt.smartArtData?.presentationShapes &&
+          Object.keys(smartArt.smartArtData.presentationShapes).length > 0
+        ? smartArt.smartArtData.presentationShapes
+        : undefined;
+  let presOrder: string[] =
+    smartArt.presentationShapeOrder && smartArt.presentationShapeOrder.length > 0
+      ? smartArt.presentationShapeOrder
+      : smartArt.smartArtData?.presentationShapeOrder ?? [];
+  let vpW = smartArt.smartArtData?.viewport?.width || w;
+  let vpH = smartArt.smartArtData?.viewport?.height || bodyH;
 
-  if (layout === 'process') {
-    const n = items.length;
-    const gap = 18;
-    const cardW = Math.max(64, (w - 24 - gap * (n - 1)) / n);
-    const cardH = Math.min(120, h - topOffset - 24);
-    const cy = topOffset + (h - topOffset) / 2;
+  if (!presShapes) {
+    const computed = smartArt.smartArtData
+      ? rebuildSmartArtPresentationShapes(smartArt.smartArtData, w, bodyH, fullPalette)
+      : smartArtItemsToData({
+          layout: smartArt.layout ?? smartArt.smartArtType ?? 'process',
+          layoutId: smartArt.layoutId,
+          items,
+          width: w,
+          height: bodyH,
+          rebuildFromItems: true,
+        });
+    presShapes = computed.presentationShapes;
+    presOrder = computed.presentationShapeOrder;
+    vpW = computed.viewport?.width || w;
+    vpH = computed.viewport?.height || bodyH;
+  }
 
-    items.forEach((item, idx) => {
-      const x = 12 + idx * (cardW + gap);
-      const y = cy - cardH / 2;
-      const color = item.color || smartArt.accentColor || fullPalette[idx % fullPalette.length];
+  const order = presOrder.length > 0 ? presOrder : Object.keys(presShapes);
+  const sx = w / Math.max(1, vpW);
+  const sy = bodyH / Math.max(1, vpH);
+
+  // Pass 1: Connectors & decorations
+  for (const sid of order) {
+    const ps = presShapes[sid];
+    if (!ps || ps.role === SmartArtPresentationShapeRoleEnum.Node) continue;
+    const tf = ps.transform;
+    const x1 = (tf.flipX ? tf.left + tf.width : tf.left) * sx;
+    const y1 = topOffset + (tf.flipY ? tf.top + tf.height : tf.top) * sy;
+    const x2 = (tf.flipX ? tf.left : tf.left + tf.width) * sx;
+    const y2 = topOffset + (tf.flipY ? tf.top : tf.top + tf.height) * sy;
+    const strokeCol = ps.shapeData.stroke?.color || '#64748b';
+    const strokeW = ps.shapeData.stroke?.width ?? 1.6;
+    const st = String(ps.shapeData.shapeType || '');
+
+    if (st === ShapeTypeEnum.BentConnector3) {
+      if (Math.abs(y2 - y1) >= Math.abs(x2 - x1)) {
+        const midY = (y1 + y2) / 2;
+        parts.push(
+          `<path d="M ${x1.toFixed(1)} ${y1.toFixed(1)} V ${midY.toFixed(1)} H ${x2.toFixed(1)} V ${y2.toFixed(1)}" fill="none" stroke="${escapeSvgXml(strokeCol)}" stroke-width="${strokeW}"/>`
+        );
+      } else {
+        const midX = (x1 + x2) / 2;
+        parts.push(
+          `<path d="M ${x1.toFixed(1)} ${y1.toFixed(1)} H ${midX.toFixed(1)} V ${y2.toFixed(1)} H ${x2.toFixed(1)}" fill="none" stroke="${escapeSvgXml(strokeCol)}" stroke-width="${strokeW}"/>`
+        );
+      }
+    } else if (st === ShapeTypeEnum.RightArrow) {
+      const cy = (y1 + y2) / 2;
       parts.push(
-        `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${cardW.toFixed(1)}" height="${cardH.toFixed(1)}" rx="10" fill="${escapeSvgXml(color)}"/>`,
-        `<circle cx="${(x + 20).toFixed(1)}" cy="${(y + 20).toFixed(1)}" r="10" fill="rgba(255,255,255,0.22)"/>`,
-        `<text x="${(x + 20).toFixed(1)}" y="${(y + 24).toFixed(1)}" text-anchor="middle" font-size="10" font-weight="700" fill="#ffffff">${idx + 1}</text>`,
-        `<text x="${(x + cardW / 2).toFixed(1)}" y="${(cy + (item.subtitle ? -2 : 4)).toFixed(1)}" text-anchor="middle" font-size="12" font-weight="700" fill="#ffffff">${escapeSvgXml(item.title)}</text>`
+        `<path d="M ${x1.toFixed(1)} ${cy.toFixed(1)} H ${x2.toFixed(1)} M ${(x2 - 4).toFixed(1)} ${(cy - 4).toFixed(1)} L ${x2.toFixed(1)} ${cy.toFixed(1)} L ${(x2 - 4).toFixed(1)} ${(cy + 4).toFixed(1)}" fill="none" stroke="${escapeSvgXml(strokeCol)}" stroke-width="${strokeW}" stroke-linecap="round" stroke-linejoin="round"/>`
       );
-      if (item.subtitle) {
-        parts.push(
-          `<text x="${(x + cardW / 2).toFixed(1)}" y="${(cy + 16).toFixed(1)}" text-anchor="middle" font-size="10" fill="rgba(255,255,255,0.88)">${escapeSvgXml(item.subtitle)}</text>`
-        );
-      }
-      if (idx < n - 1) {
-        const ax1 = x + cardW + 3;
-        const ax2 = x + cardW + gap - 3;
-        parts.push(
-          `<path d="M ${ax1.toFixed(1)} ${cy.toFixed(1)} H ${ax2.toFixed(1)} M ${(ax2 - 4).toFixed(1)} ${(cy - 4).toFixed(1)} L ${ax2.toFixed(1)} ${cy.toFixed(1)} L ${(ax2 - 4).toFixed(1)} ${(cy + 4).toFixed(1)}" stroke="#64748b" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none"/>`
-        );
-      }
-    });
-  } else if (layout === 'cycle') {
-    const cx = w / 2;
-    const cy = topOffset + (h - topOffset) / 2;
-    const ringR = Math.max(36, Math.min(w, h - topOffset) * 0.32);
-    const nodeR = Math.max(22, Math.min(42, ringR * 0.42));
-    parts.push(
-      `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${ringR.toFixed(1)}" fill="none" stroke="rgba(148,163,184,0.45)" stroke-width="2" stroke-dasharray="5 4"/>`
-    );
-    items.forEach((item, idx) => {
-      const angle = -Math.PI / 2 + (idx * Math.PI * 2) / items.length;
-      const nx = cx + ringR * Math.cos(angle);
-      const ny = cy + ringR * Math.sin(angle);
-      const color = item.color || smartArt.accentColor || fullPalette[idx % fullPalette.length];
+    } else if (st === ShapeTypeEnum.CurvedConnector3) {
+      const mx = (x1 + x2) / 2;
+      const my = (y1 + y2) / 2;
       parts.push(
-        `<circle cx="${nx.toFixed(1)}" cy="${ny.toFixed(1)}" r="${nodeR.toFixed(1)}" fill="${escapeSvgXml(color)}" stroke="#ffffff" stroke-width="2"/>`,
-        `<text x="${nx.toFixed(1)}" y="${(ny + (item.subtitle ? -2 : 4)).toFixed(1)}" text-anchor="middle" font-size="11" font-weight="700" fill="#ffffff">${escapeSvgXml(item.title)}</text>`
+        `<path d="M ${x1.toFixed(1)} ${y1.toFixed(1)} Q ${mx.toFixed(1)} ${my.toFixed(1)} ${x2.toFixed(1)} ${y2.toFixed(1)}" fill="none" stroke="${escapeSvgXml(strokeCol)}" stroke-width="${strokeW}" stroke-dasharray="4 3"/>`
       );
-      if (item.subtitle) {
-        parts.push(
-          `<text x="${nx.toFixed(1)}" y="${(ny + 12).toFixed(1)}" text-anchor="middle" font-size="9" fill="rgba(255,255,255,0.9)">${escapeSvgXml(item.subtitle)}</text>`
-        );
-      }
-    });
-  } else if (layout === 'hierarchy') {
-    const root = items[0];
-    const children =
-      root.children && root.children.length > 0 ? root.children : items.slice(1);
-    const rootW = Math.min(180, w * 0.42);
-    const rootH = 46;
-    const rootX = (w - rootW) / 2;
-    const rootY = topOffset + 8;
-    const rootColor = root.color || smartArt.accentColor || palette[0];
-
-    parts.push(
-      `<rect x="${rootX.toFixed(1)}" y="${rootY.toFixed(1)}" width="${rootW.toFixed(1)}" height="${rootH}" rx="8" fill="${escapeSvgXml(rootColor)}"/>`,
-      `<text x="${(w / 2).toFixed(1)}" y="${rootY + (root.subtitle ? 20 : 27)}" text-anchor="middle" font-size="12" font-weight="700" fill="#ffffff">${escapeSvgXml(root.title)}</text>`
-    );
-    if (root.subtitle) {
+    } else {
       parts.push(
-        `<text x="${(w / 2).toFixed(1)}" y="${rootY + 35}" text-anchor="middle" font-size="9.5" fill="rgba(255,255,255,0.88)">${escapeSvgXml(root.subtitle)}</text>`
+        `<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="${escapeSvgXml(strokeCol)}" stroke-width="${strokeW}"/>`
+      );
+    }
+  }
+
+  // Pass 2: Node shapes & recursive labels
+  let nodeIdx = 0;
+  for (const sid of order) {
+    const ps = presShapes[sid];
+    if (!ps || ps.role !== SmartArtPresentationShapeRoleEnum.Node) continue;
+    const left = ps.transform.left * sx;
+    const top = topOffset + ps.transform.top * sy;
+    const sw = Math.max(16, ps.transform.width * sx);
+    const sh = Math.max(14, ps.transform.height * sy);
+    const fillCol =
+      ps.shapeData.fill?.color ||
+      smartArt.accentColor ||
+      fullPalette[nodeIdx % fullPalette.length];
+    const fillOp =
+      ps.shapeData.fill?.opacity !== undefined && ps.shapeData.fill.opacity < 1
+        ? ` fill-opacity="${ps.shapeData.fill.opacity}"`
+        : '';
+    const strokeCol = ps.shapeData.stroke?.color || '#ffffff';
+    const strokeW = ps.shapeData.stroke?.width ?? 1.2;
+    const st = String(ps.shapeData.shapeType || ShapeTypeEnum.RoundRect);
+    nodeIdx += 1;
+
+    if (st === ShapeTypeEnum.Ellipse) {
+      parts.push(
+        `<ellipse cx="${(left + sw / 2).toFixed(1)}" cy="${(top + sh / 2).toFixed(1)}" rx="${(sw / 2).toFixed(1)}" ry="${(sh / 2).toFixed(1)}" fill="${escapeSvgXml(fillCol)}"${fillOp} stroke="${escapeSvgXml(strokeCol)}" stroke-width="${strokeW}"/>`
+      );
+    } else if (st === ShapeTypeEnum.Chevron) {
+      const notch = Math.min(sw * 0.2, sh * 0.42);
+      const cy = top + sh / 2;
+      const pts = [
+        `${left.toFixed(1)},${top.toFixed(1)}`,
+        `${(left + sw - notch).toFixed(1)},${top.toFixed(1)}`,
+        `${(left + sw).toFixed(1)},${cy.toFixed(1)}`,
+        `${(left + sw - notch).toFixed(1)},${(top + sh).toFixed(1)}`,
+        `${left.toFixed(1)},${(top + sh).toFixed(1)}`,
+        `${(left + notch).toFixed(1)},${cy.toFixed(1)}`,
+      ].join(' ');
+      parts.push(
+        `<polygon points="${pts}" fill="${escapeSvgXml(fillCol)}"${fillOp} stroke="${escapeSvgXml(strokeCol)}" stroke-width="${strokeW}"/>`
+      );
+    } else if (st === ShapeTypeEnum.Trapezoid) {
+      const inset = Math.min(sw * 0.16, 28);
+      const pts = [
+        `${(left + inset).toFixed(1)},${top.toFixed(1)}`,
+        `${(left + sw - inset).toFixed(1)},${top.toFixed(1)}`,
+        `${(left + sw).toFixed(1)},${(top + sh).toFixed(1)}`,
+        `${left.toFixed(1)},${(top + sh).toFixed(1)}`,
+      ].join(' ');
+      parts.push(
+        `<polygon points="${pts}" fill="${escapeSvgXml(fillCol)}"${fillOp} stroke="${escapeSvgXml(strokeCol)}" stroke-width="${strokeW}"/>`
+      );
+    } else if (st === ShapeTypeEnum.NonIsoscelesTrapezoid) {
+      const inset = Math.min(sw * 0.16, 28);
+      const pts = [
+        `${left.toFixed(1)},${top.toFixed(1)}`,
+        `${(left + sw).toFixed(1)},${top.toFixed(1)}`,
+        `${(left + sw - inset).toFixed(1)},${(top + sh).toFixed(1)}`,
+        `${(left + inset).toFixed(1)},${(top + sh).toFixed(1)}`,
+      ].join(' ');
+      parts.push(
+        `<polygon points="${pts}" fill="${escapeSvgXml(fillCol)}"${fillOp} stroke="${escapeSvgXml(strokeCol)}" stroke-width="${strokeW}"/>`
+      );
+    } else if (st === ShapeTypeEnum.Parallelogram) {
+      const skew = Math.min(sw * 0.1, sh * 0.35);
+      const pts = [
+        `${(left + skew).toFixed(1)},${top.toFixed(1)}`,
+        `${(left + sw).toFixed(1)},${top.toFixed(1)}`,
+        `${(left + sw - skew).toFixed(1)},${(top + sh).toFixed(1)}`,
+        `${left.toFixed(1)},${(top + sh).toFixed(1)}`,
+      ].join(' ');
+      parts.push(
+        `<polygon points="${pts}" fill="${escapeSvgXml(fillCol)}"${fillOp} stroke="${escapeSvgXml(strokeCol)}" stroke-width="${strokeW}"/>`
+      );
+    } else if (st === ShapeTypeEnum.Gear6) {
+      const gPts = buildGearPolygonPoints(left, top, sw, sh)
+        .map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`)
+        .join(' ');
+      parts.push(
+        `<polygon points="${gPts}" fill="${escapeSvgXml(fillCol)}"${fillOp} stroke="${escapeSvgXml(strokeCol)}" stroke-width="${strokeW}"/>`
+      );
+    } else {
+      const rx = st === ShapeTypeEnum.Round2DiagRect ? 14 : Math.min(8, sh * 0.25);
+      parts.push(
+        `<rect x="${left.toFixed(1)}" y="${top.toFixed(1)}" width="${sw.toFixed(1)}" height="${sh.toFixed(1)}" rx="${rx.toFixed(1)}" fill="${escapeSvgXml(fillCol)}"${fillOp} stroke="${escapeSvgXml(strokeCol)}" stroke-width="${strokeW}"/>`
       );
     }
 
-    if (children.length > 0) {
-      const childGap = 12;
-      const childW = Math.max(64, (w - 24 - childGap * (children.length - 1)) / children.length);
-      const childH = 48;
-      const childY = Math.min(h - childH - 10, rootY + rootH + 40);
-      const busY = (rootY + rootH + childY) / 2;
-
+    const rawText =
+      ps.shapeData.shapeText?.text ??
+      documentDataToPlainText(ps.shapeData.shapeText?.dataModel?.doc) ??
+      '';
+    if (rawText) {
+      const lines = rawText.split('\n').filter((l) => l.length > 0);
+      const titleLine = lines[0] ?? '';
+      const subLine = lines.length > 1 ? lines.slice(1).join(' ') : '';
+      const cx = left + sw / 2;
+      const cy = top + sh / 2;
+      const titleFs = sh < 24 ? 9.5 : 11.5;
       parts.push(
-        `<line x1="${(w / 2).toFixed(1)}" y1="${rootY + rootH}" x2="${(w / 2).toFixed(1)}" y2="${busY.toFixed(1)}" stroke="#94a3b8" stroke-width="1.8"/>`
+        `<text x="${cx.toFixed(1)}" y="${(cy + (subLine && sh >= 30 ? -2 : 4)).toFixed(1)}" text-anchor="middle" font-size="${titleFs}" font-weight="700" fill="#ffffff">${escapeSvgXml(titleLine)}</text>`
       );
-      const firstCx = 12 + childW / 2;
-      const lastCx = 12 + (children.length - 1) * (childW + childGap) + childW / 2;
-      if (children.length > 1) {
+      if (subLine && sh >= 30) {
         parts.push(
-          `<line x1="${firstCx.toFixed(1)}" y1="${busY.toFixed(1)}" x2="${lastCx.toFixed(1)}" y2="${busY.toFixed(1)}" stroke="#94a3b8" stroke-width="1.8"/>`
+          `<text x="${cx.toFixed(1)}" y="${(cy + 12).toFixed(1)}" text-anchor="middle" font-size="9.5" fill="rgba(255,255,255,0.9)">${escapeSvgXml(subLine)}</text>`
         );
       }
-
-      children.forEach((child, idx) => {
-        const cx = 12 + idx * (childW + childGap);
-        const midX = cx + childW / 2;
-        const cColor = child.color || fullPalette[(idx + 1) % fullPalette.length];
-        parts.push(
-          `<line x1="${midX.toFixed(1)}" y1="${busY.toFixed(1)}" x2="${midX.toFixed(1)}" y2="${childY.toFixed(1)}" stroke="#94a3b8" stroke-width="1.8"/>`,
-          `<rect x="${cx.toFixed(1)}" y="${childY.toFixed(1)}" width="${childW.toFixed(1)}" height="${childH}" rx="8" fill="${escapeSvgXml(cColor)}"/>`,
-          `<text x="${midX.toFixed(1)}" y="${(childY + (child.subtitle ? 20 : 28)).toFixed(1)}" text-anchor="middle" font-size="11" font-weight="700" fill="#ffffff">${escapeSvgXml(child.title)}</text>`
-        );
-        if (child.subtitle) {
-          parts.push(
-            `<text x="${midX.toFixed(1)}" y="${(childY + 35).toFixed(1)}" text-anchor="middle" font-size="9.5" fill="rgba(255,255,255,0.88)">${escapeSvgXml(child.subtitle)}</text>`
-          );
-        }
-      });
     }
-  } else if (layout === 'pyramid') {
-    const n = items.length;
-    const availH = h - topOffset - 16;
-    const tierH = Math.max(22, (availH - (n - 1) * 4) / n);
-    const maxW = w - 32;
-    const minTopW = maxW * 0.24;
-
-    items.forEach((item, idx) => {
-      const y1 = topOffset + 6 + idx * (tierH + 4);
-      const y2 = y1 + tierH;
-      const topW = minTopW + ((maxW - minTopW) * idx) / n;
-      const botW = minTopW + ((maxW - minTopW) * (idx + 1)) / n;
-      const xTop1 = (w - topW) / 2;
-      const xTop2 = xTop1 + topW;
-      const xBot1 = (w - botW) / 2;
-      const xBot2 = xBot1 + botW;
-      const color = item.color || smartArt.accentColor || fullPalette[idx % fullPalette.length];
-      parts.push(
-        `<polygon points="${xTop1.toFixed(1)},${y1.toFixed(1)} ${xTop2.toFixed(1)},${y1.toFixed(1)} ${xBot2.toFixed(1)},${y2.toFixed(1)} ${xBot1.toFixed(1)},${y2.toFixed(1)}" fill="${escapeSvgXml(color)}"/>`,
-        `<text x="${(w / 2).toFixed(1)}" y="${(y1 + tierH / 2 + 4).toFixed(1)}" text-anchor="middle" font-size="11" font-weight="700" fill="#ffffff">${escapeSvgXml(item.subtitle ? `${item.title} · ${item.subtitle}` : item.title)}</text>`
-      );
-    });
-  } else {
-    // list layout
-    const n = items.length;
-    const availH = h - topOffset - 16;
-    const rowGap = 8;
-    const rowH = Math.max(28, (availH - rowGap * (n - 1)) / n);
-    items.forEach((item, idx) => {
-      const y = topOffset + 6 + idx * (rowH + rowGap);
-      const color = item.color || smartArt.accentColor || fullPalette[idx % fullPalette.length];
-      parts.push(
-        `<rect x="14" y="${y.toFixed(1)}" width="${w - 28}" height="${rowH.toFixed(1)}" rx="8" fill="#f8fafc" stroke="rgba(148,163,184,0.35)" stroke-width="1"/>`,
-        `<rect x="14" y="${y.toFixed(1)}" width="34" height="${rowH.toFixed(1)}" rx="8" fill="${escapeSvgXml(color)}"/>`,
-        `<text x="31" y="${(y + rowH / 2 + 4).toFixed(1)}" text-anchor="middle" font-size="11" font-weight="700" fill="#ffffff">${idx + 1}</text>`,
-        `<text x="60" y="${(y + rowH / 2 + (item.subtitle ? -2 : 4)).toFixed(1)}" font-size="12" font-weight="700" fill="${escapeSvgXml(textColor)}">${escapeSvgXml(item.title)}</text>`
-      );
-      if (item.subtitle) {
-        parts.push(
-          `<text x="60" y="${(y + rowH / 2 + 13).toFixed(1)}" font-size="10" fill="#64748b">${escapeSvgXml(item.subtitle)}</text>`
-        );
-      }
-    });
   }
 
   parts.push('</svg>');
@@ -1593,9 +1689,33 @@ function appendSlideElementToSvg(
     body.push(`</g>`);
   } else if (el.type === 'image' || el.type === 'svg') {
     if (el.src) {
-      body.push(
-        `<image href="${escapeSvgXml(el.src)}" x="${el.x}" y="${el.y}" width="${el.width}" height="${el.height}" preserveAspectRatio="${el.fit === 'cover' ? 'xMidYMid slice' : el.fit === 'fill' ? 'none' : 'xMidYMid meet'}"${opacityAttr}/>`
+      const clipGeom = String(el.prstGeom ?? el.shapeData?.shapeType ?? '');
+      const clipPathD = getPresetClipSvgPath(
+        clipGeom,
+        el.width,
+        el.height,
+        el.adjustValues ?? el.shapeData?.adjustValues
       );
+      const preserve =
+        el.fit === 'cover' ? 'xMidYMid slice' : el.fit === 'fill' ? 'none' : 'xMidYMid meet';
+      if (clipPathD) {
+        const clipId = `img-clip-${safeId}`;
+        defs.push(`<clipPath id="${clipId}"><path d="${clipPathD}"/></clipPath>`);
+        const strokeColor = el.shapeData?.stroke?.color;
+        const strokeWidth = el.shapeData?.stroke?.width ?? 0;
+        body.push(
+          `<g transform="translate(${el.x} ${el.y})${el.rotation ? ` rotate(${el.rotation} ${el.width / 2} ${el.height / 2})` : ''}"${opacityAttr}>`,
+          `<image href="${escapeSvgXml(el.src)}" x="0" y="0" width="${el.width}" height="${el.height}" preserveAspectRatio="${preserve}" clip-path="url(#${clipId})"/>`,
+          strokeColor && strokeWidth > 0
+            ? `<path d="${clipPathD}" fill="none" stroke="${escapeSvgXml(strokeColor)}" stroke-width="${strokeWidth}"/>`
+            : '',
+          `</g>`
+        );
+      } else {
+        body.push(
+          `<image href="${escapeSvgXml(el.src)}" x="${el.x}" y="${el.y}" width="${el.width}" height="${el.height}" preserveAspectRatio="${preserve}"${rotTransform}${opacityAttr}/>`
+        );
+      }
     }
   } else if (el.type === 'codeBlock') {
     const dark = el.codeTheme !== 'light';

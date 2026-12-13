@@ -5,6 +5,7 @@ import {
   type IBaseAttachment,
   type IBaseEvaluatedRow,
   type IBaseField,
+  type IBasePeopleOption,
   type IBasePerson,
   type IBaseTable,
   type IBaseUnitData,
@@ -14,31 +15,258 @@ import {
   toBaseIsoDate,
   toNumericValue,
 } from '@yudaocode/univer-bases';
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { BaseCheckIcon, BaseLinkIcon, BasePlusIcon, BaseStarSvg } from '../../icons/base-icons';
+
+export function buildHyperlinkValueFromInputs(
+  textInput: string,
+  urlInput: string
+): BaseCellValue {
+  const url = urlInput.trim();
+  const text = textInput.trim();
+  if (!url && !text) return '';
+  if (!url && text) return { text, url: '' };
+  if (text && text !== url) {
+    return { text, url };
+  }
+  return url;
+}
+
+export function normalizePeopleList(
+  rawValue: BaseCellValue,
+  displayValue: string
+): IBasePerson[] {
+  if (Array.isArray(rawValue)) {
+    return (rawValue as Array<IBasePerson | string>)
+      .map((p, idx) =>
+        typeof p === 'string'
+          ? { id: p, name: p, avatarColor: '#2563eb' }
+          : {
+              ...p,
+              id: p.id || `p_${idx}`,
+              name: p.name || p.id || `p_${idx}`,
+              avatarColor: p.avatarColor || '#2563eb',
+            }
+      )
+      .filter((p) => Boolean(p.name));
+  }
+  if (rawValue && typeof rawValue === 'object' && ('name' in rawValue || 'id' in rawValue)) {
+    const obj = rawValue as { id?: unknown; name?: unknown; avatarColor?: string; email?: string };
+    const id = String(obj.id ?? obj.name ?? 'p_0');
+    const name = String(obj.name ?? obj.id ?? '');
+    return name ? [{ id, name, email: obj.email, avatarColor: obj.avatarColor || '#2563eb' }] : [];
+  }
+  if (displayValue) {
+    return [{ id: displayValue, name: displayValue, avatarColor: '#2563eb' }];
+  }
+  return [];
+}
+
+function deriveInitialHyperlinkDrafts(
+  rawValue: BaseCellValue,
+  displayValue: string
+): { text: string; url: string } {
+  if (rawValue && typeof rawValue === 'object' && !Array.isArray(rawValue) && 'url' in rawValue) {
+    const obj = rawValue as { text?: unknown; url?: unknown };
+    const url = typeof obj.url === 'string' ? obj.url : '';
+    const text = typeof obj.text === 'string' ? obj.text : '';
+    return { text, url };
+  }
+  const hl = extractHyperlinkValue(rawValue);
+  if (hl) {
+    return {
+      text: hl.text !== hl.url ? hl.text : '',
+      url: hl.url,
+    };
+  }
+  return { text: '', url: displayValue };
+}
+
+function deriveInitialTextDraft(
+  field: IBaseField,
+  rawValue: BaseCellValue,
+  displayValue: string
+): string {
+  if (field.type === 'progress') {
+    const numVal = toNumericValue(rawValue);
+    return numVal === null ? '' : String(numVal);
+  }
+  if (field.type === 'person' || field.type === 'group') {
+    return normalizePeopleList(rawValue, displayValue)
+      .map((p) => p.name)
+      .join(', ');
+  }
+  if (field.type === 'attachment') {
+    const files: IBaseAttachment[] = Array.isArray(rawValue)
+      ? (rawValue as Array<IBaseAttachment | string>).map((a, idx) =>
+          typeof a === 'string' ? { id: `att_${idx}`, name: a } : a
+        )
+      : [];
+    return files.map((f) => f.name).join(', ');
+  }
+  if (field.type === 'barcode') {
+    return displayValue.trim();
+  }
+  return rawValue === null || rawValue === undefined ? '' : String(rawValue);
+}
 
 export const GridCellEditor: React.FC<{
   unitData: IBaseUnitData;
   table: IBaseTable;
   row: IBaseEvaluatedRow;
   field: IBaseField;
+  readOnly?: boolean;
+  externalEditing?: boolean;
+  externalInitialValue?: unknown;
+  personOptions?: IBasePeopleOption[];
+  groupOptions?: IBasePeopleOption[];
   onUpdateCell: (value: BaseCellValue) => void;
   onOpenLinkPicker: () => void;
   onTriggerButton: (label: string) => void;
+  onStartEditing?: () => void;
+  onStopEditing?: () => void;
 }> = ({
   unitData,
   table,
   row,
   field,
+  readOnly = false,
+  externalEditing = false,
+  externalInitialValue,
+  personOptions = [],
+  groupOptions = [],
   onUpdateCell,
   onOpenLinkPicker,
   onTriggerButton,
+  onStartEditing,
+  onStopEditing,
 }) => {
-  const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState('');
-
   const rawValue = row.values[field.id];
   const displayValue = row.displayValues[field.id] ?? '';
+  const isReadonly = Boolean(readOnly || field.readonly);
+  const isUrlField =
+    field.type === 'url' || (field.type === 'link' && !isRelationalLinkField(field));
+
+  const effectiveSourceValue = (
+    externalEditing && externalInitialValue !== undefined ? externalInitialValue : rawValue
+  ) as BaseCellValue;
+
+  const [editing, setEditing] = useState(Boolean(externalEditing && !isReadonly));
+  const [draft, setDraft] = useState(() =>
+    deriveInitialTextDraft(field, effectiveSourceValue, displayValue)
+  );
+  const [draftLinkText, setDraftLinkText] = useState(
+    () => deriveInitialHyperlinkDrafts(effectiveSourceValue, displayValue).text
+  );
+  const [draftLinkUrl, setDraftLinkUrl] = useState(
+    () => deriveInitialHyperlinkDrafts(effectiveSourceValue, displayValue).url
+  );
+
+  const dirtyRef = useRef(false);
+  const prevExternalEditingRef = useRef(Boolean(externalEditing));
+
+  const commitTextDraft = (currentDraft: string) => {
+    const trimmed = currentDraft.trim();
+    if (
+      field.type === 'number' ||
+      field.type === 'currency' ||
+      field.type === 'percent' ||
+      field.type === 'progress'
+    ) {
+      const parsed = toNumericValue(trimmed);
+      onUpdateCell(parsed ?? (trimmed === '' ? null : trimmed));
+    } else if (field.type === 'person' || field.type === 'group') {
+      const opts = field.type === 'group' ? groupOptions : personOptions;
+      const names = trimmed
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const mapped = names.map((n, idx) => {
+        const matchedOpt = opts.find((o) => o.name === n || o.id === n);
+        if (matchedOpt) {
+          return {
+            id: matchedOpt.id,
+            name: matchedOpt.name,
+            email: matchedOpt.email,
+            avatar: matchedOpt.avatar,
+            avatarColor: matchedOpt.avatarColor || '#2563eb',
+          };
+        }
+        return { id: `usr_${idx}_${n}`, name: n, avatarColor: '#2563eb' };
+      });
+      if (
+        rawValue &&
+        !Array.isArray(rawValue) &&
+        typeof rawValue === 'object' &&
+        mapped.length === 1
+      ) {
+        onUpdateCell(mapped[0]);
+      } else {
+        onUpdateCell(mapped);
+      }
+    } else if (field.type === 'attachment') {
+      const names = trimmed
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      onUpdateCell(names.map((n, idx) => ({ id: `att_${idx}`, name: n })));
+    } else {
+      onUpdateCell(currentDraft);
+    }
+  };
+
+  useEffect(() => {
+    const wasExternal = prevExternalEditingRef.current;
+    prevExternalEditingRef.current = Boolean(externalEditing);
+
+    if (externalEditing && !wasExternal && !isReadonly) {
+      const seedVal = (
+        externalInitialValue !== undefined ? externalInitialValue : rawValue
+      ) as BaseCellValue;
+      if (isUrlField) {
+        const hlDrafts = deriveInitialHyperlinkDrafts(seedVal, displayValue);
+        setDraftLinkText(hlDrafts.text);
+        setDraftLinkUrl(hlDrafts.url);
+      } else {
+        setDraft(deriveInitialTextDraft(field, seedVal, displayValue));
+      }
+      dirtyRef.current = externalInitialValue !== undefined;
+      setEditing(true);
+    } else if (!externalEditing && wasExternal) {
+      if (dirtyRef.current && !isReadonly) {
+        if (isUrlField) {
+          onUpdateCell(buildHyperlinkValueFromInputs(draftLinkText, draftLinkUrl));
+        } else {
+          commitTextDraft(draft);
+        }
+        dirtyRef.current = false;
+      }
+      setEditing(false);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [externalEditing, isReadonly]);
+
+  const isEditing = !isReadonly && (editing || Boolean(externalEditing));
+
+  const beginEditing = () => {
+    if (isReadonly) return;
+    if (isUrlField) {
+      const hlDrafts = deriveInitialHyperlinkDrafts(rawValue, displayValue);
+      setDraftLinkText(hlDrafts.text);
+      setDraftLinkUrl(hlDrafts.url);
+    } else {
+      setDraft(deriveInitialTextDraft(field, rawValue, displayValue));
+    }
+    dirtyRef.current = false;
+    setEditing(true);
+    onStartEditing?.();
+  };
+
+  const closeEditing = () => {
+    dirtyRef.current = false;
+    setEditing(false);
+    onStopEditing?.();
+  };
 
   // 1. Read-only Computed & System Auto Fields
   if (isComputedBaseField(field.type)) {
@@ -47,7 +275,10 @@ export const GridCellEditor: React.FC<{
         {field.type === 'lookup' && Array.isArray(rawValue) && rawValue.length > 0 ? (
           <div className="univer-bases-tag-wrap">
             {rawValue.map((item, idx) => (
-              <span key={`${String(item)}-${idx}`} className="univer-bases-pill univer-bases-pill--neutral">
+              <span
+                key={`${String(item)}-${idx}`}
+                className="univer-bases-pill univer-bases-pill--neutral"
+              >
                 {String(item)}
               </span>
             ))}
@@ -67,8 +298,11 @@ export const GridCellEditor: React.FC<{
         type="button"
         className={`univer-bases-checkbox-box ${checked ? 'is-checked' : ''}`}
         aria-checked={checked}
+        disabled={isReadonly}
         role="checkbox"
-        onClick={() => onUpdateCell(!checked)}
+        onClick={() => {
+          if (!isReadonly) onUpdateCell(!checked);
+        }}
       >
         {checked && <BaseCheckIcon />}
       </button>
@@ -77,7 +311,7 @@ export const GridCellEditor: React.FC<{
 
   // 3. Rating (interactive SVG stars)
   if (field.type === 'rating') {
-    const maxStars = field.config?.maxRating ?? 5;
+    const maxStars = field.config?.maxRating ?? field.config?.max ?? 5;
     const current = Math.round(toNumericValue(rawValue) ?? 0);
     return (
       <div className="univer-bases-rating-stars">
@@ -87,7 +321,11 @@ export const GridCellEditor: React.FC<{
             <BaseStarSvg
               key={starVal}
               filled={starVal <= current}
-              onClick={() => onUpdateCell(starVal === current ? 0 : starVal)}
+              onClick={() => {
+                if (!isReadonly) {
+                  onUpdateCell(starVal === current ? 0 : starVal);
+                }
+              }}
             />
           );
         })}
@@ -98,7 +336,9 @@ export const GridCellEditor: React.FC<{
   // 4. Single Select
   if (field.type === 'singleSelect') {
     const opts = field.config?.options ?? [];
-    const matched = opts.find((o) => o.id === rawValue || o.name === rawValue || o.name === displayValue);
+    const matched = opts.find(
+      (o) => o.id === rawValue || o.name === rawValue || o.name === displayValue
+    );
     return (
       <div className="univer-bases-select-cell">
         {matched ? (
@@ -115,19 +355,21 @@ export const GridCellEditor: React.FC<{
         ) : displayValue ? (
           <span className="univer-bases-pill univer-bases-pill--neutral">{displayValue}</span>
         ) : null}
-        <select
-          className="univer-bases-cell-overlay-select"
-          aria-label={field.name}
-          value={matched?.name ?? String(rawValue ?? '')}
-          onChange={(e) => onUpdateCell(e.target.value)}
-        >
-          <option value="">-- 清空 --</option>
-          {opts.map((o) => (
-            <option key={o.id} value={o.name}>
-              {o.name}
-            </option>
-          ))}
-        </select>
+        {!isReadonly && (
+          <select
+            className="univer-bases-cell-overlay-select"
+            aria-label={field.name}
+            value={matched?.name ?? String(rawValue ?? '')}
+            onChange={(e) => onUpdateCell(e.target.value)}
+          >
+            <option value="">-- 清空 --</option>
+            {opts.map((o) => (
+              <option key={o.id} value={o.name}>
+                {o.name}
+              </option>
+            ))}
+          </select>
+        )}
       </div>
     );
   }
@@ -138,10 +380,23 @@ export const GridCellEditor: React.FC<{
     const currentArr = Array.isArray(rawValue)
       ? rawValue.map(String)
       : displayValue
-        ? displayValue.split(',').map((s) => s.trim()).filter(Boolean)
+        ? displayValue
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean)
         : [];
     return (
-      <div className="univer-bases-tag-wrap" onClick={() => setEditing((v) => !v)}>
+      <div
+        className="univer-bases-tag-wrap"
+        onClick={() => {
+          if (isReadonly) return;
+          if (isEditing) {
+            closeEditing();
+          } else {
+            beginEditing();
+          }
+        }}
+      >
         {currentArr.map((val) => {
           const opt = opts.find((o) => o.id === val || o.name === val);
           const color = opt?.color ?? '#475569';
@@ -159,7 +414,7 @@ export const GridCellEditor: React.FC<{
             </span>
           );
         })}
-        {editing && (
+        {isEditing && (
           <div className="univer-bases-inline-dropdown" onClick={(e) => e.stopPropagation()}>
             {opts.map((opt) => {
               const active = currentArr.includes(opt.name) || currentArr.includes(opt.id);
@@ -196,20 +451,22 @@ export const GridCellEditor: React.FC<{
             <span>{item.title}</span>
           </span>
         ))}
-        <button
-          type="button"
-          className="univer-bases-link-add-btn"
-          title="选择关联记录"
-          onClick={onOpenLinkPicker}
-        >
-          <BasePlusIcon />
-        </button>
+        {!isReadonly && (
+          <button
+            type="button"
+            className="univer-bases-link-add-btn"
+            title="选择关联记录"
+            onClick={onOpenLinkPicker}
+          >
+            <BasePlusIcon />
+          </button>
+        )}
       </div>
     );
   }
 
   // 6b. Progress Visual Bar Field
-  if (field.type === 'progress' && !editing) {
+  if (field.type === 'progress' && !isEditing) {
     const start = field.config?.start ?? 0;
     const end = field.config?.end ?? 100;
     const span = end - start || 100;
@@ -222,11 +479,14 @@ export const GridCellEditor: React.FC<{
       <div
         className="univer-bases-progress-cell"
         data-testid="bases-progress-bar"
-        style={{ display: 'flex', alignItems: 'center', gap: 8, width: '100%', cursor: 'pointer' }}
-        onClick={() => {
-          setDraft(numVal === null ? '' : String(numVal));
-          setEditing(true);
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: 8,
+          width: '100%',
+          cursor: isReadonly ? 'default' : 'pointer',
         }}
+        onClick={beginEditing}
       >
         <div
           className="univer-bases-progress-track"
@@ -258,16 +518,10 @@ export const GridCellEditor: React.FC<{
   // 7. Barcode Preview Badge
   if (field.type === 'barcode') {
     const codeText = displayValue.trim();
-    if (!editing && codeText) {
+    if (!isEditing && codeText) {
       const { bars, totalWidth } = buildLinearBarcodeBars(codeText);
       return (
-        <div
-          className="univer-bases-barcode-badge"
-          onClick={() => {
-            setDraft(codeText);
-            setEditing(true);
-          }}
-        >
+        <div className="univer-bases-barcode-badge" onClick={beginEditing}>
           <svg
             viewBox={`0 0 ${totalWidth} 18`}
             width="68"
@@ -291,62 +545,115 @@ export const GridCellEditor: React.FC<{
       <button
         type="button"
         className="univer-bases-action-btn"
-        onClick={() => onTriggerButton(label)}
+        disabled={isReadonly}
+        onClick={() => {
+          if (!isReadonly) onTriggerButton(label);
+        }}
       >
         {label}
       </button>
     );
   }
 
-  // 9. Person & Group Field
-  if ((field.type === 'person' || field.type === 'group') && !editing) {
-    const people: IBasePerson[] = Array.isArray(rawValue)
-      ? (rawValue as Array<IBasePerson | string>).map((p, idx) =>
-          typeof p === 'string'
-            ? { id: `p_${idx}`, name: p, avatarColor: '#2563eb' }
-            : p
-        )
-      : displayValue
-        ? [{ id: 'p_0', name: displayValue, avatarColor: '#2563eb' }]
-        : [];
-    return (
-      <div
-        className="univer-bases-tag-wrap"
-        onClick={() => {
-          setDraft(people.map((p) => p.name).join(', '));
-          setEditing(true);
-        }}
-      >
-        {people.map((p) => (
-          <span key={p.id} className="univer-bases-person-chip">
-            <span
-              className="univer-bases-avatar"
-              style={{ backgroundColor: p.avatarColor || '#2563eb' }}
-            >
-              {p.name.slice(0, 1)}
+  // 9. Person & Group Field (with configured personOptions / groupOptions picker!)
+  if (field.type === 'person' || field.type === 'group') {
+    const people = normalizePeopleList(rawValue, displayValue);
+    const availableOptions = field.type === 'group' ? groupOptions : personOptions;
+
+    if (!isEditing) {
+      return (
+        <div className="univer-bases-tag-wrap" onClick={beginEditing}>
+          {people.map((p) => (
+            <span key={p.id} className="univer-bases-person-chip">
+              <span
+                className="univer-bases-avatar"
+                style={{ backgroundColor: p.avatarColor || '#2563eb' }}
+              >
+                {p.name.slice(0, 1)}
+              </span>
+              <span>{p.name}</span>
             </span>
-            <span>{p.name}</span>
-          </span>
-        ))}
-      </div>
-    );
+          ))}
+        </div>
+      );
+    }
+
+    if (availableOptions.length > 0) {
+      const isSingleObject = Boolean(
+        rawValue && !Array.isArray(rawValue) && typeof rawValue === 'object'
+      );
+      return (
+        <div
+          className="univer-bases-inline-dropdown"
+          data-testid={`bases-${field.type}-options-picker`}
+          onClick={(e) => e.stopPropagation()}
+        >
+          {availableOptions.map((opt) => {
+            const active = people.some((p) => p.id === opt.id || p.name === opt.name);
+            return (
+              <label
+                key={opt.id}
+                className="univer-bases-checkbox-label"
+                data-testid={`bases-people-option-${opt.id}`}
+              >
+                <input
+                  type="checkbox"
+                  checked={active}
+                  onChange={() => {
+                    const entry: IBasePerson = {
+                      id: opt.id,
+                      name: opt.name,
+                      email: opt.email,
+                      avatar: opt.avatar,
+                      avatarColor: opt.avatarColor || '#2563eb',
+                    };
+                    if (isSingleObject) {
+                      onUpdateCell(active ? null : entry);
+                    } else {
+                      const next = active
+                        ? people.filter((p) => p.id !== opt.id && p.name !== opt.name)
+                        : [...people, entry];
+                      onUpdateCell(next);
+                    }
+                  }}
+                />
+                <span>{opt.name}</span>
+              </label>
+            );
+          })}
+          <input
+            type="text"
+            className="univer-bases-cell-input"
+            placeholder="输入或回车确认..."
+            value={draft}
+            onChange={(e) => {
+              dirtyRef.current = true;
+              setDraft(e.target.value);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                commitTextDraft(draft);
+                closeEditing();
+              }
+              if (e.key === 'Escape') {
+                closeEditing();
+              }
+            }}
+          />
+        </div>
+      );
+    }
   }
 
   // 10. Attachment Field
-  if (field.type === 'attachment' && !editing) {
+  if (field.type === 'attachment' && !isEditing) {
     const files: IBaseAttachment[] = Array.isArray(rawValue)
       ? (rawValue as Array<IBaseAttachment | string>).map((a, idx) =>
           typeof a === 'string' ? { id: `att_${idx}`, name: a } : a
         )
       : [];
     return (
-      <div
-        className="univer-bases-tag-wrap"
-        onClick={() => {
-          setDraft(files.map((f) => f.name).join(', '));
-          setEditing(true);
-        }}
-      >
+      <div className="univer-bases-tag-wrap" onClick={beginEditing}>
         {files.length > 0 ? (
           files.map((f) => (
             <span key={f.id} className="univer-bases-pill univer-bases-pill--neutral">
@@ -367,55 +674,95 @@ export const GridCellEditor: React.FC<{
       <input
         type="date"
         className="univer-bases-date-input"
+        disabled={isReadonly}
         value={dateVal}
-        onChange={(e) => onUpdateCell(e.target.value)}
+        onChange={(e) => {
+          if (!isReadonly) onUpdateCell(e.target.value);
+        }}
       />
     );
   }
 
-  // 12. Standard Inline Text / Number / Currency / Percent / URL / Email / Phone / Duration Editor
-  if (editing) {
+  // 12. Dual-Field { text, url } Hyperlink Editor
+  if (isUrlField && isEditing) {
+    const commitHyperlink = () => {
+      onUpdateCell(buildHyperlinkValueFromInputs(draftLinkText, draftLinkUrl));
+      closeEditing();
+    };
+
+    return (
+      <div
+        className="univer-bases-hyperlink-editor"
+        data-testid="bases-hyperlink-editor"
+        style={{ display: 'flex', flexDirection: 'column', gap: 4, width: '100%' }}
+        onClick={(e) => e.stopPropagation()}
+        onBlur={(e) => {
+          const nextFocused = e.relatedTarget as Node | null;
+          if (nextFocused && e.currentTarget.contains(nextFocused)) {
+            return;
+          }
+          commitHyperlink();
+        }}
+      >
+        <input
+          type="text"
+          className="univer-bases-cell-input"
+          data-testid="bases-hyperlink-text-input"
+          aria-label="显示文本"
+          placeholder="显示文本 / Label"
+          value={draftLinkText}
+          onChange={(e) => {
+            dirtyRef.current = true;
+            setDraftLinkText(e.target.value);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') commitHyperlink();
+            if (e.key === 'Escape') closeEditing();
+          }}
+        />
+        <input
+          type="text"
+          className="univer-bases-cell-input"
+          data-testid="bases-hyperlink-url-input"
+          aria-label="链接地址"
+          placeholder="链接地址 / URL"
+          autoFocus
+          value={draftLinkUrl}
+          onChange={(e) => {
+            dirtyRef.current = true;
+            setDraftLinkUrl(e.target.value);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') commitHyperlink();
+            if (e.key === 'Escape') closeEditing();
+          }}
+        />
+      </div>
+    );
+  }
+
+  // 13. Standard Inline Text / Number / Currency / Percent / Progress / Email / Phone / Duration Editor
+  if (isEditing) {
     const commit = () => {
-      setEditing(false);
-      const trimmed = draft.trim();
-      if (
-        field.type === 'number' ||
-        field.type === 'currency' ||
-        field.type === 'percent' ||
-        field.type === 'progress'
-      ) {
-        const parsed = toNumericValue(trimmed);
-        onUpdateCell(parsed ?? (trimmed === '' ? null : trimmed));
-      } else if (field.type === 'person' || field.type === 'group') {
-        const names = trimmed
-          .split(',')
-          .map((s) => s.trim())
-          .filter(Boolean);
-        onUpdateCell(
-          names.map((n, idx) => ({ id: `usr_${idx}_${n}`, name: n, avatarColor: '#2563eb' }))
-        );
-      } else if (field.type === 'attachment') {
-        const names = trimmed
-          .split(',')
-          .map((s) => s.trim())
-          .filter(Boolean);
-        onUpdateCell(names.map((n, idx) => ({ id: `att_${idx}`, name: n })));
-      } else {
-        onUpdateCell(draft);
-      }
+      commitTextDraft(draft);
+      closeEditing();
     };
 
     return (
       <input
         type="text"
         className="univer-bases-cell-input"
+        data-testid="bases-cell-inline-input"
         autoFocus
         value={draft}
-        onChange={(e) => setDraft(e.target.value)}
+        onChange={(e) => {
+          dirtyRef.current = true;
+          setDraft(e.target.value);
+        }}
         onBlur={commit}
         onKeyDown={(e) => {
           if (e.key === 'Enter') commit();
-          if (e.key === 'Escape') setEditing(false);
+          if (e.key === 'Escape') closeEditing();
         }}
       />
     );
@@ -425,16 +772,10 @@ export const GridCellEditor: React.FC<{
   const isRightAligned =
     field.type === 'number' || field.type === 'currency' || field.type === 'percent';
 
-  if (field.type === 'link' || field.type === 'url') {
+  if (isUrlField) {
     const hyperlink = extractHyperlinkValue(rawValue);
     return (
-      <div
-        className="univer-bases-cell-text"
-        onClick={() => {
-          setDraft(hyperlink?.url ?? displayValue);
-          setEditing(true);
-        }}
-      >
+      <div className="univer-bases-cell-text" onClick={beginEditing}>
         {hyperlink ? (
           <a
             href={hyperlink.url}
@@ -456,12 +797,7 @@ export const GridCellEditor: React.FC<{
   return (
     <div
       className={`univer-bases-cell-text ${isRightAligned ? 'is-numeric' : ''}`}
-      onClick={() => {
-        setDraft(
-          rawValue === null || rawValue === undefined ? '' : String(rawValue)
-        );
-        setEditing(true);
-      }}
+      onClick={beginEditing}
     >
       {displayValue}
     </div>

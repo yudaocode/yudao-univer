@@ -248,7 +248,10 @@ describe('Univer Bases-UI Pro 1.6.3 Facade & View Parity Suite', () => {
     baseUI.stopEditingCell();
     baseUI.setSelection(null);
     expect(baseUI.getSelection()).toBeNull();
-    expect(baseUI.getRenderedView()).toBeNull();
+    const liveRenderedView = baseUI.getRenderedView();
+    expect(liveRenderedView).toBeInstanceOf(FBaseRenderedView);
+    expect(liveRenderedView?.getViewId()).toBe(galleryView.getId());
+    expect(liveRenderedView?.getViewType()).toBe('gallery');
 
     // FBaseRenderedView API contract
     const renderedView = new FBaseRenderedView(gridView.getId(), 'grid');

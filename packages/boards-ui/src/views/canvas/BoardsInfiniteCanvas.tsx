@@ -2,6 +2,7 @@ import {
   generateRandomId,
   ICommandService,
   IUniverInstanceService,
+  Tools,
   UniverInstanceType,
 } from '@univerjs/core';
 import { useDependency, useObservable } from '@univerjs/ui';
@@ -11,6 +12,7 @@ import {
   AddMindmapChildCommand,
   AddMindmapSiblingCommand,
   type BoardActiveTool,
+  BoardInteractionMode,
   type BoardPortSide,
   type BoardShapeType,
   type BoardUnitModel,
@@ -19,6 +21,8 @@ import {
   computeBoardBounds,
   computeBoardConnectorPath,
   containsInlineLatexMath,
+  createBoardContainerElement,
+  createBoardSwimlaneElement,
   DeleteBoardElementsCommand,
   extractConnectorLabelText,
   getElementPortPoint,
@@ -31,17 +35,22 @@ import {
   type IBoardInkPoint,
   type IBoardLatexElement,
   type IBoardMindmapElement,
+  IBoardSelectionService,
+  type IBoardSettings,
   type IBoardShapeElement,
   type IBoardStickyElement,
   type IBoardSwimlaneElement,
   type IBoardTableElement,
-  IBoardSelectionService,
+  type IBoardUnitData,
   isMindmapNodeCollapsedHidden,
+  isSpatialParentLink,
   isStickyMaskedForViewer,
   renderBoardChartPlotSvg,
   renderBoardLatexSvg,
   renderTextWithInlineLatexSvg,
   resolveBoardResourceDataUri,
+  resolveDropTargetAtPoint,
+  resolveElementWorldPosition,
   resolveStickyPalette,
   RevealPrivateBrainstormCommand,
   SetBoardViewportCommand,
@@ -57,6 +66,7 @@ import {
   BoardChartTableIcon,
   BoardCommentIcon,
   BoardConnectorIcon,
+  BoardContainerIcon,
   BoardDownloadIcon,
   BoardEntityCardIcon,
   BoardEyeOffIcon,
@@ -93,6 +103,187 @@ import {
   StartBoardPresentationOperation,
   ToggleBoardInspectorOperation,
 } from '../../operations/board-ui.operation';
+import { getOrCreateBoardUIRuntime } from '../../services/board-ui-runtime.service';
+
+export function computeResizedSwimlaneContainer(
+  containerEl: IBoardContainerElement,
+  dividerIndex: number,
+  deltaWorldPx: number
+): IBoardContainerElement | null {
+  const cd = containerEl.containerData;
+  const sw = cd?.swimlane;
+  if (!cd || !sw || sw.lanes.length < 2) return null;
+
+  const sorted = [...sw.lanes].sort((a, b) => a.order - b.order);
+  if (dividerIndex < 1 || dividerIndex >= sorted.length) return null;
+
+  const prevLane = sorted[dividerIndex - 1];
+  const nextLane = sorted[dividerIndex];
+  if (
+    prevLane.collapsed ||
+    nextLane.collapsed ||
+    prevLane.locked ||
+    nextLane.locked
+  ) {
+    return null;
+  }
+
+  const headerH = sw.headerSize ?? cd.headerSize ?? 40;
+  const collapsedSize = sw.collapsedLaneSize ?? 36;
+  const totalSpan = Math.max(
+    1,
+    sorted.reduce((sum, l) => sum + (l.collapsed ? collapsedSize : l.size), 0)
+  );
+  const availPx =
+    sw.orientation === 'vertical'
+      ? Math.max(24, containerEl.width)
+      : Math.max(24, containerEl.height - headerH);
+
+  const deltaSpan = deltaWorldPx * (totalSpan / availPx);
+  const minPrev = prevLane.minSize ?? 60;
+  const minNext = nextLane.minSize ?? 60;
+  const pairTotal = prevLane.size + nextLane.size;
+
+  const nextPrevSize = Math.round(
+    Math.max(minPrev, Math.min(Math.max(minPrev, pairTotal - minNext), prevLane.size + deltaSpan))
+  );
+  const nextNextSize = Math.max(minNext, Math.round(pairTotal - nextPrevSize));
+
+  const nextContainer = Tools.deepClone(containerEl);
+  nextContainer.containerData.swimlane!.lanes = sorted.map((lane, idx) => {
+    if (idx === dividerIndex - 1) return { ...lane, order: idx, size: nextPrevSize };
+    if (idx === dividerIndex) return { ...lane, order: idx, size: nextNextSize };
+    return { ...lane, order: idx };
+  });
+  return nextContainer;
+}
+
+export function buildDropReparentElementUpdates(
+  snapshot: IBoardUnitData,
+  movableIds: readonly string[],
+  newWorldPositions: Map<string, { x: number; y: number }>,
+  options?: { autoCapture?: boolean }
+): Array<{
+  id: string;
+  patch?: Partial<IBoardElement> & Record<string, unknown>;
+  element?: IBoardElement;
+}> {
+  const movedSet = new Set(movableIds);
+  const autoCapture = options?.autoCapture !== false;
+  const updates: Array<{
+    id: string;
+    patch?: Partial<IBoardElement> & Record<string, unknown>;
+    element?: IBoardElement;
+  }> = [];
+
+  for (const id of movableIds) {
+    const el = snapshot.elements[id];
+    const nextPos = newWorldPositions.get(id);
+    if (!el || !nextPos) continue;
+
+    // Descendant moving together with its dragged parent container keeps its parent relationship
+    if (el.parentId && movedSet.has(el.parentId) && isSpatialParentLink(el, snapshot.elements)) {
+      updates.push({
+        id,
+        patch: { x: nextPos.x, y: nextPos.y },
+      });
+      continue;
+    }
+
+    if (
+      !autoCapture ||
+      el.type === 'frame' ||
+      el.type === 'connector' ||
+      el.type === 'ink' ||
+      el.type === 'mindmap'
+    ) {
+      updates.push({
+        id,
+        patch: { x: nextPos.x, y: nextPos.y },
+      });
+      continue;
+    }
+
+    const oldParent = el.parentId ? snapshot.elements[el.parentId] : undefined;
+    if (
+      oldParent &&
+      oldParent.type === 'container' &&
+      oldParent.containerData?.behavior?.membershipLocked
+    ) {
+      const parentWorld = resolveElementWorldPosition(oldParent, snapshot.elements);
+      const lockedChild = Tools.deepClone(el);
+      lockedChild.x = nextPos.x;
+      lockedChild.y = nextPos.y;
+      lockedChild.transform = {
+        ...(lockedChild.transform ?? {}),
+        left: nextPos.x - parentWorld.x,
+        top: nextPos.y - parentWorld.y,
+        width: el.width,
+        height: el.height,
+        rotation: el.rotation ?? el.transform?.rotation ?? 0,
+      };
+      updates.push({ id, element: lockedChild });
+      continue;
+    }
+
+    const dropCenter = {
+      x: nextPos.x + el.width / 2,
+      y: nextPos.y + el.height / 2,
+    };
+    const dropTarget = resolveDropTargetAtPoint(snapshot, dropCenter, {
+      draggedElementIds: movableIds,
+      onlySpatialContainers: true,
+    });
+
+    const nextEl = Tools.deepClone(el);
+    nextEl.x = nextPos.x;
+    nextEl.y = nextPos.y;
+
+    if (dropTarget) {
+      const targetParent = snapshot.elements[dropTarget.containerId];
+      if (
+        targetParent &&
+        !(
+          el.type === 'container' &&
+          targetParent.type === 'container' &&
+          targetParent.containerData?.behavior?.acceptsContainer === false
+        )
+      ) {
+        const parentWorld = resolveElementWorldPosition(targetParent, snapshot.elements);
+        nextEl.parentId = dropTarget.containerId;
+        if (dropTarget.laneId) {
+          nextEl.laneId = dropTarget.laneId;
+        } else {
+          delete nextEl.laneId;
+        }
+        nextEl.transform = {
+          ...(nextEl.transform ?? {}),
+          left: nextPos.x - parentWorld.x,
+          top: nextPos.y - parentWorld.y,
+          width: el.width,
+          height: el.height,
+          rotation: el.rotation ?? el.transform?.rotation ?? 0,
+        };
+        updates.push({ id, element: nextEl });
+        continue;
+      }
+    }
+
+    delete nextEl.parentId;
+    delete nextEl.laneId;
+    nextEl.transform = {
+      ...(nextEl.transform ?? {}),
+      left: nextPos.x,
+      top: nextPos.y,
+      width: el.width,
+      height: el.height,
+      rotation: el.rotation ?? el.transform?.rotation ?? 0,
+    };
+    updates.push({ id, element: nextEl });
+  }
+
+  return updates;
+}
 
 type ResizeHandleDir = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
 
@@ -212,11 +403,33 @@ export const BoardsInfiniteCanvas: React.FC = () => {
   );
 
   const stageRef = useRef<HTMLDivElement | null>(null);
+  const vectorSvgRef = useRef<SVGSVGElement | null>(null);
+  const commitEditRef = useRef<(() => void) | null>(null);
   const [spacePressed, setSpacePressed] = useState(false);
   const [hoveredElementId, setHoveredElementId] = useState<string | null>(null);
   const [shapeMenuOpen, setShapeMenuOpen] = useState(false);
   const [widgetMenuOpen, setWidgetMenuOpen] = useState(false);
   const [editingDraft, setEditingDraft] = useState('');
+
+  const runtimeEntry = useMemo(
+    () => (unit ? getOrCreateBoardUIRuntime(unit.getUnitId()) : null),
+    [unit]
+  );
+  const runtimeInteractionMode = useObservable(
+    () =>
+      runtimeEntry
+        ? runtimeEntry.interactionMode$
+        : of(BoardInteractionMode.Editing),
+    runtimeEntry ? runtimeEntry.getInteractionMode() : BoardInteractionMode.Editing,
+    false,
+    [runtimeEntry]
+  );
+  const runtimeSettings = useObservable<IBoardSettings | null>(
+    () => (runtimeEntry ? runtimeEntry.settings$ : of(null)),
+    runtimeEntry ? runtimeEntry.getSettings() : null,
+    false,
+    [runtimeEntry]
+  );
 
   // Transient interactive gestures
   const [dragDelta, setDragDelta] = useState<{
@@ -231,6 +444,7 @@ export const BoardsInfiniteCanvas: React.FC = () => {
     width: number;
     height: number;
   } | null>(null);
+  const [laneResizeDraft, setLaneResizeDraft] = useState<IBoardContainerElement | null>(null);
   const [marqueeBox, setMarqueeBox] = useState<{
     x1: number;
     y1: number;
@@ -265,6 +479,14 @@ export const BoardsInfiniteCanvas: React.FC = () => {
         startBoardY: number;
         origRect: { x: number; y: number; width: number; height: number };
       }
+    | {
+        kind: 'lane-resize';
+        origContainer: IBoardContainerElement;
+        dividerIndex: number;
+        orientation: 'vertical' | 'horizontal';
+        startBoardX: number;
+        startBoardY: number;
+      }
     | { kind: 'marquee'; startBoardX: number; startBoardY: number }
     | {
         kind: 'connect';
@@ -278,6 +500,55 @@ export const BoardsInfiniteCanvas: React.FC = () => {
   >(null);
 
   const currentSnap = snapshot ?? unit?.getSnapshot() ?? null;
+  const effectiveInteractionMode: BoardInteractionMode =
+    runtimeEntry?.isMounted()
+      ? runtimeInteractionMode
+      : (currentSnap?.settings?.interactionMode ?? runtimeInteractionMode);
+  const isViewingMode = effectiveInteractionMode === BoardInteractionMode.Viewing;
+
+  // Sync live UI runtime entry lifecycle, DOM refs, and viewport
+  useEffect(() => {
+    if (!runtimeEntry || !unit) return undefined;
+    const initSnap = unit.getSnapshot();
+    runtimeEntry.setMounted(true);
+    runtimeEntry.setDomRefs({
+      stageElement: stageRef.current,
+      vectorSvgElement: vectorSvgRef.current,
+    });
+    if (initSnap.settings) {
+      runtimeEntry.setSettings(initSnap.settings);
+    }
+    return () => {
+      runtimeEntry.setCommitActiveEditHandler(null);
+      runtimeEntry.setDomRefs({ stageElement: null, vectorSvgElement: null });
+      runtimeEntry.setMounted(false);
+    };
+  }, [runtimeEntry, unit]);
+
+  useEffect(() => {
+    if (!runtimeEntry || !currentSnap) return;
+    const vp = selectionService.resolveEffectiveViewport(currentSnap.viewport);
+    const width = stageRef.current?.clientWidth || 1120;
+    const height = stageRef.current?.clientHeight || 700;
+    runtimeEntry.setViewport({
+      panX: vp.panX,
+      panY: vp.panY,
+      zoom: vp.zoom,
+      width,
+      height,
+    });
+    runtimeEntry.setDomRefs({
+      stageElement: stageRef.current,
+      vectorSvgElement: vectorSvgRef.current,
+    });
+  }, [runtimeEntry, currentSnap, selectionService]);
+
+  useEffect(() => {
+    if (!runtimeEntry) return;
+    runtimeEntry.setCommitActiveEditHandler(() => {
+      commitEditRef.current?.();
+    });
+  }, [runtimeEntry]);
 
   // Workshop Countdown Timer Tick
   useEffect(() => {
@@ -325,7 +596,9 @@ export const BoardsInfiniteCanvas: React.FC = () => {
       const key = e.key.toLowerCase();
       if (key === 'v') selectionService.setActiveTool('select');
       else if (key === 'h') selectionService.setActiveTool('hand');
+      else if (isViewingMode) return;
       else if (key === 'f') selectionService.setActiveTool('frame');
+      else if (key === 'g' && !e.metaKey && !e.ctrlKey) selectionService.setActiveTool('container');
       else if (key === 's' && !e.metaKey && !e.ctrlKey) selectionService.setActiveTool('swimlane');
       else if (key === 'n') selectionService.setActiveTool('sticky');
       else if (key === 'l') selectionService.setActiveTool('connector');
@@ -351,7 +624,7 @@ export const BoardsInfiniteCanvas: React.FC = () => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
     };
-  }, [selectionService, commandService, unit]);
+  }, [selectionService, commandService, unit, isViewingMode]);
 
   const screenToBoard = useCallback(
     (clientX: number, clientY: number): { x: number; y: number } => {
@@ -368,7 +641,7 @@ export const BoardsInfiniteCanvas: React.FC = () => {
 
   const effectiveElementsMap = useMemo(() => {
     if (!currentSnap) return {} as Record<string, IBoardElement>;
-    if (!dragDelta && !resizeDraft) return currentSnap.elements;
+    if (!dragDelta && !resizeDraft && !laneResizeDraft) return currentSnap.elements;
     const next: Record<string, IBoardElement> = { ...currentSnap.elements };
     if (dragDelta) {
       for (const id of dragDelta.ids) {
@@ -387,8 +660,11 @@ export const BoardsInfiniteCanvas: React.FC = () => {
         height: resizeDraft.height,
       };
     }
+    if (laneResizeDraft && next[laneResizeDraft.id]) {
+      next[laneResizeDraft.id] = laneResizeDraft;
+    }
     return next;
-  }, [currentSnap, dragDelta, resizeDraft]);
+  }, [currentSnap, dragDelta, resizeDraft, laneResizeDraft]);
 
   if (!currentSnap || !unit) {
     return (
@@ -473,8 +749,10 @@ export const BoardsInfiniteCanvas: React.FC = () => {
     }
     selectionService.setEditingElement(null);
   };
+  commitEditRef.current = commitInlineEdit;
 
   const startInlineEdit = (el: IBoardElement) => {
+    if (isViewingMode || el.locked) return;
     if (
       el.type === 'sticky' &&
       isStickyMaskedForViewer(el, currentSnap.brainstorm, currentUserId)
@@ -521,7 +799,7 @@ export const BoardsInfiniteCanvas: React.FC = () => {
 
     const boardPt = screenToBoard(e.clientX, e.clientY);
 
-    if (spacePressed || activeTool === 'hand' || e.button === 1) {
+    if (spacePressed || activeTool === 'hand' || e.button === 1 || isViewingMode) {
       gestureRef.current = {
         kind: 'pan',
         startClientX: e.clientX,
@@ -529,6 +807,47 @@ export const BoardsInfiniteCanvas: React.FC = () => {
         origPanX: panX,
         origPanY: panY,
       };
+      return;
+    }
+
+    if (activeTool === 'container') {
+      const containerEl = createBoardContainerElement({
+        left: Math.round(boardPt.x - 120),
+        top: Math.round(boardPt.y - 60),
+        width: 640,
+        height: 360,
+        title: '分组容器',
+      });
+      commandService.syncExecuteCommand(AddBoardElementsCommand.id, {
+        unitId,
+        elements: [containerEl],
+        placement: 'back',
+      });
+      selectionService.setActiveTool('select');
+      return;
+    }
+
+    if (activeTool === 'swimlane') {
+      const swimlaneEl = createBoardSwimlaneElement({
+        left: Math.round(boardPt.x - 140),
+        top: Math.round(boardPt.y - 60),
+        width: 720,
+        height: 360,
+        title: '跨职能流程泳道',
+        orientation: 'vertical',
+        headerSize: 40,
+        lanes: [
+          { id: `lane-${generateRandomId(4)}`, title: '泳道 1', size: 240, color: '#F8FAFC' },
+          { id: `lane-${generateRandomId(4)}`, title: '泳道 2', size: 240, color: '#FFFFFF' },
+          { id: `lane-${generateRandomId(4)}`, title: '泳道 3', size: 240, color: '#F8FAFC' },
+        ],
+      });
+      commandService.syncExecuteCommand(AddBoardElementsCommand.id, {
+        unitId,
+        elements: [swimlaneEl],
+        placement: 'back',
+      });
+      selectionService.setActiveTool('select');
       return;
     }
 
@@ -558,7 +877,6 @@ export const BoardsInfiniteCanvas: React.FC = () => {
 
     if (
       activeTool === 'frame' ||
-      activeTool === 'swimlane' ||
       activeTool === 'sticky' ||
       activeTool === 'shape' ||
       activeTool === 'text' ||
@@ -629,6 +947,11 @@ export const BoardsInfiniteCanvas: React.FC = () => {
   const handleElementPointerDown = (e: React.PointerEvent, el: IBoardElement) => {
     if (spacePressed || activeTool === 'hand') return;
     e.stopPropagation();
+
+    if (isViewingMode) {
+      selectionService.selectElements([el.id]);
+      return;
+    }
 
     if (activeTool === 'connector') {
       const startPt = getElementPortPoint(el, 'right');
@@ -737,7 +1060,7 @@ export const BoardsInfiniteCanvas: React.FC = () => {
     dir: ResizeHandleDir
   ) => {
     e.stopPropagation();
-    if (el.locked) return;
+    if (el.locked || isViewingMode) return;
     const boardPt = screenToBoard(e.clientX, e.clientY);
     gestureRef.current = {
       kind: 'resize',
@@ -746,6 +1069,26 @@ export const BoardsInfiniteCanvas: React.FC = () => {
       startBoardX: boardPt.x,
       startBoardY: boardPt.y,
       origRect: { x: el.x, y: el.y, width: el.width, height: el.height },
+    };
+  };
+
+  const handleLaneDividerPointerDown = (
+    e: React.PointerEvent,
+    containerEl: IBoardContainerElement,
+    dividerIndex: number
+  ) => {
+    e.stopPropagation();
+    if (containerEl.locked || isViewingMode) return;
+    const sw = containerEl.containerData?.swimlane;
+    if (!sw) return;
+    const boardPt = screenToBoard(e.clientX, e.clientY);
+    gestureRef.current = {
+      kind: 'lane-resize',
+      origContainer: Tools.deepClone(containerEl),
+      dividerIndex,
+      orientation: sw.orientation === 'horizontal' ? 'horizontal' : 'vertical',
+      startBoardX: boardPt.x,
+      startBoardY: boardPt.y,
     };
   };
 
@@ -770,11 +1113,26 @@ export const BoardsInfiniteCanvas: React.FC = () => {
     } else if (g.kind === 'move') {
       let dx = boardPt.x - g.startBoardX;
       let dy = boardPt.y - g.startBoardY;
-      if (currentSnap.snapToGrid !== false) {
+      const snapEnabled =
+        runtimeSettings?.snapToGrid ?? currentSnap.snapToGrid ?? true;
+      if (snapEnabled) {
         dx = Math.round(dx / 8) * 8;
         dy = Math.round(dy / 8) * 8;
       }
       setDragDelta({ ids: new Set(g.movableIds), dx, dy });
+    } else if (g.kind === 'lane-resize') {
+      const deltaPx =
+        g.orientation === 'vertical'
+          ? boardPt.x - g.startBoardX
+          : boardPt.y - g.startBoardY;
+      const preview = computeResizedSwimlaneContainer(
+        g.origContainer,
+        g.dividerIndex,
+        deltaPx
+      );
+      if (preview) {
+        setLaneResizeDraft(preview);
+      }
     } else if (g.kind === 'resize') {
       const dx = boardPt.x - g.startBoardX;
       const dy = boardPt.y - g.startBoardY;
@@ -825,19 +1183,27 @@ export const BoardsInfiniteCanvas: React.FC = () => {
 
     if (g.kind === 'move') {
       if (dragDelta && (Math.abs(dragDelta.dx) >= 1 || Math.abs(dragDelta.dy) >= 1)) {
-        const updates = g.movableIds
-          .map((id) => {
-            const orig = g.origPositions.get(id);
-            if (!orig) return null;
-            return {
-              id,
-              patch: {
-                x: Math.round(orig.x + dragDelta.dx),
-                y: Math.round(orig.y + dragDelta.dy),
-              },
-            };
-          })
-          .filter((u): u is { id: string; patch: { x: number; y: number } } => u !== null);
+        const newWorldPositions = new Map<string, { x: number; y: number }>();
+        for (const id of g.movableIds) {
+          const orig = g.origPositions.get(id);
+          if (orig) {
+            newWorldPositions.set(id, {
+              x: Math.round(orig.x + dragDelta.dx),
+              y: Math.round(orig.y + dragDelta.dy),
+            });
+          }
+        }
+        const autoCapture =
+          !e.altKey &&
+          (runtimeSettings?.autoCaptureContainers ??
+            currentSnap.settings?.autoCaptureContainers ??
+            true);
+        const updates = buildDropReparentElementUpdates(
+          currentSnap,
+          g.movableIds,
+          newWorldPositions,
+          { autoCapture }
+        );
         if (updates.length > 0) {
           commandService.syncExecuteCommand(UpdateBoardElementsCommand.id, {
             unitId,
@@ -846,6 +1212,21 @@ export const BoardsInfiniteCanvas: React.FC = () => {
         }
       }
       setDragDelta(null);
+    } else if (g.kind === 'lane-resize') {
+      const deltaPx =
+        g.orientation === 'vertical'
+          ? boardPt.x - g.startBoardX
+          : boardPt.y - g.startBoardY;
+      const finalContainer =
+        laneResizeDraft ??
+        computeResizedSwimlaneContainer(g.origContainer, g.dividerIndex, deltaPx);
+      if (finalContainer && Math.abs(deltaPx) >= 1) {
+        commandService.syncExecuteCommand(UpdateBoardElementsCommand.id, {
+          unitId,
+          updates: [{ id: finalContainer.id, element: finalContainer }],
+        });
+      }
+      setLaneResizeDraft(null);
     } else if (g.kind === 'resize') {
       if (resizeDraft) {
         commandService.syncExecuteCommand(UpdateBoardElementsCommand.id, {
@@ -1151,11 +1532,29 @@ export const BoardsInfiniteCanvas: React.FC = () => {
     </div>
   );
 
-  const gridBgClass =
-    currentSnap.gridStyle === 'dots'
-      ? 'is-grid-dots'
-      : currentSnap.gridStyle === 'lines'
-        ? 'is-grid-lines'
+  const effectiveGridVisible =
+    runtimeEntry?.isMounted() && runtimeSettings?.gridVisible !== undefined
+      ? runtimeSettings.gridVisible
+      : (currentSnap.settings?.gridVisible ?? currentSnap.gridStyle !== 'none');
+  const effectiveDarkCanvas =
+    runtimeEntry?.isMounted() && runtimeSettings?.darkCanvas !== undefined
+      ? runtimeSettings.darkCanvas
+      : Boolean(currentSnap.settings?.darkCanvas);
+  const effectiveMinimapVisible =
+    runtimeEntry?.isMounted() && runtimeSettings?.minimapVisible !== undefined
+      ? runtimeSettings.minimapVisible
+      : (currentSnap.settings?.minimapVisible ?? true);
+  const effectiveRulerVisible =
+    runtimeEntry?.isMounted() && runtimeSettings?.rulerVisible !== undefined
+      ? runtimeSettings.rulerVisible
+      : Boolean(currentSnap.settings?.rulerVisible);
+
+  const gridBgClass = !effectiveGridVisible
+    ? 'is-grid-none'
+    : currentSnap.gridStyle === 'lines'
+      ? 'is-grid-lines'
+      : currentSnap.gridStyle === 'dots'
+        ? 'is-grid-dots'
         : 'is-grid-none';
 
   const dockItems: Array<{
@@ -1167,6 +1566,7 @@ export const BoardsInfiniteCanvas: React.FC = () => {
     { tool: 'select', label: '选择 (V)', icon: <BoardSelectIcon /> },
     { tool: 'hand', label: '抓手 (H)', icon: <BoardHandIcon /> },
     { tool: 'frame', label: '画框 (F)', icon: <BoardFrameIcon /> },
+    { tool: 'container', label: '分组容器 (G)', icon: <BoardContainerIcon /> },
     { tool: 'swimlane', label: '泳道 (S)', icon: <BoardSwimlaneIcon /> },
     { tool: 'sticky', label: '便签 (N)', icon: <BoardStickyIcon /> },
     {
@@ -1201,11 +1601,16 @@ export const BoardsInfiniteCanvas: React.FC = () => {
     <div
       ref={stageRef}
       className={`yudao-boards-stage ${gridBgClass} ${
-        spacePressed || activeTool === 'hand' ? 'is-panning' : ''
-      } ${presentation.laserActive || activeTool === 'laser' ? 'is-laser' : ''}`}
+        effectiveDarkCanvas ? 'is-dark-canvas' : ''
+      } ${spacePressed || activeTool === 'hand' ? 'is-panning' : ''} ${
+        presentation.laserActive || activeTool === 'laser' ? 'is-laser' : ''
+      } ${isViewingMode ? 'is-viewing' : ''}`}
       data-testid="boards-infinite-canvas"
+      data-interaction-mode={effectiveInteractionMode}
       style={{
-        backgroundColor: currentSnap.backgroundColor || '#F8FAFC',
+        backgroundColor: effectiveDarkCanvas
+          ? '#0F172A'
+          : currentSnap.backgroundColor || '#F8FAFC',
         backgroundPosition: `${panX}px ${panY}px`,
         backgroundSize: `${Math.max(8, 24 * zoom)}px ${Math.max(8, 24 * zoom)}px`,
       }}
@@ -1214,6 +1619,33 @@ export const BoardsInfiniteCanvas: React.FC = () => {
       onPointerMove={handleStagePointerMove}
       onPointerUp={handleStagePointerUp}
     >
+      {effectiveRulerVisible && (
+        <div
+          className="yudao-boards-rulers"
+          data-testid="boards-canvas-rulers"
+          style={{
+            position: 'absolute',
+            inset: 0,
+            pointerEvents: 'none',
+            zIndex: 8,
+          }}
+        >
+          <div
+            className="yudao-boards-ruler-top"
+            style={{
+              height: 20,
+              borderBottom: '1px solid rgba(148, 163, 184, 0.45)',
+              background: effectiveDarkCanvas ? 'rgba(15,23,42,0.88)' : 'rgba(248,250,252,0.9)',
+              fontSize: 10,
+              color: '#64748B',
+              paddingLeft: 24,
+              lineHeight: '20px',
+            }}
+          >
+            {Math.round(viewWorldX)}px .. {Math.round(viewWorldX + viewWorldW)}px
+          </div>
+        </div>
+      )}
       {/* Top Collaboration, Frame Presentation Tour, Workshop Timer & Multi-Format Export Bar */}
       <div
         className="yudao-boards-top-bar"
@@ -1589,7 +2021,7 @@ export const BoardsInfiniteCanvas: React.FC = () => {
         }}
       >
         {/* Vector Layer for Mindmap Branches, Smart Connectors, Ink Strokes & Laser Trail */}
-        <svg className="yudao-boards-vector-overlay" overflow="visible">
+        <svg ref={vectorSvgRef} className="yudao-boards-vector-overlay" overflow="visible">
           <defs>
             <marker
               id="canvas-marker-arrow"
@@ -1909,20 +2341,39 @@ export const BoardsInfiniteCanvas: React.FC = () => {
             el.type !== 'swimlane' &&
             (isHovered || isSelected || activeTool === 'connector');
 
-          // Hide child element if its parent swimlane lane is collapsed
-          if (el.parentId && el.laneId) {
-            const parentContainer = effectiveElementsMap[el.parentId];
-            if (
-              parentContainer &&
-              parentContainer.type === 'container' &&
-              parentContainer.containerData?.swimlane
+          // Hide child element if any ancestor container or its parent swimlane lane is collapsed
+          if (el.parentId) {
+            let currChild: IBoardElement | undefined = el;
+            const seenAnc = new Set<string>();
+            let collapsedHidden = false;
+            while (
+              currChild?.parentId &&
+              isSpatialParentLink(currChild, effectiveElementsMap) &&
+              !seenAnc.has(currChild.id)
             ) {
-              const matchedLane = parentContainer.containerData.swimlane.lanes.find(
-                (l) => l.id === el.laneId
-              );
-              if (matchedLane?.collapsed) {
-                return null;
+              seenAnc.add(currChild.id);
+              const parentContainer: IBoardElement | undefined =
+                effectiveElementsMap[currChild.parentId];
+              if (!parentContainer) break;
+              if (parentContainer.type === 'container') {
+                if (parentContainer.containerData?.collapsed) {
+                  collapsedHidden = true;
+                  break;
+                }
+                if (currChild.laneId && parentContainer.containerData?.swimlane) {
+                  const matchedLane = parentContainer.containerData.swimlane.lanes.find(
+                    (l) => l.id === currChild!.laneId
+                  );
+                  if (matchedLane?.collapsed) {
+                    collapsedHidden = true;
+                    break;
+                  }
+                }
               }
+              currChild = parentContainer;
+            }
+            if (collapsedHidden) {
+              return null;
             }
           }
 
@@ -1998,7 +2449,10 @@ export const BoardsInfiniteCanvas: React.FC = () => {
                 const fill = cd?.shapeData?.fill?.color ?? containerEl.backgroundColor ?? '#FFFFFF';
                 const stroke = cd?.shapeData?.stroke?.color ?? containerEl.borderColor ?? '#CBD5E1';
                 const strokeW = cd?.shapeData?.stroke?.width ?? 1;
+                const headerFill =
+                  cd?.headerFillColor ?? cd?.style?.headerFillColor;
                 const title = cd?.title ?? containerEl.title ?? '';
+                const isContainerCollapsed = Boolean(cd?.collapsed);
 
                 if (cd?.kind === 'swimlane' && cd.swimlane) {
                   const sw = cd.swimlane;
@@ -2011,6 +2465,7 @@ export const BoardsInfiniteCanvas: React.FC = () => {
                   );
 
                   const toggleLaneCollapse = (laneId: string, nextCollapsed: boolean) => {
+                    if (isViewingMode) return;
                     const nextContainerData = {
                       ...cd,
                       swimlane: {
@@ -2032,6 +2487,7 @@ export const BoardsInfiniteCanvas: React.FC = () => {
                     <div
                       className="yudao-boards-swimlane-box"
                       data-container-kind="swimlane"
+                      data-container-collapsed={isContainerCollapsed ? 'true' : 'false'}
                       style={{
                         backgroundColor: fill,
                         borderColor: stroke,
@@ -2040,7 +2496,11 @@ export const BoardsInfiniteCanvas: React.FC = () => {
                     >
                       <div
                         className="yudao-boards-swimlane-header"
-                        style={{ height: headerH, minHeight: headerH }}
+                        style={{
+                          height: headerH,
+                          minHeight: headerH,
+                          ...(headerFill ? { backgroundColor: headerFill } : {}),
+                        }}
                       >
                         {isEditing ? (
                           <input
@@ -2054,71 +2514,105 @@ export const BoardsInfiniteCanvas: React.FC = () => {
                           <span>{title}</span>
                         )}
                       </div>
-                      <div
-                        className={`yudao-boards-swimlane-lanes is-${sw.orientation}`}
-                        style={{
-                          display: 'flex',
-                          flexDirection: sw.orientation === 'vertical' ? 'row' : 'column',
-                          height: Math.max(24, containerEl.height - headerH),
-                        }}
-                      >
-                        {sortedLanes.map((lane, lIdx) => {
-                          const spanRatio =
-                            (lane.collapsed ? collapsedSize : lane.size) / totalSpan;
-                          return (
-                            <div
-                              key={lane.id}
-                              data-lane-id={lane.id}
-                              data-lane-collapsed={lane.collapsed ? 'true' : 'false'}
-                              className="yudao-boards-swimlane-lane"
-                              style={{
-                                flex: `${spanRatio} 1 0%`,
-                                backgroundColor: lane.color ?? 'transparent',
-                                borderLeft:
-                                  sw.orientation === 'vertical' && lIdx > 0
-                                    ? `1px solid ${stroke}`
-                                    : undefined,
-                                borderTop:
-                                  sw.orientation === 'horizontal' && lIdx > 0
-                                    ? `1px solid ${stroke}`
-                                    : undefined,
-                              }}
-                            >
+                      {!isContainerCollapsed && (
+                        <div
+                          className={`yudao-boards-swimlane-lanes is-${sw.orientation}`}
+                          style={{
+                            display: 'flex',
+                            flexDirection: sw.orientation === 'vertical' ? 'row' : 'column',
+                            height: Math.max(24, containerEl.height - headerH),
+                          }}
+                        >
+                          {sortedLanes.map((lane, lIdx) => {
+                            const spanRatio =
+                              (lane.collapsed ? collapsedSize : lane.size) / totalSpan;
+                            return (
                               <div
-                                className="yudao-boards-swimlane-lane-title"
+                                key={lane.id}
+                                data-lane-id={lane.id}
+                                data-lane-collapsed={lane.collapsed ? 'true' : 'false'}
+                                className="yudao-boards-swimlane-lane"
                                 style={{
-                                  display: 'flex',
-                                  alignItems: 'center',
-                                  justifyContent: 'space-between',
-                                  gap: 4,
+                                  position: 'relative',
+                                  flex: `${spanRatio} 1 0%`,
+                                  backgroundColor: lane.color ?? 'transparent',
+                                  borderLeft:
+                                    sw.orientation === 'vertical' && lIdx > 0
+                                      ? `1px solid ${stroke}`
+                                      : undefined,
+                                  borderTop:
+                                    sw.orientation === 'horizontal' && lIdx > 0
+                                      ? `1px solid ${stroke}`
+                                      : undefined,
                                 }}
                               >
-                                <span>{lane.title}</span>
-                                <button
-                                  type="button"
-                                  data-testid={`swimlane-collapse-${containerEl.id}-${lane.id}`}
+                                {lIdx > 0 && !isViewingMode && !containerEl.locked && (
+                                  <div
+                                    data-testid={`swimlane-divider-${containerEl.id}-${lIdx}`}
+                                    className={`yudao-boards-swimlane-divider is-${sw.orientation}`}
+                                    title="拖拽调整相邻泳道尺寸"
+                                    style={
+                                      sw.orientation === 'vertical'
+                                        ? {
+                                            position: 'absolute',
+                                            top: 0,
+                                            bottom: 0,
+                                            left: -4,
+                                            width: 8,
+                                            cursor: 'col-resize',
+                                            zIndex: 6,
+                                          }
+                                        : {
+                                            position: 'absolute',
+                                            left: 0,
+                                            right: 0,
+                                            top: -4,
+                                            height: 8,
+                                            cursor: 'row-resize',
+                                            zIndex: 6,
+                                          }
+                                    }
+                                    onPointerDown={(e) =>
+                                      handleLaneDividerPointerDown(e, containerEl, lIdx)
+                                    }
+                                  />
+                                )}
+                                <div
+                                  className="yudao-boards-swimlane-lane-title"
                                   style={{
-                                    border: 'none',
-                                    background: 'transparent',
-                                    cursor: 'pointer',
-                                    fontSize: 11,
-                                    color: '#475569',
-                                    padding: '0 4px',
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'space-between',
+                                    gap: 4,
                                   }}
-                                  onPointerDown={(e) => e.stopPropagation()}
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    toggleLaneCollapse(lane.id, !lane.collapsed);
-                                  }}
-                                  title={lane.collapsed ? 'Expand lane' : 'Collapse lane'}
                                 >
-                                  {lane.collapsed ? '+' : '-'}
-                                </button>
+                                  <span>{lane.title}</span>
+                                  <button
+                                    type="button"
+                                    data-testid={`swimlane-collapse-${containerEl.id}-${lane.id}`}
+                                    style={{
+                                      border: 'none',
+                                      background: 'transparent',
+                                      cursor: 'pointer',
+                                      fontSize: 11,
+                                      color: '#475569',
+                                      padding: '0 4px',
+                                    }}
+                                    onPointerDown={(e) => e.stopPropagation()}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      toggleLaneCollapse(lane.id, !lane.collapsed);
+                                    }}
+                                    title={lane.collapsed ? 'Expand lane' : 'Collapse lane'}
+                                  >
+                                    {lane.collapsed ? '+' : '-'}
+                                  </button>
+                                </div>
                               </div>
-                            </div>
-                          );
-                        })}
-                      </div>
+                            );
+                          })}
+                        </div>
+                      )}
                     </div>
                   );
                 }
@@ -2127,6 +2621,7 @@ export const BoardsInfiniteCanvas: React.FC = () => {
                   <div
                     className="yudao-boards-frame-box"
                     data-container-kind={cd?.kind ?? 'generic'}
+                    data-container-collapsed={isContainerCollapsed ? 'true' : 'false'}
                     style={{
                       backgroundColor: fill,
                       borderColor: stroke,
@@ -2134,7 +2629,10 @@ export const BoardsInfiniteCanvas: React.FC = () => {
                     }}
                   >
                     {cd?.titleVisible !== false && (
-                      <div className="yudao-boards-frame-header-pill">
+                      <div
+                        className="yudao-boards-frame-header-pill"
+                        style={headerFill ? { backgroundColor: headerFill } : undefined}
+                      >
                         {isEditing ? (
                           <input
                             autoFocus
@@ -2541,6 +3039,7 @@ export const BoardsInfiniteCanvas: React.FC = () => {
               {/* 8-Way Resize Handles */}
               {isSelected &&
                 !el.locked &&
+                !isViewingMode &&
                 RESIZE_HANDLES.map((dir) => (
                   <span
                     key={dir}
@@ -2610,70 +3109,72 @@ export const BoardsInfiniteCanvas: React.FC = () => {
       </div>
 
       {/* Bottom-Right Minimap (鹰眼小地图) */}
-      <div
-        className="yudao-boards-minimap"
-        data-testid="boards-minimap"
-        onPointerDown={(e) => e.stopPropagation()}
-      >
-        <div className="yudao-boards-minimap-header">
-          <span>鹰眼小地图</span>
-          <button
-            type="button"
-            title="适应屏幕"
-            onClick={() => commandService.syncExecuteCommand(FitBoardToScreenOperation.id)}
-          >
-            <BoardFitScreenIcon />
-          </button>
-        </div>
-        <svg
-          width={minimapW}
-          height={minimapH}
-          viewBox={`0 0 ${minimapW} ${minimapH}`}
-          onClick={handleMinimapClick}
+      {effectiveMinimapVisible && (
+        <div
+          className="yudao-boards-minimap"
+          data-testid="boards-minimap"
+          onPointerDown={(e) => e.stopPropagation()}
         >
-          <rect width={minimapW} height={minimapH} rx={6} fill="#F1F5F9" />
-          {orderedElements.map((el) => {
-            if (el.type === 'connector' || el.type === 'ink') return null;
-            const rx = (el.x - worldBounds.x) * mmScale;
-            const ry = (el.y - worldBounds.y) * mmScale;
-            const rw = Math.max(3, el.width * mmScale);
-            const rh = Math.max(2, el.height * mmScale);
-            const fill =
-              el.type === 'frame'
-                ? '#E2E8F0'
-                : el.type === 'sticky'
-                  ? '#FCD34D'
-                  : el.type === 'entityCard'
-                    ? '#C4B5FD'
-                    : el.type === 'mindmap'
-                      ? '#6EE7B7'
-                      : '#93C5FD';
-            return (
-              <rect
-                key={`mm-${el.id}`}
-                x={rx}
-                y={ry}
-                width={rw}
-                height={rh}
-                rx={1.5}
-                fill={fill}
-                stroke="#64748B"
-                strokeWidth={0.4}
-              />
-            );
-          })}
-          <rect
-            x={(viewWorldX - worldBounds.x) * mmScale}
-            y={(viewWorldY - worldBounds.y) * mmScale}
-            width={Math.max(12, viewWorldW * mmScale)}
-            height={Math.max(10, viewWorldH * mmScale)}
-            fill="rgba(37, 99, 235, 0.12)"
-            stroke="#2563EB"
-            strokeWidth={1.4}
-            rx={2}
-          />
-        </svg>
-      </div>
+          <div className="yudao-boards-minimap-header">
+            <span>鹰眼小地图</span>
+            <button
+              type="button"
+              title="适应屏幕"
+              onClick={() => commandService.syncExecuteCommand(FitBoardToScreenOperation.id)}
+            >
+              <BoardFitScreenIcon />
+            </button>
+          </div>
+          <svg
+            width={minimapW}
+            height={minimapH}
+            viewBox={`0 0 ${minimapW} ${minimapH}`}
+            onClick={handleMinimapClick}
+          >
+            <rect width={minimapW} height={minimapH} rx={6} fill="#F1F5F9" />
+            {orderedElements.map((el) => {
+              if (el.type === 'connector' || el.type === 'ink') return null;
+              const rx = (el.x - worldBounds.x) * mmScale;
+              const ry = (el.y - worldBounds.y) * mmScale;
+              const rw = Math.max(3, el.width * mmScale);
+              const rh = Math.max(2, el.height * mmScale);
+              const fill =
+                el.type === 'frame'
+                  ? '#E2E8F0'
+                  : el.type === 'sticky'
+                    ? '#FCD34D'
+                    : el.type === 'entityCard'
+                      ? '#C4B5FD'
+                      : el.type === 'mindmap'
+                        ? '#6EE7B7'
+                        : '#93C5FD';
+              return (
+                <rect
+                  key={`mm-${el.id}`}
+                  x={rx}
+                  y={ry}
+                  width={rw}
+                  height={rh}
+                  rx={1.5}
+                  fill={fill}
+                  stroke="#64748B"
+                  strokeWidth={0.4}
+                />
+              );
+            })}
+            <rect
+              x={(viewWorldX - worldBounds.x) * mmScale}
+              y={(viewWorldY - worldBounds.y) * mmScale}
+              width={Math.max(12, viewWorldW * mmScale)}
+              height={Math.max(10, viewWorldH * mmScale)}
+              fill="rgba(37, 99, 235, 0.12)"
+              stroke="#2563EB"
+              strokeWidth={1.4}
+              rx={2}
+            />
+          </svg>
+        </div>
+      )}
     </div>
   );
 };

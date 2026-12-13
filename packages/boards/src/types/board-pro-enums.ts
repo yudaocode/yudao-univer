@@ -817,3 +817,293 @@ export enum ChartTypeString {
 export function getBoardElementPermissionObjectId(pageId: string, elementId: string): string {
   return `boardElement:${pageId}:${elementId}`;
 }
+
+export enum ChartAggregationTarget {
+  Aggregate = 'aggregate',
+  TopN = 'topN',
+}
+
+export enum ChartAllSeriesStyleTarget {
+  Border = 'border',
+  Color = 'color',
+  FillOpacity = 'fillOpacity',
+  Label = 'label',
+  Point = 'point',
+  RightAxis = 'rightAxis',
+}
+
+export enum ChartAppearanceTarget {
+  Background = 'background',
+  Border = 'border',
+  Font = 'font',
+}
+
+export enum ChartAreaLineStyle {
+  Line = 'line',
+  Smooth = 'smooth',
+  Step = 'step',
+}
+
+export enum ChartAxisName {
+  X = 'x',
+  Y = 'y',
+  RightY = 'rightY',
+}
+
+export enum ChartAxisPointerTarget {
+  IndicatorLabelColor = 'indicatorLabelColor',
+  IndicatorLabelTextColor = 'indicatorLabelTextColor',
+  IndicatorLineColor = 'indicatorLineColor',
+  IndicatorLineType = 'indicatorLineType',
+}
+
+export enum ChartAxisTarget {
+  Min = 'min',
+  Max = 'max',
+  Reverse = 'reverse',
+  Line = 'line',
+  Tick = 'tick',
+  Format = 'format',
+  Label = 'label',
+  GridLine = 'gridLine',
+}
+
+export enum ChartAxisTickPosition {
+  Inside = 'inside',
+  Outside = 'outside',
+}
+
+export enum ChartChordFocusMode {
+  Adjacency = 'adjacency',
+  Self = 'self',
+  None = 'none',
+}
+
+export enum ChartChordLabelPosition {
+  Inside = 'inside',
+  Outside = 'outside',
+}
+
+export enum ChartChordRibbonColorMode {
+  Source = 'source',
+  Target = 'target',
+  Gradient = 'gradient',
+}
+
+export enum ChartGaugeMode {
+  Modern = 'modern',
+  Classic = 'classic',
+}
+
+export enum ChartGaugePointerShape {
+  Needle = 'needle',
+  Slim = 'slim',
+  Arrow = 'arrow',
+}
+
+export enum ChartInvalidValueType {
+  Zero = 'zero',
+  Break = 'break',
+  Link = 'link',
+}
+
+export enum ChartLabelAlignEnum {
+  Left = 'left',
+  Right = 'right',
+  Center = 'center',
+}
+
+export enum ChartLegendPositionEnum {
+  Top = 'top',
+  Left = 'left',
+  Right = 'right',
+  Bottom = 'bottom',
+  Hide = 'none',
+}
+
+export enum ChartLinePointShape {
+  Dot = 'dot',
+  Dash = 'dash',
+  Circle = 'circle',
+  Square = 'square',
+  Triangle = 'triangle',
+  Diamond = 'diamond',
+  Rect = 'rect',
+  RoundRect = 'roundRect',
+  Pin = 'pin',
+  Arrow = 'arrow',
+  None = 'none',
+  EmptyCircle = 'emptyCircle',
+  EmptySquare = 'emptySquare',
+  EmptyTriangle = 'emptyTriangle',
+  EmptyDiamond = 'emptyDiamond',
+  EmptyRect = 'emptyRect',
+  EmptyRoundRect = 'emptyRoundRect',
+  EmptyPin = 'emptyPin',
+  EmptyArrow = 'emptyArrow',
+}
+
+export enum ChartMarkLineLabelPosition {
+  Start = 'start',
+  Middle = 'middle',
+  End = 'end',
+}
+
+export enum ChartPieLabelPosition {
+  Auto = 'auto',
+  Inside = 'inside',
+  Outside = 'outside',
+}
+
+export enum ChartPieSecondaryPlotType {
+  Pie = 'pie',
+  Bar = 'bar',
+}
+
+export enum ChartRadarShape {
+  Polygon = 'polygon',
+  Circle = 'circle',
+}
+
+export enum ChartRelationChartLayoutEnum {
+  None = 'none',
+  Circular = 'circular',
+  Force = 'force',
+}
+
+export enum ChartSelectModeEnum {
+  Single = 'single',
+  Multiple = 'multiple',
+  Close = 'close',
+}
+
+export enum ChartSemanticAxis {
+  Category = 'category',
+  SecondaryCategory = 'secondaryCategory',
+  PrimaryValue = 'primaryValue',
+  SecondaryValue = 'secondaryValue',
+}
+
+export enum ChartSeriesAxis {
+  Left = 'left',
+  Right = 'right',
+}
+
+export enum ChartSeriesClearTarget {
+  Border = 'border',
+  Color = 'color',
+  DataPoints = 'dataPoints',
+  FillOpacity = 'fillOpacity',
+  Label = 'label',
+  Point = 'point',
+  RightAxis = 'rightAxis',
+}
+
+export enum ChartSeriesLabelPosition {
+  Auto = 'auto',
+  Top = 'top',
+  Bottom = 'bottom',
+  Left = 'left',
+  Right = 'right',
+  Inside = 'inside',
+  InsideBase = 'insideBase',
+  InsideEnd = 'insideEnd',
+  Outside = 'outside',
+}
+
+export enum ChartSeriesTypeString {
+  Column = 'column',
+  ColumnStacked = 'columnStacked',
+  Line = 'line',
+  Area = 'area',
+  AreaStacked = 'areaStacked',
+}
+
+export enum ChartSunburstLabelPosition {
+  Inside = 'inside',
+  Outside = 'outside',
+}
+
+export enum ChartThemeName {
+  Default = 'default',
+  Univer1 = 'univer1',
+  Univer2 = 'univer2',
+  Univer3 = 'univer3',
+  Univer4 = 'univer4',
+  Univer5 = 'univer5',
+  Univer6 = 'univer6',
+  UniverGradient1 = 'univerGradient1',
+  UniverGradient2 = 'univerGradient2',
+  UniverGradient3 = 'univerGradient3',
+  UniverGradient4 = 'univerGradient4',
+  UniverGradient5 = 'univerGradient5',
+  UniverGradient6 = 'univerGradient6',
+}
+
+export enum ChartTitlePositionEnum {
+  Top = 'top',
+  Left = 'left',
+  Right = 'right',
+  Bottom = 'bottom',
+  Hide = 'hide',
+}
+
+export enum ChartTreemapParentLabelLayout {
+  Banner = 'banner',
+  Overlapping = 'overlapping',
+  None = 'none',
+}
+
+export enum ChartTrendlineType {
+  exp = 'exponential',
+  linear = 'linear',
+  log = 'logarithmic',
+  movingAvg = 'movingAvg',
+  poly = 'polynomial',
+  pow = 'power',
+  Linear = 'linear',
+  Exponential = 'exponential',
+  Polynomial = 'polynomial',
+  MovingAverage = 'movingAverage',
+}
+
+export enum ChartVisualMapType {
+  Continuous = 'continuous',
+  Piecewise = 'piecewise',
+}
+
+export enum ChartWaterfallPointRole {
+  Change = 'change',
+  Total = 'total',
+}
+
+export enum ChartWaterfallStackTypeEnum {
+  Arrangement = 'arrangement',
+  Stacked = 'stacked',
+}
+
+export enum ChartWaterfallStyleTarget {
+  Positive = 'positive',
+  Negative = 'negative',
+  Subtotal = 'subtotal',
+}
+
+export enum ChartWordCloudShapeEnum {
+  Cloud = 'cloud',
+  Rect = 'rect',
+  Circle = 'circle',
+  Cardioid = 'cardioid',
+  Heart = 'heart',
+  Diamond = 'diamond',
+  TriangleForward = 'triangle-forward',
+  Triangle = 'triangle',
+  Pentagon = 'pentagon',
+  Star = 'star',
+}
+
+export enum FormulaShapeResultStatus {
+  EMPTY = 'EMPTY',
+  PENDING = 'PENDING',
+  SUCCESS = 'SUCCESS',
+  ERROR = 'ERROR',
+}

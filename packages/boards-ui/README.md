@@ -18,6 +18,8 @@ React infinite canvas workbench UI plugin for `@yudaocode/univer-boards` (`Unive
   - Upload `.pdf` or `.pptx` files (`导入 PDF / PPTX 拆页上墙`) from the `模板/导入` left sidebar tab or modal to tile slides/pages onto ordered infinite canvas `Frame` grids.
 - **Resource Stencil & Whole-Board Scene Template Modal (`BoardsResourceModal`) + Print & High-DPI Export Modal (`BoardsPrintExportModal`)**:
   - Browse/search 4 vector stencil packs (`云原生架构 / BPMN 流程 / UI 线框 / 状态徽章`) and 5 multi-frame whole-board scene templates (`系统架构 / 迭代复盘 / 用户故事地图 / 商业模式画布 / 故障鱼骨图`), plus multi-scale (`1x~4x`) Print & Export preview modal and Breakout Frame group assignment in Inspector.
+- **Live UI Facade Extension (`@yudaocode/univer-boards-ui/facade`)**:
+  - Extends `FEnum.BoardInteractionMode` and `FBoard` with live renderer-synced methods: `getInteractionMode / setInteractionMode`, `getSettings / setSettings`, `getObjectListPanelOpen / setObjectListPanelOpen`, `findElementsByText`, `focusElement`, `getElementViewportPoint`, `analyzeRenderedLayout`, and `getScreenshot`.
 
 ## Usage
 
@@ -27,6 +29,7 @@ import { UniverRenderEnginePlugin } from '@univerjs/engine-render';
 import { UniverUIPlugin } from '@univerjs/ui';
 import { createSampleArchitectureBoardData, UniverBoardsPlugin } from '@yudaocode/univer-boards';
 import { UniverBoardsUIPlugin } from '@yudaocode/univer-boards-ui';
+import '@yudaocode/univer-boards-ui/facade';
 import '@yudaocode/univer-boards-ui/styles.css';
 
 const univer = new Univer({ locale: LocaleType.ZH_CN });

@@ -1,4 +1,10 @@
-import { generateRandomId, type ICommandService, Tools } from '@univerjs/core';
+import {
+  generateRandomId,
+  type ICommandService,
+  type IDocumentData,
+  Injector,
+  Tools,
+} from '@univerjs/core';
 import { FBase } from '@univerjs/core/facade';
 import {
   AddSlideCommentCommand,
@@ -6,11 +12,13 @@ import {
   canEditSlidePage,
   canEditSlidePresentation,
   DeleteSlideElementsCommand,
+  documentDataToPlainText,
   getSlideElementPermissionObjectId,
   getSlidePagePermissionObjectId,
   type IObjectPermissionBatchResult,
   type IObjectPermissionChange,
   type IObjectPermissionPolicy,
+  type IShapeData,
   type ISlideCommentThread,
   type ISlideDeckPermissionConfig,
   type ISlideDrawingTransform,
@@ -19,6 +27,7 @@ import {
   type ISlideMediaBookmark,
   type ISlideMediaElement,
   type ISlideTableCell,
+  plainTextToDocumentData,
   ReorderSlideElementLayerCommand,
   SetSlidePermissionsCommand,
   type SlideChartType,
@@ -342,12 +351,15 @@ export class FSlideObjectPermission extends FBase {
 }
 
 export class FPageElement extends FBase {
+  private _fallbackInjector?: Injector;
+
   constructor(
     protected readonly _model: SlideUnitModel,
     protected readonly _commandService: ICommandService,
     protected readonly _slideId: string,
     protected readonly _elementId: string,
-    protected readonly _detachedSnapshot?: ISlideElement
+    protected readonly _detachedSnapshot?: ISlideElement,
+    protected readonly _injector?: Injector
   ) {
     super();
   }
@@ -355,6 +367,26 @@ export class FPageElement extends FBase {
   // Raw property getters for backwards compatibility with array element inspection (`el.id`, `el.x`, etc.)
   get id(): string {
     return this._elementId;
+  }
+
+  get elementId(): string {
+    return this._elementId;
+  }
+
+  get unitId(): string {
+    return this._model.getUnitId();
+  }
+
+  get subUnitId(): string {
+    return this._slideId;
+  }
+
+  get slideModel(): SlideUnitModel {
+    return this._model;
+  }
+
+  get injector(): Injector {
+    return this._injector ?? (this._fallbackInjector ??= new Injector());
   }
 
   get type(): SlideElementType {
@@ -366,6 +398,14 @@ export class FPageElement extends FBase {
   }
 
   get y(): number {
+    return this.getData()?.y ?? 0;
+  }
+
+  get left(): number {
+    return this.getData()?.x ?? 0;
+  }
+
+  get top(): number {
     return this.getData()?.y ?? 0;
   }
 
@@ -493,6 +533,114 @@ export class FPageElement extends FBase {
 
   setRotation(deg: number): boolean | this {
     return this._patchElement({ rotation: deg });
+  }
+
+  getName(): string {
+    return this.getData()?.name ?? '';
+  }
+
+  setName(name: string): this {
+    this._patchElement({ name });
+    return this;
+  }
+
+  getDescription(): string {
+    const el = this.getData();
+    return el?.description ?? el?.altText ?? '';
+  }
+
+  setDescription(description: string): this {
+    this._patchElement({ description, altText: description });
+    return this;
+  }
+
+  setPosition(left: number, top: number): this {
+    return this.setTransform({ left, top });
+  }
+
+  setSize(width: number, height: number): this {
+    return this.setTransform({
+      width: Math.max(1, width),
+      height: Math.max(1, height),
+    });
+  }
+
+  isSelectable(): boolean {
+    const el = this.getData();
+    if (!el) return false;
+    return el.selectable !== false && !el.locked;
+  }
+
+  setSelectable(selectable: boolean): this {
+    this._patchElement({ selectable, locked: !selectable });
+    return this;
+  }
+
+  isVisible(): boolean {
+    const el = this.getData();
+    if (!el) return false;
+    return el.visible !== false && !el.hidden;
+  }
+
+  setVisible(visible: boolean): this {
+    this._patchElement({ visible, hidden: !visible });
+    return this;
+  }
+
+  getRichText(): string {
+    const el = this.getData();
+    if (!el) return '';
+    if (el.shapeData?.shapeText?.text !== undefined) {
+      return el.shapeData.shapeText.text;
+    }
+    if (el.shapeData?.shapeText?.dataModel?.doc) {
+      return documentDataToPlainText(el.shapeData.shapeText.dataModel.doc);
+    }
+    if ('text' in el && typeof el.text === 'string') {
+      return el.text;
+    }
+    return '';
+  }
+
+  setRichText(text: string | Record<string, unknown>): this {
+    const el = this.getData();
+    if (!el) return this;
+    let plain = '';
+    let doc: IDocumentData | undefined;
+    if (typeof text === 'string') {
+      plain = text;
+      doc = plainTextToDocumentData(plain);
+    } else if (text && typeof text === 'object') {
+      if ('body' in text && text.body && typeof text.body === 'object') {
+        doc = Tools.deepClone(text as unknown as IDocumentData);
+        plain = documentDataToPlainText(doc);
+      } else if ('dataStream' in text && typeof text.dataStream === 'string') {
+        plain = text.dataStream.replace(/\r\n$/, '').replace(/\r/g, '\n');
+        doc = plainTextToDocumentData(plain);
+      } else if ('text' in text && typeof text.text === 'string') {
+        plain = text.text;
+        doc = plainTextToDocumentData(plain);
+      } else {
+        plain = JSON.stringify(text);
+        doc = plainTextToDocumentData(plain);
+      }
+    }
+    const nextShapeData: IShapeData = {
+      ...(el.shapeData ? Tools.deepClone(el.shapeData) : {}),
+      shapeText: {
+        ...(el.shapeData?.shapeText ? Tools.deepClone(el.shapeData.shapeText) : {}),
+        isRichText: typeof text !== 'string',
+        isHorizontal: true,
+        text: plain,
+        ...(doc ? { dataModel: { doc } } : {}),
+      },
+    };
+    const patch: Record<string, unknown> = { shapeData: nextShapeData };
+    if (el.type === 'text' || el.type === 'shape') {
+      patch.text = plain;
+    }
+    this._patchElement(patch as Partial<ISlideElement>);
+    return this;
   }
 
   getAltText(): string {
@@ -698,16 +846,18 @@ export class FGroup extends FPageElement {
     const grp = this.getData();
     if (!grp?.children) return [];
     return grp.children.map(
-      (child) => new FPageElement(this._model, this._commandService, this._slideId, child.id, child)
+      (child) =>
+        new FPageElement(this._model, this._commandService, this._slideId, child.id, child, this._injector)
     );
   }
 
-  setPosition(x: number, y: number): boolean {
-    return this._patchElement({ x, y });
+  override setPosition(x: number, y: number): this {
+    this._patchElement({ x, y });
+    return this;
   }
 
   moveTo(x: number, y: number): boolean {
-    return this.setPosition(x, y);
+    return this._patchElement({ x, y });
   }
 
   resize(width: number, height: number): boolean {
@@ -725,6 +875,6 @@ export class FGroup extends FPageElement {
     return this._model
       .getSlideElementsOrdered(this._slideId)
       .filter((el) => !beforeIds.has(el.id))
-      .map((el) => new FPageElement(this._model, this._commandService, this._slideId, el.id));
+      .map((el) => new FPageElement(this._model, this._commandService, this._slideId, el.id, undefined, this._injector));
   }
 }

@@ -1,3 +1,4 @@
+import { Tools } from '@univerjs/core';
 import {
   formatInlineLatexPlainText,
   latexToPlainText,
@@ -5,10 +6,21 @@ import {
 import { computeBoardConnectorPath } from '../engine/connector-router';
 import { isMindmapNodeCollapsedHidden } from '../engine/mindmap-layout';
 import {
+  extractConnectorLabelText,
+  extractElementPlainText,
+  isSpatialParentLink,
+  resolveElementWorldPosition,
+  syncBoardSnapshotHierarchy,
+} from '../presets/board-element-factories';
+import {
   type BoardShapeType,
+  type IBoardChartElement,
   type IBoardConnectorElement,
+  type IBoardContainerElement,
   type IBoardElement,
   type IBoardFrameElement,
+  type IBoardSwimlaneElement,
+  type IBoardTableElement,
   type IBoardUnitData,
   isElementConcealedByFrame,
   resolveStickyPalette,
@@ -194,7 +206,8 @@ function buildTextBodyXml(
   textHex: string,
   fontSizePt = 12,
   bold = false,
-  align: 'l' | 'ctr' | 'r' = 'ctr'
+  align: 'l' | 'ctr' | 'r' = 'ctr',
+  anchor: 't' | 'ctr' | 'b' = 'ctr'
 ): string {
   const sz = Math.round(fontSizePt * 100);
   const safeLines = lines.length > 0 ? lines : [''];
@@ -205,8 +218,18 @@ function buildTextBodyXml(
     )
     .join('');
 
-  return `<p:txBody><a:bodyPr wrap="square" anchor="ctr"/><a:lstStyle/>${paragraphs}</p:txBody>`;
+  return `<p:txBody><a:bodyPr wrap="square" anchor="${anchor}"/><a:lstStyle/>${paragraphs}</p:txBody>`;
 }
+
+const PPTX_CHART_PALETTE = [
+  '2563EB',
+  '7C3AED',
+  '10B981',
+  'F59E0B',
+  'EC4899',
+  '0891B2',
+  'EA580C',
+];
 
 function buildPptxShapeXml(params: {
   shapeId: number;
@@ -225,6 +248,7 @@ function buildPptxShapeXml(params: {
   fontSizePt?: number;
   bold?: boolean;
   align?: 'l' | 'ctr' | 'r';
+  anchor?: 't' | 'ctr' | 'b';
 }): string {
   const fillXml = params.fillHex
     ? `<a:solidFill><a:srgbClr val="${params.fillHex}"/></a:solidFill>`
@@ -249,10 +273,116 @@ function buildPptxShapeXml(params: {
       params.textHex ?? '1E293B',
       params.fontSizePt ?? 12,
       params.bold ?? false,
-      params.align ?? 'ctr'
+      params.align ?? 'ctr',
+      params.anchor ?? 'ctr'
     ),
     '</p:sp>',
   ].join('');
+}
+
+function buildPptxTableXml(params: {
+  shapeId: number;
+  name: string;
+  xEmu: number;
+  yEmu: number;
+  wEmu: number;
+  hEmu: number;
+  headerRow: string[];
+  dataRows: string[][];
+  headerFillHex: string;
+  borderHex: string;
+}): string {
+  const colCount = Math.max(
+    1,
+    params.headerRow.length,
+    ...params.dataRows.map((r) => r.length)
+  );
+  const totalRows = Math.max(1, 1 + params.dataRows.length);
+  const colWidthEmu = Math.max(25400, Math.round(params.wEmu / colCount));
+  const rowHeightEmu = Math.max(25400, Math.round(params.hEmu / totalRows));
+  const borderLn = `<a:ln w="12700"><a:solidFill><a:srgbClr val="${params.borderHex}"/></a:solidFill></a:ln>`;
+
+  const gridColsXml = Array.from(
+    { length: colCount },
+    () => `<a:gridCol w="${colWidthEmu}"/>`
+  ).join('');
+
+  const buildCell = (text: string, isHeader: boolean): string => {
+    const fill = isHeader
+      ? `<a:solidFill><a:srgbClr val="${params.headerFillHex}"/></a:solidFill>`
+      : '<a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill>';
+    const textHex = isHeader ? '0F172A' : '334155';
+    const sz = isHeader ? 1050 : 950;
+    const b = isHeader ? '1' : '0';
+    return [
+      '<a:tc>',
+      `<a:txBody><a:bodyPr/><a:lstStyle/><a:p><a:pPr algn="l"/><a:r><a:rPr lang="zh-CN" altLang="en-US" sz="${sz}" b="${b}" dirty="0"><a:solidFill><a:srgbClr val="${textHex}"/></a:solidFill></a:rPr><a:t>${escapeXml(text)}</a:t></a:r></a:p></a:txBody>`,
+      `<a:tcPr marL="68580" marR="68580" marT="45720" marB="45720" anchor="ctr"><a:lnL w="12700"><a:solidFill><a:srgbClr val="${params.borderHex}"/></a:solidFill></a:lnL><a:lnR w="12700"><a:solidFill><a:srgbClr val="${params.borderHex}"/></a:solidFill></a:lnR><a:lnT w="12700"><a:solidFill><a:srgbClr val="${params.borderHex}"/></a:solidFill></a:lnT><a:lnB w="12700"><a:solidFill><a:srgbClr val="${params.borderHex}"/></a:solidFill></a:lnB>${fill}</a:tcPr>`,
+      '</a:tc>',
+    ].join('');
+  };
+
+  const allRows = [params.headerRow, ...params.dataRows];
+  const trsXml = allRows
+    .map((row, rIdx) => {
+      const cellsXml = Array.from({ length: colCount }, (_, cIdx) =>
+        buildCell(row[cIdx] ?? '', rIdx === 0)
+      ).join('');
+      return `<a:tr h="${rowHeightEmu}">${cellsXml}</a:tr>`;
+    })
+    .join('');
+
+  void borderLn;
+  return [
+    '<p:graphicFrame>',
+    `<p:nvGraphicFramePr><p:cNvPr id="${params.shapeId}" name="${escapeXml(params.name)}"/><p:cNvGraphicFramePr><a:graphicFrameLocks noGrp="1"/></p:cNvGraphicFramePr><p:nvPr/></p:nvGraphicFramePr>`,
+    `<p:xfrm><a:off x="${Math.round(params.xEmu)}" y="${Math.round(params.yEmu)}"/><a:ext cx="${Math.max(25400, Math.round(params.wEmu))}" cy="${Math.max(25400, Math.round(params.hEmu))}"/></p:xfrm>`,
+    '<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table">',
+    `<a:tbl><a:tblPr firstRow="1" bandRow="1"/><a:tblGrid>${gridColsXml}</a:tblGrid>${trsXml}</a:tbl>`,
+    '</a:graphicData></a:graphic>',
+    '</p:graphicFrame>',
+  ].join('');
+}
+
+function getPptxContainerDepth(
+  el: IBoardElement,
+  elements: Record<string, IBoardElement>
+): number {
+  let depth = 0;
+  let curr: IBoardElement | undefined = el;
+  const seen = new Set<string>();
+  while (curr?.parentId && isSpatialParentLink(curr, elements) && !seen.has(curr.id)) {
+    seen.add(curr.id);
+    depth += 1;
+    curr = elements[curr.parentId];
+  }
+  return depth;
+}
+
+function isPptxHiddenByCollapsedContainer(
+  el: IBoardElement,
+  elements: Record<string, IBoardElement>
+): boolean {
+  let curr: IBoardElement | undefined = el;
+  const seen = new Set<string>();
+  while (curr?.parentId && isSpatialParentLink(curr, elements) && !seen.has(curr.id)) {
+    seen.add(curr.id);
+    const parent: IBoardElement | undefined = elements[curr.parentId];
+    if (!parent) break;
+    if (parent.type === 'container') {
+      if (parent.containerData?.collapsed) {
+        return true;
+      }
+      if (curr.laneId && parent.containerData?.swimlane?.lanes) {
+        const lane = parent.containerData.swimlane.lanes.find((l) => l.id === curr!.laneId);
+        if (lane?.collapsed) {
+          return true;
+        }
+      }
+    }
+    curr = parent;
+  }
+  return false;
 }
 
 function buildPptxConnectorXml(params: {
@@ -336,9 +466,34 @@ function compileSlideXmlForBounds(
     );
   }
 
-  for (const el of elements) {
+  const visibleElements = elements.filter(
+    (el) => !el.hidden && !isPptxHiddenByCollapsedContainer(el, snapshot.elements)
+  );
+  const sortedElements: IBoardElement[] = [
+    ...visibleElements.filter((el) => el.type === 'frame'),
+    ...visibleElements
+      .filter((el) => el.type === 'container' || el.type === 'swimlane')
+      .sort(
+        (a, b) =>
+          getPptxContainerDepth(a, snapshot.elements) -
+          getPptxContainerDepth(b, snapshot.elements)
+      ),
+    ...visibleElements.filter(
+      (el) =>
+        el.type !== 'frame' &&
+        el.type !== 'container' &&
+        el.type !== 'swimlane' &&
+        el.type !== 'connector'
+    ),
+    ...visibleElements.filter((el) => el.type === 'connector'),
+  ];
+
+  for (const el of sortedElements) {
     if (el.hidden) continue;
     if (el.type === 'mindmap' && isMindmapNodeCollapsedHidden(el, snapshot.elements)) continue;
+    const worldPos = resolveElementWorldPosition(el, snapshot.elements);
+    const wx = worldPos.x;
+    const wy = worldPos.y;
 
     if (el.type === 'frame') {
       if (slideTitle && el.title === slideTitle) continue;
@@ -346,8 +501,8 @@ function compileSlideXmlForBounds(
         buildPptxShapeXml({
           shapeId: nextId++,
           name: el.title || el.id,
-          xEmu: mapX(el.x),
-          yEmu: mapY(el.y),
+          xEmu: mapX(wx),
+          yEmu: mapY(wy),
           wEmu: mapDim(el.width),
           hEmu: mapDim(el.height),
           prstGeom: 'roundRect',
@@ -359,45 +514,344 @@ function compileSlideXmlForBounds(
           fontSizePt: 12,
           bold: true,
           align: 'l',
+          anchor: 't',
         })
       );
     } else if (el.type === 'container') {
-      const title = el.containerData?.title ?? el.title ?? '';
+      const cEl = el as IBoardContainerElement;
+      const cd = cEl.containerData;
+      const title = cd?.title ?? cEl.title ?? '';
+      const fillHex = normalizeHex6(
+        cd?.shapeData?.fill?.color ?? cEl.backgroundColor,
+        'FFFFFF'
+      );
+      const strokeHex = normalizeHex6(
+        cd?.shapeData?.stroke?.color ?? cEl.borderColor,
+        'CBD5E1'
+      );
+      const headerFillHex = normalizeHex6(
+        cd?.headerFillColor ?? cd?.style?.headerFillColor,
+        'F8FAFC'
+      );
+      const strokeWidthPt = cd?.shapeData?.stroke?.width ?? 1.2;
+
       shapeXmls.push(
         buildPptxShapeXml({
           shapeId: nextId++,
-          name: title || el.id,
-          xEmu: mapX(el.x),
-          yEmu: mapY(el.y),
-          wEmu: mapDim(el.width),
-          hEmu: mapDim(el.height),
+          name: title || cEl.id,
+          xEmu: mapX(wx),
+          yEmu: mapY(wy),
+          wEmu: mapDim(cEl.width),
+          hEmu: mapDim(cEl.height),
           prstGeom: 'roundRect',
-          fillHex: normalizeHex6(
-            el.containerData?.shapeData?.fill?.color ?? el.backgroundColor,
-            'FFFFFF'
-          ),
-          strokeHex: normalizeHex6(
-            el.containerData?.shapeData?.stroke?.color ?? el.borderColor,
-            'CBD5E1'
-          ),
-          strokeWidthPt: el.containerData?.shapeData?.stroke?.width ?? 1.2,
-          lines: title ? [title] : [],
-          textHex: '334155',
+          fillHex,
+          strokeHex,
+          strokeWidthPt,
+          lines: [],
+        })
+      );
+
+      const sw = cd?.swimlane;
+      if ((cd?.kind === 'swimlane' || (sw && sw.lanes.length > 0)) && sw) {
+        const headerH = Math.min(cEl.height, sw.headerSize ?? cd?.headerSize ?? 40);
+        shapeXmls.push(
+          buildPptxShapeXml({
+            shapeId: nextId++,
+            name: `${cEl.id}-header`,
+            xEmu: mapX(wx),
+            yEmu: mapY(wy),
+            wEmu: mapDim(cEl.width),
+            hEmu: mapDim(headerH),
+            prstGeom: 'rect',
+            fillHex: headerFillHex,
+            strokeHex,
+            strokeWidthPt: 1,
+            lines: title ? [title] : [],
+            textHex: '0F172A',
+            fontSizePt: 11,
+            bold: true,
+            align: 'l',
+          })
+        );
+
+        if (!cd?.collapsed && cEl.height > headerH + 4) {
+          const collapsedSize = sw.collapsedLaneSize ?? 36;
+          const sortedLanes = [...sw.lanes].sort((a, b) => a.order - b.order);
+          const totalSpan = Math.max(
+            1,
+            sortedLanes.reduce((s, l) => s + (l.collapsed ? collapsedSize : l.size), 0)
+          );
+
+          if (sw.orientation === 'vertical') {
+            const ly = wy + headerH;
+            const lh = Math.max(20, cEl.height - headerH);
+            const bandH = Math.min(28, lh);
+            let cursorX = wx;
+            sortedLanes.forEach((lane, idx) => {
+              const colW = ((lane.collapsed ? collapsedSize : lane.size) / totalSpan) * cEl.width;
+              if (lane.color && lane.color !== 'transparent') {
+                shapeXmls.push(
+                  buildPptxShapeXml({
+                    shapeId: nextId++,
+                    name: `${cEl.id}-lane-body-${lane.id}`,
+                    xEmu: mapX(cursorX),
+                    yEmu: mapY(ly),
+                    wEmu: mapDim(colW),
+                    hEmu: mapDim(lh),
+                    prstGeom: 'rect',
+                    fillHex: normalizeHex6(lane.color, 'FFFFFF'),
+                    strokeHex,
+                    strokeWidthPt: 0.75,
+                    lines: [],
+                  })
+                );
+              }
+              shapeXmls.push(
+                buildPptxShapeXml({
+                  shapeId: nextId++,
+                  name: `${cEl.id}-lane-header-${lane.id}`,
+                  xEmu: mapX(cursorX),
+                  yEmu: mapY(ly),
+                  wEmu: mapDim(colW),
+                  hEmu: mapDim(bandH),
+                  prstGeom: 'rect',
+                  fillHex: 'F1F5F9',
+                  strokeHex,
+                  strokeWidthPt: 0.9,
+                  lines: [lane.title],
+                  textHex: '334155',
+                  fontSizePt: 10,
+                  bold: true,
+                  align: 'ctr',
+                })
+              );
+              if (idx > 0) {
+                shapeXmls.push(
+                  buildPptxConnectorXml({
+                    shapeId: nextId++,
+                    name: `${cEl.id}-divider-${idx}`,
+                    x1Emu: mapX(cursorX),
+                    y1Emu: mapY(ly),
+                    x2Emu: mapX(cursorX),
+                    y2Emu: mapY(ly + lh),
+                    strokeHex,
+                    strokeWidthPt: 1,
+                    prstGeom: 'straightConnector1',
+                  })
+                );
+              }
+              cursorX += colW;
+            });
+          } else {
+            const bodyH = Math.max(24, cEl.height - headerH);
+            const hdrW = Math.min(112, Math.max(48, cEl.width * 0.24));
+            let cursorY = wy + headerH;
+            sortedLanes.forEach((lane, idx) => {
+              const rowH = ((lane.collapsed ? collapsedSize : lane.size) / totalSpan) * bodyH;
+              if (lane.color && lane.color !== 'transparent') {
+                shapeXmls.push(
+                  buildPptxShapeXml({
+                    shapeId: nextId++,
+                    name: `${cEl.id}-lane-body-${lane.id}`,
+                    xEmu: mapX(wx),
+                    yEmu: mapY(cursorY),
+                    wEmu: mapDim(cEl.width),
+                    hEmu: mapDim(rowH),
+                    prstGeom: 'rect',
+                    fillHex: normalizeHex6(lane.color, 'FFFFFF'),
+                    strokeHex,
+                    strokeWidthPt: 0.75,
+                    lines: [],
+                  })
+                );
+              }
+              shapeXmls.push(
+                buildPptxShapeXml({
+                  shapeId: nextId++,
+                  name: `${cEl.id}-lane-header-${lane.id}`,
+                  xEmu: mapX(wx),
+                  yEmu: mapY(cursorY),
+                  wEmu: mapDim(hdrW),
+                  hEmu: mapDim(rowH),
+                  prstGeom: 'rect',
+                  fillHex: 'F1F5F9',
+                  strokeHex,
+                  strokeWidthPt: 0.9,
+                  lines: [lane.title],
+                  textHex: '334155',
+                  fontSizePt: 10,
+                  bold: true,
+                  align: 'ctr',
+                })
+              );
+              if (idx > 0) {
+                shapeXmls.push(
+                  buildPptxConnectorXml({
+                    shapeId: nextId++,
+                    name: `${cEl.id}-divider-${idx}`,
+                    x1Emu: mapX(wx),
+                    y1Emu: mapY(cursorY),
+                    x2Emu: mapX(wx + cEl.width),
+                    y2Emu: mapY(cursorY),
+                    strokeHex,
+                    strokeWidthPt: 1,
+                    prstGeom: 'straightConnector1',
+                  })
+                );
+              }
+              cursorY += rowH;
+            });
+          }
+        }
+      } else if (cd?.titleVisible !== false && title) {
+        const headerH = Math.min(cEl.height, cd?.headerSize ?? 34);
+        shapeXmls.push(
+          buildPptxShapeXml({
+            shapeId: nextId++,
+            name: `${cEl.id}-header`,
+            xEmu: mapX(wx),
+            yEmu: mapY(wy),
+            wEmu: mapDim(cEl.width),
+            hEmu: mapDim(headerH),
+            prstGeom: 'rect',
+            fillHex: headerFillHex,
+            strokeHex,
+            strokeWidthPt: 0.9,
+            lines: [title],
+            textHex: '0F172A',
+            fontSizePt: 11,
+            bold: true,
+            align: 'l',
+          })
+        );
+      }
+    } else if (el.type === 'swimlane') {
+      const swEl = el as IBoardSwimlaneElement;
+      const headerH = Math.min(swEl.height, swEl.headerSize ?? 38);
+      const strokeHex = normalizeHex6(swEl.borderColor, '94A3B8');
+      shapeXmls.push(
+        buildPptxShapeXml({
+          shapeId: nextId++,
+          name: swEl.title || swEl.id,
+          xEmu: mapX(wx),
+          yEmu: mapY(wy),
+          wEmu: mapDim(swEl.width),
+          hEmu: mapDim(swEl.height),
+          prstGeom: 'roundRect',
+          fillHex: normalizeHex6(swEl.backgroundColor, 'FFFFFF'),
+          strokeHex,
+          strokeWidthPt: 1.4,
+          lines: [],
+        }),
+        buildPptxShapeXml({
+          shapeId: nextId++,
+          name: `${swEl.id}-header`,
+          xEmu: mapX(wx),
+          yEmu: mapY(wy),
+          wEmu: mapDim(swEl.width),
+          hEmu: mapDim(headerH),
+          prstGeom: 'rect',
+          fillHex: 'F1F5F9',
+          strokeHex,
+          strokeWidthPt: 1,
+          lines: [swEl.title],
+          textHex: '0F172A',
           fontSizePt: 11,
           bold: true,
           align: 'l',
         })
       );
+      const lanes = swEl.lanes.length > 0 ? swEl.lanes : [{ id: 'l1', title: 'Lane 1', size: 160 }];
+      if (swEl.orientation === 'vertical') {
+        const colW = swEl.width / lanes.length;
+        const ly = wy + headerH;
+        const lh = Math.max(20, swEl.height - headerH);
+        const bandH = Math.min(26, lh);
+        lanes.forEach((lane, idx) => {
+          const lx = wx + idx * colW;
+          shapeXmls.push(
+            buildPptxShapeXml({
+              shapeId: nextId++,
+              name: `${swEl.id}-lane-${lane.id}`,
+              xEmu: mapX(lx),
+              yEmu: mapY(ly),
+              wEmu: mapDim(colW),
+              hEmu: mapDim(bandH),
+              prstGeom: 'rect',
+              fillHex: normalizeHex6(lane.color, 'F8FAFC'),
+              strokeHex,
+              strokeWidthPt: 0.9,
+              lines: [lane.title],
+              textHex: '334155',
+              fontSizePt: 10,
+              bold: true,
+            })
+          );
+          if (idx > 0) {
+            shapeXmls.push(
+              buildPptxConnectorXml({
+                shapeId: nextId++,
+                name: `${swEl.id}-div-${idx}`,
+                x1Emu: mapX(lx),
+                y1Emu: mapY(ly),
+                x2Emu: mapX(lx),
+                y2Emu: mapY(ly + lh),
+                strokeHex,
+                strokeWidthPt: 1,
+              })
+            );
+          }
+        });
+      } else {
+        const bodyH = Math.max(24, swEl.height - headerH);
+        const rowH = bodyH / lanes.length;
+        const hdrW = Math.min(112, Math.max(48, swEl.width * 0.24));
+        lanes.forEach((lane, idx) => {
+          const ly = wy + headerH + idx * rowH;
+          shapeXmls.push(
+            buildPptxShapeXml({
+              shapeId: nextId++,
+              name: `${swEl.id}-lane-${lane.id}`,
+              xEmu: mapX(wx),
+              yEmu: mapY(ly),
+              wEmu: mapDim(hdrW),
+              hEmu: mapDim(rowH),
+              prstGeom: 'rect',
+              fillHex: normalizeHex6(lane.color, 'F8FAFC'),
+              strokeHex,
+              strokeWidthPt: 0.9,
+              lines: [lane.title],
+              textHex: '334155',
+              fontSizePt: 10,
+              bold: true,
+            })
+          );
+          if (idx > 0) {
+            shapeXmls.push(
+              buildPptxConnectorXml({
+                shapeId: nextId++,
+                name: `${swEl.id}-div-${idx}`,
+                x1Emu: mapX(wx),
+                y1Emu: mapY(ly),
+                x2Emu: mapX(wx + swEl.width),
+                y2Emu: mapY(ly),
+                strokeHex,
+                strokeWidthPt: 1,
+              })
+            );
+          }
+        });
+      }
     } else if (el.type === 'sticky') {
       const pal = resolveStickyPalette(el.color);
-      const lines = formatInlineLatexPlainText(el.text).split(/\r?\n/);
+      const lines = formatInlineLatexPlainText(extractElementPlainText(el)).split(/\r?\n/);
       if (el.votes.length > 0) lines.push(`[+${el.votes.length}]`);
       shapeXmls.push(
         buildPptxShapeXml({
           shapeId: nextId++,
           name: `Sticky ${el.id}`,
-          xEmu: mapX(el.x),
-          yEmu: mapY(el.y),
+          xEmu: mapX(wx),
+          yEmu: mapY(wy),
           wEmu: mapDim(el.width),
           hEmu: mapDim(el.height),
           prstGeom: 'foldedCorner',
@@ -410,22 +864,29 @@ function compileSlideXmlForBounds(
         })
       );
     } else if (el.type === 'shape') {
+      const shapeText = extractElementPlainText(el);
+      const rawFill = el.shapeData?.fill?.color ?? el.fill;
+      const rawStroke = el.shapeData?.stroke?.color ?? el.stroke;
+      const strokeW = el.shapeData?.stroke?.width ?? el.strokeWidth ?? 1.5;
       shapeXmls.push(
         buildPptxShapeXml({
           shapeId: nextId++,
-          name: el.text || el.id,
-          xEmu: mapX(el.x),
-          yEmu: mapY(el.y),
+          name: shapeText || el.id,
+          xEmu: mapX(wx),
+          yEmu: mapY(wy),
           wEmu: mapDim(el.width),
           hEmu: mapDim(el.height),
           prstGeom: mapBoardShapeToPresetGeom(el.shapeType),
-          fillHex: normalizeHex6(el.fill, 'EFF6FF'),
-          strokeHex: normalizeHex6(el.stroke, '2563EB'),
-          strokeWidthPt: el.strokeWidth || 1.5,
+          fillHex: rawFill === 'transparent' ? undefined : normalizeHex6(rawFill, 'EFF6FF'),
+          strokeHex:
+            strokeW <= 0 || rawStroke === 'transparent'
+              ? undefined
+              : normalizeHex6(rawStroke, '2563EB'),
+          strokeWidthPt: strokeW || 1.5,
           dashed: el.dashed,
-          lines: formatInlineLatexPlainText(el.text).split(/\r?\n/),
-          textHex: normalizeHex6(el.textColor, '1E293B'),
-          fontSizePt: 11,
+          lines: formatInlineLatexPlainText(shapeText).split(/\r?\n/),
+          textHex: normalizeHex6(el.shapeData?.shapeText?.color ?? el.textColor, '1E293B'),
+          fontSizePt: el.shapeData?.shapeText?.fontSize ?? el.fontSize ?? 11,
           bold: true,
         })
       );
@@ -441,8 +902,8 @@ function compileSlideXmlForBounds(
         buildPptxShapeXml({
           shapeId: nextId++,
           name: el.title,
-          xEmu: mapX(el.x),
-          yEmu: mapY(el.y),
+          xEmu: mapX(wx),
+          yEmu: mapY(wy),
           wEmu: mapDim(el.width),
           hEmu: mapDim(el.height),
           prstGeom: 'roundRect',
@@ -480,8 +941,8 @@ function compileSlideXmlForBounds(
         buildPptxShapeXml({
           shapeId: nextId++,
           name: el.text,
-          xEmu: mapX(el.x),
-          yEmu: mapY(el.y),
+          xEmu: mapX(wx),
+          yEmu: mapY(wy),
           wEmu: mapDim(el.width),
           hEmu: mapDim(el.height),
           prstGeom: 'roundRect',
@@ -494,45 +955,207 @@ function compileSlideXmlForBounds(
           bold: isRoot,
         })
       );
-    } else if (el.type === 'swimlane' || el.type === 'table' || el.type === 'chart') {
-      const lines: string[] = [el.title || el.type];
-      if (el.type === 'swimlane') {
-        lines.push(...el.lanes.map((l) => `• ${l.title}`));
-      } else if (el.type === 'table') {
-        lines.push(el.headers.join(' | '));
-        lines.push(...el.rows.map((r) => r.join(' | ')));
-      } else if (el.type === 'chart') {
-        lines.push(...el.series.map((s) => `${s.name}: ${s.values.join(', ')}`));
+    } else if (el.type === 'table') {
+      const tblEl = el as IBoardTableElement;
+      const matrix: string[][] =
+        tblEl.tableData?.cells && tblEl.tableData.cells.length > 0
+          ? tblEl.tableData.cells.map((r) => r.map((c) => c?.text ?? ''))
+          : [tblEl.headers ?? [], ...(tblEl.rows ?? [])];
+      const headerRow = matrix[0] ?? [];
+      const dataRows = matrix.slice(1);
+      const titleH = tblEl.title ? Math.min(26, tblEl.height * 0.22) : 0;
+
+      if (tblEl.title && titleH > 0) {
+        shapeXmls.push(
+          buildPptxShapeXml({
+            shapeId: nextId++,
+            name: `${tblEl.id}-title`,
+            xEmu: mapX(wx),
+            yEmu: mapY(wy),
+            wEmu: mapDim(tblEl.width),
+            hEmu: mapDim(titleH),
+            prstGeom: 'rect',
+            fillHex: 'F8FAFC',
+            strokeHex: normalizeHex6(tblEl.borderColor, 'CBD5E1'),
+            strokeWidthPt: 1,
+            lines: [tblEl.title],
+            textHex: '0F172A',
+            fontSizePt: 10.5,
+            bold: true,
+            align: 'l',
+          })
+        );
       }
+
+      shapeXmls.push(
+        buildPptxTableXml({
+          shapeId: nextId++,
+          name: tblEl.title || tblEl.id,
+          xEmu: mapX(wx),
+          yEmu: mapY(wy + titleH),
+          wEmu: mapDim(tblEl.width),
+          hEmu: mapDim(Math.max(24, tblEl.height - titleH)),
+          headerRow,
+          dataRows,
+          headerFillHex: normalizeHex6(tblEl.headerFill, 'EFF6FF'),
+          borderHex: normalizeHex6(
+            tblEl.tableData?.borderStyle?.color ?? tblEl.borderColor,
+            'CBD5E1'
+          ),
+        })
+      );
+    } else if (el.type === 'chart') {
+      const chartEl = el as IBoardChartElement;
+      const title = chartEl.chartData?.title ?? chartEl.title ?? 'Chart';
+      const subtitle = chartEl.chartData?.subtitle ?? chartEl.subtitle;
+      const chartType = String(chartEl.chartData?.chartType ?? chartEl.chartType ?? 'column');
+      const categories =
+        chartEl.chartData?.categories?.length
+          ? chartEl.chartData.categories
+          : chartEl.categories.length > 0
+            ? chartEl.categories
+            : ['C1', 'C2', 'C3', 'C4'];
+      const seriesList =
+        chartEl.chartData?.series?.length
+          ? chartEl.chartData.series
+          : chartEl.series.length > 0
+            ? chartEl.series
+            : [{ name: 'Series 1', values: [30, 45, 60, 50] }];
+
       shapeXmls.push(
         buildPptxShapeXml({
           shapeId: nextId++,
-          name: el.title || el.id,
-          xEmu: mapX(el.x),
-          yEmu: mapY(el.y),
-          wEmu: mapDim(el.width),
-          hEmu: mapDim(el.height),
-          prstGeom: 'rect',
+          name: title || chartEl.id,
+          xEmu: mapX(wx),
+          yEmu: mapY(wy),
+          wEmu: mapDim(chartEl.width),
+          hEmu: mapDim(chartEl.height),
+          prstGeom: 'roundRect',
           fillHex: 'FFFFFF',
-          strokeHex: '94A3B8',
-          strokeWidthPt: 1.5,
-          lines,
-          textHex: '1E293B',
-          fontSizePt: 10,
+          strokeHex: 'CBD5E1',
+          strokeWidthPt: 1.2,
+          lines: subtitle ? [title, subtitle] : [title],
+          textHex: '0F172A',
+          fontSizePt: 10.5,
+          bold: true,
           align: 'l',
+          anchor: 't',
         })
       );
+
+      const headerOffset = subtitle ? 40 : 30;
+      const plotX = wx + 18;
+      const plotY = wy + headerOffset;
+      const plotW = Math.max(48, chartEl.width - 36);
+      const plotH = Math.max(36, chartEl.height - headerOffset - 22);
+      const allValues = seriesList.flatMap((s) => s.values.map((v) => Math.abs(v)));
+      const maxVal = Math.max(1, ...allValues);
+      const lowerType = chartType.toLowerCase();
+
+      if (lowerType.includes('pie') || lowerType.includes('donut') || lowerType.includes('doughnut')) {
+        const vals = seriesList[0]?.values?.length ? seriesList[0].values : [40, 35, 25];
+        const diam = Math.max(24, Math.min(plotW * 0.52, plotH * 0.88));
+        shapeXmls.push(
+          buildPptxShapeXml({
+            shapeId: nextId++,
+            name: `${chartEl.id}-pie`,
+            xEmu: mapX(plotX + 6),
+            yEmu: mapY(plotY + (plotH - diam) / 2),
+            wEmu: mapDim(diam),
+            hEmu: mapDim(diam),
+            prstGeom: lowerType.includes('donut') || lowerType.includes('doughnut') ? 'donut' : 'ellipse',
+            fillHex: PPTX_CHART_PALETTE[0],
+            strokeHex: 'FFFFFF',
+            strokeWidthPt: 1,
+            lines: [],
+          })
+        );
+        vals.forEach((v, idx) => {
+          const ly = plotY + idx * 18;
+          if (ly + 14 > wy + chartEl.height - 4) return;
+          shapeXmls.push(
+            buildPptxShapeXml({
+              shapeId: nextId++,
+              name: `${chartEl.id}-slice-${idx}`,
+              xEmu: mapX(plotX + plotW * 0.56),
+              yEmu: mapY(ly),
+              wEmu: mapDim(Math.max(40, plotW * 0.42)),
+              hEmu: mapDim(16),
+              prstGeom: 'roundRect',
+              fillHex: PPTX_CHART_PALETTE[idx % PPTX_CHART_PALETTE.length],
+              lines: [`${categories[idx] ?? `S${idx + 1}`}: ${v}`],
+              textHex: 'FFFFFF',
+              fontSizePt: 8.5,
+              bold: true,
+            })
+          );
+        });
+      } else if (lowerType.includes('line') || lowerType.includes('area')) {
+        const catCount = Math.max(1, categories.length);
+        seriesList.forEach((s, sIdx) => {
+          const hex = s.color
+            ? normalizeHex6(s.color, PPTX_CHART_PALETTE[sIdx % PPTX_CHART_PALETTE.length])
+            : PPTX_CHART_PALETTE[sIdx % PPTX_CHART_PALETTE.length];
+          const pts = categories.map((_, cIdx) => ({
+            x: plotX + (catCount === 1 ? plotW / 2 : (cIdx * plotW) / (catCount - 1)),
+            y: plotY + plotH - (Math.max(0, s.values[cIdx] ?? 0) / maxVal) * plotH,
+          }));
+          for (let i = 0; i < pts.length - 1; i += 1) {
+            shapeXmls.push(
+              buildPptxConnectorXml({
+                shapeId: nextId++,
+                name: `${chartEl.id}-line-${sIdx}-${i}`,
+                x1Emu: mapX(pts[i].x),
+                y1Emu: mapY(pts[i].y),
+                x2Emu: mapX(pts[i + 1].x),
+                y2Emu: mapY(pts[i + 1].y),
+                strokeHex: hex,
+                strokeWidthPt: 2,
+                prstGeom: 'straightConnector1',
+              })
+            );
+          }
+        });
+      } else {
+        const catCount = Math.max(1, categories.length);
+        const sCount = Math.max(1, seriesList.length);
+        const groupW = plotW / catCount;
+        const barW = Math.max(4, (groupW * 0.74) / sCount - 2);
+        categories.forEach((cat, cIdx) => {
+          const gx = plotX + cIdx * groupW + groupW * 0.13;
+          seriesList.forEach((s, sIdx) => {
+            const val = Math.max(0, s.values[cIdx] ?? 0);
+            const bh = Math.max(4, (val / maxVal) * plotH);
+            const hex = s.color
+              ? normalizeHex6(s.color, PPTX_CHART_PALETTE[sIdx % PPTX_CHART_PALETTE.length])
+              : PPTX_CHART_PALETTE[sIdx % PPTX_CHART_PALETTE.length];
+            shapeXmls.push(
+              buildPptxShapeXml({
+                shapeId: nextId++,
+                name: `${chartEl.id}-bar-${cat}-${s.name}`,
+                xEmu: mapX(gx + sIdx * (barW + 2)),
+                yEmu: mapY(plotY + plotH - bh),
+                wEmu: mapDim(barW),
+                hEmu: mapDim(bh),
+                prstGeom: 'rect',
+                fillHex: hex,
+                lines: [],
+              })
+            );
+          });
+        });
+      }
     } else if (el.type === 'text') {
       shapeXmls.push(
         buildPptxShapeXml({
           shapeId: nextId++,
           name: el.id,
-          xEmu: mapX(el.x),
-          yEmu: mapY(el.y),
+          xEmu: mapX(wx),
+          yEmu: mapY(wy),
           wEmu: mapDim(el.width),
           hEmu: mapDim(el.height),
           prstGeom: 'rect',
-          lines: formatInlineLatexPlainText(el.text).split(/\r?\n/),
+          lines: formatInlineLatexPlainText(extractElementPlainText(el)).split(/\r?\n/),
           textHex: normalizeHex6(el.color, '0F172A'),
           fontSizePt: el.fontSize || 14,
           bold: el.fontWeight === 'bold',
@@ -545,8 +1168,8 @@ function compileSlideXmlForBounds(
         buildPptxShapeXml({
           shapeId: nextId++,
           name: `LaTeX ${el.id}`,
-          xEmu: mapX(el.x),
-          yEmu: mapY(el.y),
+          xEmu: mapX(wx),
+          yEmu: mapY(wy),
           wEmu: mapDim(el.width),
           hEmu: mapDim(el.height),
           prstGeom: 'roundRect',
@@ -565,8 +1188,8 @@ function compileSlideXmlForBounds(
         buildPptxShapeXml({
           shapeId: nextId++,
           name: el.caption || el.resourceUri || el.id,
-          xEmu: mapX(el.x),
-          yEmu: mapY(el.y),
+          xEmu: mapX(wx),
+          yEmu: mapY(wy),
           wEmu: mapDim(el.width),
           hEmu: mapDim(el.height),
           prstGeom: 'roundRect',
@@ -588,10 +1211,14 @@ function compileSlideXmlForBounds(
         x: conn.x + conn.width,
         y: conn.y + conn.height,
       };
+      const connLabel =
+        conn.connectorData?.labels && conn.connectorData.labels.length > 0
+          ? extractConnectorLabelText(conn.connectorData.labels[0].content)
+          : conn.label;
       shapeXmls.push(
         buildPptxConnectorXml({
           shapeId: nextId++,
-          name: conn.label || conn.id,
+          name: connLabel || conn.id,
           x1Emu: mapX(pStart.x),
           y1Emu: mapY(pStart.y),
           x2Emu: mapX(pEnd.x),
@@ -604,7 +1231,7 @@ function compileSlideXmlForBounds(
           prstGeom: conn.routeType === 'straight' ? 'straightConnector1' : 'bentConnector3',
         })
       );
-      if (conn.label) {
+      if (connLabel) {
         shapeXmls.push(
           buildPptxShapeXml({
             shapeId: nextId++,
@@ -617,7 +1244,7 @@ function compileSlideXmlForBounds(
             fillHex: 'FFFFFF',
             strokeHex: 'CBD5E1',
             strokeWidthPt: 0.75,
-            lines: [conn.label],
+            lines: [connLabel],
             textHex: '334155',
             fontSizePt: 9,
             bold: true,
@@ -648,9 +1275,10 @@ function compileSlideXmlForBounds(
  * native PowerPoint slides with editable `<p:sp>` shapes, sticky notes, text, and `<p:cxnSp>` connectors.
  */
 export function exportBoardToPptxBytes(
-  snapshot: IBoardUnitData,
+  rawSnapshot: IBoardUnitData,
   options?: IExportBoardPptxOptions
 ): Uint8Array {
+  const snapshot = syncBoardSnapshotHierarchy(Tools.deepClone(rawSnapshot));
   const encoder = new TextEncoder();
   const orderedElements = (
     snapshot.elementOrder.length ? snapshot.elementOrder : Object.keys(snapshot.elements)
@@ -680,8 +1308,9 @@ export function exportBoardToPptxBytes(
         : orderedElements.filter((el) => {
             if (el.id === frame.id || el.type === 'frame') return false;
             if (el.frameId === frame.id) return true;
-            const cx = el.x + el.width / 2;
-            const cy = el.y + el.height / 2;
+            const wPos = resolveElementWorldPosition(el, snapshot.elements);
+            const cx = wPos.x + el.width / 2;
+            const cy = wPos.y + el.height / 2;
             return (
               cx >= frame.x &&
               cx <= frame.x + frame.width &&

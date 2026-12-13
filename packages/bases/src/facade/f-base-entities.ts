@@ -1,5 +1,6 @@
 import { generateRandomId, type ICommandService, type IDocumentData, Tools } from '@univerjs/core';
 import { FBase as FCoreBase } from '@univerjs/core/facade';
+import type { FBase } from './f-base';
 import {
   AddBaseDashboardWidgetCommand,
   AddBaseFieldCommand,
@@ -108,6 +109,24 @@ import {
 // ============================================================================
 // Shared Facade Helper Types
 // ============================================================================
+
+type BaseFacadeResolver = (model: BaseUnitModel, commandService: ICommandService) => FBase;
+let registeredBaseFacadeResolver: BaseFacadeResolver | null = null;
+
+/** @internal */
+export function registerBaseFacadeResolver(resolver: BaseFacadeResolver): void {
+  registeredBaseFacadeResolver = resolver;
+}
+
+function resolveOwningBaseFacade(
+  model: BaseUnitModel,
+  commandService: ICommandService
+): FBase {
+  if (!registeredBaseFacadeResolver) {
+    throw new Error('[UniverBases] Base facade resolver is not initialized.');
+  }
+  return registeredBaseFacadeResolver(model, commandService);
+}
 
 export interface IFacadeCommentNode {
   id: string;
@@ -903,9 +922,27 @@ export class FBaseTableRecord extends FCoreBase {
     private readonly _baseModel: BaseUnitModel,
     private readonly _commandService: ICommandService,
     private readonly _tableId: string,
-    private readonly _recordId: string
+    private readonly _recordId: string,
+    private readonly _tableFacade?: FBaseTable,
+    private readonly _baseFacade?: FBase
   ) {
     super();
+  }
+
+  getBaseFacade(): FBase {
+    if (this._baseFacade) return this._baseFacade;
+    if (this._tableFacade) return this._tableFacade.getBaseFacade();
+    return resolveOwningBaseFacade(this._baseModel, this._commandService);
+  }
+
+  getTableFacade(): FBaseTable {
+    if (this._tableFacade) return this._tableFacade;
+    return new FBaseTable(
+      this._baseModel,
+      this._commandService,
+      this._tableId,
+      this.getBaseFacade()
+    );
   }
 
   private _getRawRecord(): IBaseRecord | undefined {
@@ -1075,7 +1112,14 @@ export class FBaseTableRecord extends FCoreBase {
     if (!ok || !createdId) {
       throw new Error(`[UniverBases] Failed to duplicate record "${this._recordId}".`);
     }
-    return new FBaseTableRecord(this._baseModel, this._commandService, this._tableId, createdId);
+    return new FBaseTableRecord(
+      this._baseModel,
+      this._commandService,
+      this._tableId,
+      createdId,
+      this._tableFacade,
+      this._baseFacade
+    );
   }
 
   getRecord(): IRecordSnapshot {
@@ -1273,7 +1317,14 @@ export class FBaseTableRecord extends FCoreBase {
     if (!ok || !createdId) {
       throw new Error(`[UniverBases] Child record creation was canceled or failed.`);
     }
-    return new FBaseTableRecord(this._baseModel, this._commandService, this._tableId, createdId);
+    return new FBaseTableRecord(
+      this._baseModel,
+      this._commandService,
+      this._tableId,
+      createdId,
+      this._tableFacade,
+      this._baseFacade
+    );
   }
 
   getParent(fieldId: string): FBaseTableRecord | null {
@@ -1281,7 +1332,14 @@ export class FBaseTableRecord extends FCoreBase {
     if (!materialized) return null;
     const parentId = getRecordParentIdFromCells(table.records[this._recordId], fieldId);
     if (!parentId || !table.records[parentId]) return null;
-    return new FBaseTableRecord(this._baseModel, this._commandService, this._tableId, parentId);
+    return new FBaseTableRecord(
+      this._baseModel,
+      this._commandService,
+      this._tableId,
+      parentId,
+      this._tableFacade,
+      this._baseFacade
+    );
   }
 
   setParent(fieldId: string, parentRecordId: string | null, orderKey?: string): boolean {
@@ -1332,7 +1390,15 @@ export class FBaseTableRecord extends FCoreBase {
     });
 
     return childIds.map(
-      (rid) => new FBaseTableRecord(this._baseModel, this._commandService, this._tableId, rid)
+      (rid) =>
+        new FBaseTableRecord(
+          this._baseModel,
+          this._commandService,
+          this._tableId,
+          rid,
+          this._tableFacade,
+          this._baseFacade
+        )
     );
   }
 
@@ -1346,7 +1412,14 @@ export class FBaseTableRecord extends FCoreBase {
     while (cur && table.records[cur] && !visited.has(cur)) {
       visited.add(cur);
       ancestors.push(
-        new FBaseTableRecord(this._baseModel, this._commandService, this._tableId, cur)
+        new FBaseTableRecord(
+          this._baseModel,
+          this._commandService,
+          this._tableId,
+          cur,
+          this._tableFacade,
+          this._baseFacade
+        )
       );
       cur = getRecordParentIdFromCells(table.records[cur], fieldId);
     }
@@ -1516,7 +1589,9 @@ export class FBaseTableView extends FCoreBase {
     protected readonly _baseModel: BaseUnitModel,
     protected readonly _commandService: ICommandService,
     protected readonly _tableId: string,
-    protected readonly _viewId: string
+    protected readonly _viewId: string,
+    protected readonly _tableFacade?: FBaseTable,
+    protected readonly _baseFacade?: FBase
   ) {
     super();
   }
@@ -1920,7 +1995,9 @@ export class FBaseTableView extends FCoreBase {
       this._baseModel,
       this._commandService,
       this._tableId,
-      this._viewId
+      this._viewId,
+      this._tableFacade,
+      this._baseFacade
     );
   }
 
@@ -2032,7 +2109,15 @@ export class FBasePivotView extends FBaseTableView {
     const cell = computed.cellsByKey[`${rowKey}::${colKey}`];
     if (!cell) return [];
     return cell.recordIds.map(
-      (rid) => new FBaseTableRecord(this._baseModel, this._commandService, this._tableId, rid)
+      (rid) =>
+        new FBaseTableRecord(
+          this._baseModel,
+          this._commandService,
+          this._tableId,
+          rid,
+          this._tableFacade,
+          this._baseFacade
+        )
     );
   }
 
@@ -2312,9 +2397,15 @@ export class FBaseTable extends FCoreBase {
   constructor(
     private readonly _baseModel: BaseUnitModel,
     private readonly _commandService: ICommandService,
-    private readonly _tableId: string
+    private readonly _tableId: string,
+    private readonly _baseFacade?: FBase
   ) {
     super();
+  }
+
+  getBaseFacade(): FBase {
+    if (this._baseFacade) return this._baseFacade;
+    return resolveOwningBaseFacade(this._baseModel, this._commandService);
   }
 
   private _getRawTable(): IBaseTable | undefined {
@@ -2398,14 +2489,18 @@ export class FBaseTable extends FCoreBase {
         this._baseModel,
         this._commandService,
         this._tableId,
-        view.id
+        view.id,
+        this,
+        this._baseFacade
       );
     }
     return new FBaseTableView(
       this._baseModel,
       this._commandService,
       this._tableId,
-      view.id
+      view.id,
+      this,
+      this._baseFacade
     );
   }
 
@@ -2595,14 +2690,29 @@ export class FBaseTable extends FCoreBase {
     return tbl.recordOrder
       .filter((rid) => Boolean(tbl.records[rid]))
       .map(
-        (rid) => new FBaseTableRecord(this._baseModel, this._commandService, this._tableId, rid)
+        (rid) =>
+          new FBaseTableRecord(
+            this._baseModel,
+            this._commandService,
+            this._tableId,
+            rid,
+            this,
+            this._baseFacade
+          )
       );
   }
 
   getRecordById(recordId: string): FBaseTableRecord | null {
     const tbl = this._getRawTable();
     if (!tbl?.records[recordId]) return null;
-    return new FBaseTableRecord(this._baseModel, this._commandService, this._tableId, recordId);
+    return new FBaseTableRecord(
+      this._baseModel,
+      this._commandService,
+      this._tableId,
+      recordId,
+      this,
+      this._baseFacade
+    );
   }
 
   addRecord(
@@ -2659,7 +2769,14 @@ export class FBaseTable extends FCoreBase {
       }
       return null;
     }
-    return new FBaseTableRecord(this._baseModel, this._commandService, this._tableId, createdId);
+    return new FBaseTableRecord(
+      this._baseModel,
+      this._commandService,
+      this._tableId,
+      createdId,
+      this,
+      this._baseFacade
+    );
   }
 
   addRecords(
@@ -2732,7 +2849,15 @@ export class FBaseTable extends FCoreBase {
     });
     if (!ok) return [];
     return createdIds.map(
-      (rid) => new FBaseTableRecord(this._baseModel, this._commandService, this._tableId, rid)
+      (rid) =>
+        new FBaseTableRecord(
+          this._baseModel,
+          this._commandService,
+          this._tableId,
+          rid,
+          this,
+          this._baseFacade
+        )
     );
   }
 
@@ -2936,7 +3061,14 @@ export class FBaseTable extends FCoreBase {
     return {
       records: sliced.map(
         (r) =>
-          new FBaseTableRecord(this._baseModel, this._commandService, this._tableId, r.recordId)
+          new FBaseTableRecord(
+            this._baseModel,
+            this._commandService,
+            this._tableId,
+            r.recordId,
+            this,
+            this._baseFacade
+          )
       ),
       total,
       offset,
@@ -2987,7 +3119,15 @@ export class FBaseTable extends FCoreBase {
 
     return {
       records: pageIds.map(
-        (rid) => new FBaseTableRecord(this._baseModel, this._commandService, this._tableId, rid)
+        (rid) =>
+          new FBaseTableRecord(
+            this._baseModel,
+            this._commandService,
+            this._tableId,
+            rid,
+            this,
+            this._baseFacade
+          )
       ),
       matches,
       total,

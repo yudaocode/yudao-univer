@@ -11,6 +11,7 @@ import {
   type IBaseDetailLayout,
   type IBaseDetailSection,
   type IBaseField,
+  type IBasePerson,
   type IBaseRecord,
   type IBaseRecordComment,
   isAllowMultipleLink,
@@ -41,6 +42,10 @@ import {
   BaseStarSvg,
   BaseTrashIcon,
 } from '../../icons/base-icons';
+import {
+  buildHyperlinkValueFromInputs,
+  normalizePeopleList,
+} from '../grid/GridCellEditor';
 import { useActiveBaseWorkspace } from '../hooks/useActiveBaseUnit';
 
 export const RecordDetailDrawer: React.FC = () => {
@@ -85,6 +90,9 @@ export const RecordDetailDrawer: React.FC = () => {
   if (!record) return null;
 
   const unitId = unit.getUnitId();
+  const disableEdit = Boolean(uiState?.disableEdit);
+  const personOptions = uiState?.personOptions ?? [];
+  const groupOptions = uiState?.groupOptions ?? [];
   const fields = table.fieldOrder
     .map((fid) => table.fields[fid])
     .filter((f): f is IBaseField => Boolean(f));
@@ -164,6 +172,7 @@ export const RecordDetailDrawer: React.FC = () => {
   };
 
   const updateCell = (fieldId: string, value: unknown) => {
+    if (disableEdit) return;
     if (isDraftMode && uiStateService) {
       uiStateService.setDraftRecordValues({
         ...(draftValues ?? {}),
@@ -213,6 +222,7 @@ export const RecordDetailDrawer: React.FC = () => {
           <label className="univer-bases-checkbox-label">
             <input
               type="checkbox"
+              disabled={disableEdit}
               checked={Boolean(val)}
               onChange={(e) => updateCell(field.id, e.target.checked)}
             />
@@ -221,6 +231,7 @@ export const RecordDetailDrawer: React.FC = () => {
         ) : field.type === 'singleSelect' ? (
           <select
             className="univer-bases-select"
+            disabled={disableEdit}
             value={String(val ?? '')}
             onChange={(e) => updateCell(field.id, e.target.value)}
           >
@@ -240,6 +251,7 @@ export const RecordDetailDrawer: React.FC = () => {
                 <label key={opt.id} className="univer-bases-checkbox-label">
                   <input
                     type="checkbox"
+                    disabled={disableEdit}
                     checked={active}
                     onChange={() => {
                       const next = active
@@ -259,7 +271,9 @@ export const RecordDetailDrawer: React.FC = () => {
               <BaseStarSvg
                 key={idx}
                 filled={idx + 1 <= Math.round(toNumericValue(val) ?? 0)}
-                onClick={() => updateCell(field.id, idx + 1)}
+                onClick={() => {
+                  if (!disableEdit) updateCell(field.id, idx + 1);
+                }}
               />
             ))}
           </div>
@@ -271,7 +285,7 @@ export const RecordDetailDrawer: React.FC = () => {
                 <span>{item.title}</span>
               </span>
             ))}
-            {getLinkTargetTableId(field) && !isDraftMode && (
+            {getLinkTargetTableId(field) && !isDraftMode && !disableEdit && (
               <button
                 type="button"
                 className="univer-bases-btn univer-bases-btn--outline univer-bases-btn--sm"
@@ -290,10 +304,90 @@ export const RecordDetailDrawer: React.FC = () => {
               </button>
             )}
           </div>
+        ) : field.type === 'person' || field.type === 'group' ? (
+          (() => {
+            const people = normalizePeopleList(val, disp);
+            const opts = field.type === 'group' ? groupOptions : personOptions;
+            const isSingleObject = Boolean(val && !Array.isArray(val) && typeof val === 'object');
+            return (
+              <div
+                style={{ display: 'flex', flexDirection: 'column', gap: 6 }}
+                data-testid={`bases-drawer-${field.type}-editor-${field.id}`}
+              >
+                {opts.length > 0 && (
+                  <div className="univer-bases-tag-wrap">
+                    {opts.map((opt) => {
+                      const active = people.some((p) => p.id === opt.id || p.name === opt.name);
+                      return (
+                        <label
+                          key={opt.id}
+                          className="univer-bases-checkbox-label"
+                          data-testid={`bases-drawer-people-option-${opt.id}`}
+                        >
+                          <input
+                            type="checkbox"
+                            disabled={disableEdit}
+                            checked={active}
+                            onChange={() => {
+                              const entry: IBasePerson = {
+                                id: opt.id,
+                                name: opt.name,
+                                email: opt.email,
+                                avatar: opt.avatar,
+                                avatarColor: opt.avatarColor || '#2563eb',
+                              };
+                              if (isSingleObject) {
+                                updateCell(field.id, active ? null : entry);
+                              } else {
+                                const next = active
+                                  ? people.filter((p) => p.id !== opt.id && p.name !== opt.name)
+                                  : [...people, entry];
+                                updateCell(field.id, next);
+                              }
+                            }}
+                          />
+                          <span>{opt.name}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                )}
+                <input
+                  type="text"
+                  className="univer-bases-input"
+                  disabled={disableEdit}
+                  value={people.map((p) => p.name).join(', ')}
+                  onChange={(e) => {
+                    const names = e.target.value
+                      .split(',')
+                      .map((s) => s.trim())
+                      .filter(Boolean);
+                    const mapped: IBasePerson[] = names.map((n, idx) => {
+                      const matched = opts.find((o) => o.name === n || o.id === n);
+                      return matched
+                        ? {
+                            id: matched.id,
+                            name: matched.name,
+                            email: matched.email,
+                            avatar: matched.avatar,
+                            avatarColor: matched.avatarColor || '#2563eb',
+                          }
+                        : { id: `usr_${idx}_${n}`, name: n, avatarColor: '#2563eb' };
+                    });
+                    updateCell(
+                      field.id,
+                      isSingleObject && mapped.length === 1 ? mapped[0] : mapped
+                    );
+                  }}
+                />
+              </div>
+            );
+          })()
         ) : field.type === 'progress' ? (
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }} data-testid="bases-progress-bar">
             <input
               type="range"
+              disabled={disableEdit}
               min={field.config?.start ?? 0}
               max={field.config?.end ?? 100}
               value={Math.round(toNumericValue(val) ?? 0)}
@@ -304,16 +398,54 @@ export const RecordDetailDrawer: React.FC = () => {
           </div>
         ) : field.type === 'link' || field.type === 'url' ? (
           (() => {
+            const rawObj =
+              val && typeof val === 'object' && !Array.isArray(val) && 'url' in val
+                ? (val as { text?: unknown; url?: unknown })
+                : null;
             const link = extractHyperlinkValue(val);
+            const currentUrl = rawObj
+              ? typeof rawObj.url === 'string'
+                ? rawObj.url
+                : ''
+              : (link?.url ?? disp);
+            const currentText = rawObj
+              ? typeof rawObj.text === 'string'
+                ? rawObj.text
+                : ''
+              : link && link.text !== link.url
+                ? link.text
+                : '';
+
             return (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+              <div
+                style={{ display: 'flex', flexDirection: 'column', gap: 4 }}
+                data-testid="bases-drawer-hyperlink-editor"
+              >
                 <input
                   type="text"
                   className="univer-bases-input"
-                  value={link?.url ?? disp}
-                  onChange={(e) => updateCell(field.id, e.target.value)}
+                  data-testid={`bases-hyperlink-text-input-${field.id}`}
+                  aria-label={`${field.name} 显示文本`}
+                  placeholder="显示文本 / Label"
+                  disabled={disableEdit}
+                  value={currentText}
+                  onChange={(e) =>
+                    updateCell(field.id, buildHyperlinkValueFromInputs(e.target.value, currentUrl))
+                  }
                 />
-                {link && (
+                <input
+                  type="text"
+                  className="univer-bases-input"
+                  data-testid={`bases-hyperlink-url-input-${field.id}`}
+                  aria-label={`${field.name} 链接地址`}
+                  placeholder="链接地址 / URL"
+                  disabled={disableEdit}
+                  value={currentUrl}
+                  onChange={(e) =>
+                    updateCell(field.id, buildHyperlinkValueFromInputs(currentText, e.target.value))
+                  }
+                />
+                {link && link.url && (
                   <a
                     href={link.url}
                     target="_blank"
@@ -331,6 +463,7 @@ export const RecordDetailDrawer: React.FC = () => {
           <input
             type="date"
             className="univer-bases-input"
+            disabled={disableEdit}
             value={toBaseIsoDate(val) ?? ''}
             onChange={(e) => updateCell(field.id, e.target.value)}
           />
@@ -338,6 +471,7 @@ export const RecordDetailDrawer: React.FC = () => {
           <input
             type="text"
             className="univer-bases-input"
+            disabled={disableEdit}
             value={disp}
             onChange={(e) => {
               const raw = e.target.value;
@@ -379,38 +513,39 @@ export const RecordDetailDrawer: React.FC = () => {
             <h3 className="univer-bases-drawer__title">{recordTitle || '未命名记录'}</h3>
           </div>
           <div className="univer-bases-inline-flex">
-            {isDraftMode ? (
-              <button
-                type="button"
-                className="univer-bases-btn univer-bases-btn--primary univer-bases-btn--sm"
-                onClick={() => {
-                  commandService.syncExecuteCommand(AddBaseRecordCommand.id, {
-                    unitId,
-                    tableId: table.id,
-                    cells: (draftValues ?? {}) as Record<string, BaseCellValue>,
-                  });
-                  closeDrawer();
-                }}
-              >
-                <span>保存记录</span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                className="univer-bases-btn univer-bases-btn--danger univer-bases-btn--sm"
-                onClick={() => {
-                  commandService.syncExecuteCommand(DeleteBaseRecordsCommand.id, {
-                    unitId,
-                    tableId: table.id,
-                    recordIds: [record.id],
-                  });
-                  closeDrawer();
-                }}
-              >
-                <BaseTrashIcon />
-                <span>删除</span>
-              </button>
-            )}
+            {!disableEdit &&
+              (isDraftMode ? (
+                <button
+                  type="button"
+                  className="univer-bases-btn univer-bases-btn--primary univer-bases-btn--sm"
+                  onClick={() => {
+                    commandService.syncExecuteCommand(AddBaseRecordCommand.id, {
+                      unitId,
+                      tableId: table.id,
+                      cells: (draftValues ?? {}) as Record<string, BaseCellValue>,
+                    });
+                    closeDrawer();
+                  }}
+                >
+                  <span>保存记录</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="univer-bases-btn univer-bases-btn--danger univer-bases-btn--sm"
+                  onClick={() => {
+                    commandService.syncExecuteCommand(DeleteBaseRecordsCommand.id, {
+                      unitId,
+                      tableId: table.id,
+                      recordIds: [record.id],
+                    });
+                    closeDrawer();
+                  }}
+                >
+                  <BaseTrashIcon />
+                  <span>删除</span>
+                </button>
+              ))}
             <button
               type="button"
               className="univer-bases-icon-btn"

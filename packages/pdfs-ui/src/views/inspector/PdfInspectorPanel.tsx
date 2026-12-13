@@ -8,6 +8,7 @@ import {
   AutoDetectPdfFormFieldsCommand,
   autoFixPdfAccessibilityUnit,
   buildPdfApprovalStampSvg,
+  buildPdfTableThemePatch,
   convertPdfUnitToDocxBytes,
   convertPdfUnitToPptxBytes,
   convertPdfUnitToXlsxBytes,
@@ -19,11 +20,14 @@ import {
   exportFormDataToXfdf,
   extractNativeTextSpansFromPdfBytes,
   extractPdfFormValues,
+  extractPdfTableThemeFromElement,
   FindAndReplacePdfTextCommand,
   formatBatesNumber,
   formatPdfDateTimeValue,
+  formatPdfListItemRows,
   getDefaultDateTimeFormat,
   getPdfStandardStampPreset,
+  groupPdfTableThemePresets,
   importFormDataFromXfdf,
   inspectPdfAccessibility,
   type IPdfAccessibilityReport,
@@ -37,10 +41,13 @@ import {
   type IPdfSecurityPermissionFlags,
   IPdfSelectionService,
   type IPdfTableColumn,
+  type IPdfTableThemeOptions,
   isCircleMarkChecked,
+  isPdfListPresetOrdered,
   mmToPt,
   normalizeImageCrop,
   type PdfAlignMode,
+  PDF_LIST_PRESET_SPECS,
   PDF_PAGE_PRESETS,
   PDF_STANDARD_STAMP_PRESETS,
   type PdfAnnotationReviewStatus,
@@ -50,6 +57,7 @@ import {
   type PdfDateTimeKind,
   type PdfDistributeDirection,
   PdfElementType,
+  PdfListPresetId,
   type PdfPageRotation,
   type PdfStandardStampPresetId,
   type PdfTextOverflowMode,
@@ -58,6 +66,8 @@ import {
   recalculatePdfFormFields,
   ReorderPdfLayerCommand,
   ReplacePdfSnapshotCommand,
+  resolveCanonicalPdfListPresetId,
+  resolvePdfTableThemeStyle,
   resolvePolygonNormalizedPoints,
   RestorePdfVersionCommand,
   RotatePdfPageCommand,
@@ -2680,32 +2690,293 @@ export const PdfInspectorPanel: React.FC = () => {
       )}
 
       {/* LIST Inspector */}
-      {element.type === PdfElementType.LIST && (
-        <div className="univer-pdf-inspector-section">
-          <div className="univer-pdf-inspector-heading">项目列表配置</div>
-          <label className="univer-pdf-form-row">
-            <span>列表样式</span>
-            <select
-              value={element.listType}
-              onChange={(e) => updateElement({ listType: e.target.value as any } as any)}
-            >
-              <option value="bullet">圆点无序列表 (bullet)</option>
-              <option value="ordered">1. 数字有序列表</option>
-              <option value="check">勾选清单列表</option>
-            </select>
-          </label>
-          <label className="univer-pdf-form-col">
-            <span>列表项（每行一条）</span>
-            <textarea
-              rows={4}
-              value={element.items.join('\n')}
-              onChange={(e) =>
-                updateElement({ items: e.target.value.split('\n') } as any)
-              }
-            />
-          </label>
-        </div>
-      )}
+      {element.type === PdfElementType.LIST && (() => {
+        const rawPreset = element.listPreset ?? element.presetId;
+        const activePreset = resolveCanonicalPdfListPresetId(rawPreset, element.listType);
+        const isOrderedActive =
+          element.listType === 'ordered' || isPdfListPresetOrdered(rawPreset ?? activePreset);
+        const isChecklistActive =
+          element.listType === 'check' || activePreset === PdfListPresetId.CHECKLIST;
+        const bulletPresets = PDF_LIST_PRESET_SPECS.filter((s) => s.category === 'bullet');
+        const orderedPresets = PDF_LIST_PRESET_SPECS.filter((s) => s.category === 'ordered');
+        const currentLevels = element.items.map((_, i) =>
+          Math.max(0, Math.min(4, Math.floor(element.itemLevels?.[i] ?? 0)))
+        );
+        const currentChecked = element.items.map((_, i) =>
+          element.itemChecked?.[i] !== undefined ? Boolean(element.itemChecked[i]) : true
+        );
+        const defaultIndentLevel = currentLevels[0] ?? 0;
+        const formattedPreviewRows = formatPdfListItemRows(element);
+
+        const setAllIndentLevels = (nextLvl: number) => {
+          const clamped = Math.max(0, Math.min(4, Math.floor(nextLvl)));
+          updateElement({
+            itemLevels: element.items.map(() => clamped),
+          } as any);
+        };
+
+        const shiftAllIndentLevels = (delta: number) => {
+          updateElement({
+            itemLevels: currentLevels.map((lv) => Math.max(0, Math.min(4, lv + delta))),
+          } as any);
+        };
+
+        const setSingleItemIndent = (itemIdx: number, nextLvl: number) => {
+          const next = [...currentLevels];
+          next[itemIdx] = Math.max(0, Math.min(4, Math.floor(nextLvl)));
+          updateElement({ itemLevels: next } as any);
+        };
+
+        return (
+          <div className="univer-pdf-inspector-section" data-testid="pdf-list-inspector-section">
+            <div className="univer-pdf-inspector-heading">项目列表配置</div>
+            <label className="univer-pdf-form-row">
+              <span>列表样式</span>
+              <select
+                data-testid="pdf-list-style-select"
+                value={isChecklistActive ? 'check' : isOrderedActive ? 'ordered' : 'bullet'}
+                onChange={(e) => {
+                  const nextType = e.target.value as 'bullet' | 'ordered' | 'check';
+                  const syncedPreset: PdfListPresetId =
+                    nextType === 'ordered'
+                      ? isPdfListPresetOrdered(activePreset)
+                        ? activePreset
+                        : PdfListPresetId.numberedDecimal
+                      : nextType === 'check'
+                        ? PdfListPresetId.CHECKLIST
+                        : !isPdfListPresetOrdered(activePreset) &&
+                            activePreset !== PdfListPresetId.CHECKLIST
+                          ? activePreset
+                          : PdfListPresetId.bulletDisc;
+                  updateElement({
+                    listType: nextType,
+                    listPreset: syncedPreset,
+                    presetId: syncedPreset,
+                  } as any);
+                }}
+              >
+                <option value="bullet">圆点/符号无序列表 (bullet)</option>
+                <option value="ordered">1. 数字/字母有序列表 (ordered)</option>
+                <option value="check">勾选清单列表 (checklist)</option>
+              </select>
+            </label>
+
+            <label className="univer-pdf-form-col">
+              <span>列表编号/符号样式</span>
+              <select
+                data-testid="pdf-list-preset-select"
+                value={activePreset}
+                onChange={(e) => {
+                  const nextPreset = e.target.value as PdfListPresetId;
+                  const nextType: 'bullet' | 'ordered' | 'check' = isPdfListPresetOrdered(nextPreset)
+                    ? 'ordered'
+                    : nextPreset === PdfListPresetId.CHECKLIST
+                      ? 'check'
+                      : 'bullet';
+                  updateElement({
+                    listType: nextType,
+                    listPreset: nextPreset,
+                    presetId: nextPreset,
+                  } as any);
+                }}
+              >
+                <optgroup label="无序符号样式 (6 种)">
+                  {bulletPresets.map((spec) => (
+                    <option key={spec.id} value={spec.id}>
+                      {spec.labelZh}
+                    </option>
+                  ))}
+                </optgroup>
+                <optgroup label="有序编号样式 (6 种)">
+                  {orderedPresets.map((spec) => (
+                    <option key={spec.id} value={spec.id}>
+                      {spec.labelZh}
+                    </option>
+                  ))}
+                </optgroup>
+                <optgroup label="任务清单">
+                  <option value={PdfListPresetId.CHECKLIST}>[x] 任务勾选清单 (checklist)</option>
+                </optgroup>
+              </select>
+            </label>
+
+            <div className="univer-pdf-grid-2">
+              <label className="univer-pdf-form-col">
+                <span>起始编号</span>
+                <input
+                  data-testid="pdf-list-start-number-input"
+                  type="number"
+                  min={1}
+                  max={999}
+                  disabled={!isOrderedActive}
+                  value={Math.max(1, Math.min(999, Math.floor(element.startNumber ?? 1)))}
+                  onChange={(e) => {
+                    const nextStart = Math.max(
+                      1,
+                      Math.min(999, Math.floor(Number(e.target.value) || 1))
+                    );
+                    updateElement({ startNumber: nextStart } as any);
+                  }}
+                />
+              </label>
+              <div className="univer-pdf-form-col">
+                <span>缩进层级 (0-4)</span>
+                <div style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
+                  <select
+                    data-testid="pdf-list-default-indent-select"
+                    value={defaultIndentLevel}
+                    onChange={(e) => setAllIndentLevels(Number(e.target.value) || 0)}
+                    style={{ flex: 1 }}
+                  >
+                    {[0, 1, 2, 3, 4].map((lv) => (
+                      <option key={lv} value={lv}>
+                        层级 {lv}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    data-testid="pdf-list-batch-outdent-btn"
+                    className="univer-pdf-mini-btn"
+                    title="全部减少缩进"
+                    onClick={() => shiftAllIndentLevels(-1)}
+                  >
+                    {'<'}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="pdf-list-batch-indent-btn"
+                    className="univer-pdf-mini-btn"
+                    title="全部增加缩进"
+                    onClick={() => shiftAllIndentLevels(1)}
+                  >
+                    {'>'}
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {element.items.length > 0 && (
+              <div
+                data-testid="pdf-list-item-indent-controls"
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 4,
+                  padding: '5px 6px',
+                  background: '#F9FAFB',
+                  border: '1px solid #E3E5EA',
+                  borderRadius: 5,
+                  maxHeight: 150,
+                  overflowY: 'auto',
+                }}
+              >
+                {element.items.map((it, idx) => {
+                  const rowInfo = formattedPreviewRows[idx];
+                  const lvl = currentLevels[idx] ?? 0;
+                  return (
+                    <div
+                      key={idx}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 4,
+                        fontSize: 11,
+                      }}
+                    >
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 4,
+                          minWidth: 0,
+                          flex: 1,
+                          paddingLeft: lvl * 8,
+                        }}
+                      >
+                        {isChecklistActive && (
+                          <input
+                            type="checkbox"
+                            data-testid={`pdf-list-item-check-${idx}`}
+                            checked={currentChecked[idx] !== false}
+                            onChange={(e) => {
+                              const nextCk = [...currentChecked];
+                              nextCk[idx] = e.target.checked;
+                              updateElement({ itemChecked: nextCk } as any);
+                            }}
+                          />
+                        )}
+                        <span style={{ fontWeight: 600, color: '#2C53F1', flexShrink: 0 }}>
+                          {rowInfo?.marker ?? '\u2022'}
+                        </span>
+                        <span
+                          style={{
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                            color: '#31363F',
+                          }}
+                        >
+                          {it || `项目 ${idx + 1}`}
+                        </span>
+                      </div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 3, flexShrink: 0 }}>
+                        <span
+                          data-testid={`pdf-list-item-level-${idx}`}
+                          style={{ fontSize: 10, color: '#64748B', minWidth: 18, textAlign: 'center' }}
+                        >
+                          L{lvl}
+                        </span>
+                        <button
+                          type="button"
+                          data-testid={`pdf-list-item-outdent-${idx}`}
+                          className="univer-pdf-mini-btn"
+                          style={{ padding: '1px 5px', fontSize: 10.5 }}
+                          disabled={lvl <= 0}
+                          onClick={() => setSingleItemIndent(idx, lvl - 1)}
+                        >
+                          -
+                        </button>
+                        <button
+                          type="button"
+                          data-testid={`pdf-list-item-indent-${idx}`}
+                          className="univer-pdf-mini-btn"
+                          style={{ padding: '1px 5px', fontSize: 10.5 }}
+                          disabled={lvl >= 4}
+                          onClick={() => setSingleItemIndent(idx, lvl + 1)}
+                        >
+                          +
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            <label className="univer-pdf-form-col">
+              <span>列表项（每行一条）</span>
+              <textarea
+                rows={4}
+                value={element.items.join('\n')}
+                onChange={(e) => {
+                  const nextItems = e.target.value.split('\n');
+                  const nextLevels = nextItems.map((_, i) => currentLevels[i] ?? 0);
+                  const nextChecked = isChecklistActive
+                    ? nextItems.map((_, i) => currentChecked[i] ?? true)
+                    : element.itemChecked;
+                  updateElement({
+                    items: nextItems,
+                    itemLevels: nextLevels,
+                    ...(nextChecked ? { itemChecked: nextChecked } : {}),
+                  } as any);
+                }}
+              />
+            </label>
+          </div>
+        );
+      })()}
 
       {/* STAMP Inspector */}
       {element.type === PdfElementType.STAMP && (
@@ -3650,237 +3921,493 @@ export const PdfInspectorPanel: React.FC = () => {
       )}
 
       {/* TABLE Inspector */}
-      {element.type === PdfElementType.TABLE && (
-        <div className="univer-pdf-inspector-section">
-          <div className="univer-pdf-inspector-heading">票据明细汇总与斑马纹</div>
-          <label className="univer-pdf-checkbox-row">
-            <input
-              type="checkbox"
-              checked={element.showHead !== false}
-              onChange={(e) => updateElement({ showHead: e.target.checked } as any)}
-            />
-            <span>显示表头行 (showHead)</span>
-          </label>
-          <label className="univer-pdf-form-row">
-            <span>边框线型</span>
-            <select
-              value={element.borderStyle ?? 'solid'}
-              onChange={(e) =>
-                updateElement({
-                  borderStyle: e.target.value as 'solid' | 'dashed' | 'dotted',
-                } as any)
-              }
-            >
-              <option value="solid">实线边框 (solid)</option>
-              <option value="dashed">虚线边框 (dashed)</option>
-              <option value="dotted">点线边框 (dotted)</option>
-            </select>
-          </label>
-          {features.tableTotals && (
-            <>
-              <label className="univer-pdf-checkbox-row">
-                <input
-                  type="checkbox"
-                  checked={Boolean(element.showPageSubtotal)}
-                  onChange={(e) => updateElement({ showPageSubtotal: e.target.checked } as any)}
-                />
-                <span>启用本页小计 (showPageSubtotal)</span>
-              </label>
-              {element.showPageSubtotal && (
-                <label className="univer-pdf-form-row">
-                  <span>小计标签</span>
-                  <input
-                    type="text"
-                    placeholder="本页小计"
-                    value={element.pageSubtotalLabel ?? '本页小计'}
-                    onChange={(e) => updateElement({ pageSubtotalLabel: e.target.value } as any)}
-                  />
-                </label>
-              )}
-              <label className="univer-pdf-checkbox-row">
-                <input
-                  type="checkbox"
-                  checked={Boolean(element.showGrandTotal)}
-                  onChange={(e) => updateElement({ showGrandTotal: e.target.checked } as any)}
-                />
-                <span>启用末尾总计 (showGrandTotal)</span>
-              </label>
-              {element.showGrandTotal && (
-                <label className="univer-pdf-form-row">
-                  <span>总计标签</span>
-                  <input
-                    type="text"
-                    placeholder="总计"
-                    value={element.grandTotalLabel ?? '总计'}
-                    onChange={(e) => updateElement({ grandTotalLabel: e.target.value } as any)}
-                  />
-                </label>
-              )}
-            </>
-          )}
-          <label className="univer-pdf-form-row">
-            <span>斑马纹颜色</span>
-            <div style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
-              <input
-                type="color"
-                value={element.zebraStripeColor || element.stripedColor || '#F9FAFB'}
-                onChange={(e) =>
-                  updateElement({ zebraStripeColor: e.target.value, stripedColor: e.target.value } as any)
-                }
-              />
-              <button
-                type="button"
-                className="univer-pdf-mini-btn"
-                onClick={() => updateElement({ zebraStripeColor: '', stripedColor: '' } as any)}
-              >
-                无斑马纹
-              </button>
-            </div>
-          </label>
+      {element.type === PdfElementType.TABLE && (() => {
+        const themeGroups = groupPdfTableThemePresets(true);
+        const extractedTheme = extractPdfTableThemeFromElement(element);
+        const activeThemeId = extractedTheme.themeId ?? '';
+        const activeThemeOptions = extractedTheme.themeOptions;
+        const resolvedTheme = resolvePdfTableThemeStyle(
+          extractedTheme.themeId,
+          activeThemeOptions
+        );
+        const activeFamilyGroup =
+          extractedTheme.preset?.group ?? themeGroups[2]?.group ?? 'blue';
+        const activeFamily =
+          themeGroups.find((g) => g.group === activeFamilyGroup) ?? themeGroups[0];
 
-          <div className="univer-pdf-inspector-heading" style={{ marginTop: 6 }}>
-            <span>{features.dynamicTable || features.datasetBinding ? '动态表格列配置' : '表格列配置'}</span>
-            <button
-              type="button"
-              className="univer-pdf-mini-btn is-soft-primary"
-              onClick={() => {
-                const nextCols: IPdfTableColumn[] = [
-                  ...element.columns,
-                  {
-                    id: `col-${generateRandomId(4)}`,
-                    header: `新列 ${element.columns.length + 1}`,
-                    field: `col${element.columns.length + 1}`,
-                    widthRatio: 1,
-                    align: 'left',
-                    format: 'text',
-                    summaryType: 'none',
-                  },
-                ];
-                updateElement({ columns: nextCols } as any);
+        const applyThemeChange = (
+          nextThemeId: string | null,
+          optPatch?: Partial<IPdfTableThemeOptions>
+        ) => {
+          const nextOpts = optPatch
+            ? { ...activeThemeOptions, ...optPatch }
+            : undefined;
+          updateElement(buildPdfTableThemePatch(element, nextThemeId, nextOpts) as any);
+        };
+
+        const themeOptionItems: ReadonlyArray<{
+          key: keyof IPdfTableThemeOptions;
+          label: string;
+        }> = [
+          { key: 'firstRow', label: '标题首行' },
+          { key: 'lastRow', label: '汇总末行' },
+          { key: 'bandedRows', label: '斑马纹行' },
+          { key: 'bandedColumns', label: '斑马纹列' },
+          { key: 'firstColumn', label: '强调首列' },
+          { key: 'lastColumn', label: '强调末列' },
+        ];
+
+        return (
+          <div className="univer-pdf-inspector-section" data-testid="pdf-table-theme-section">
+            <div className="univer-pdf-inspector-heading">表格主题样式 (64+ Univer 预设)</div>
+
+            <label className="univer-pdf-form-col">
+              <span>表格主题样式</span>
+              <select
+                data-testid="pdf-table-theme-select"
+                value={activeThemeId}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  applyThemeChange(val ? val : null);
+                }}
+              >
+                <option value="">自定义样式 (Custom)</option>
+                {themeGroups.map((fam) => (
+                  <optgroup key={fam.group} label={`${fam.labelZh} (${fam.presets.length})`}>
+                    {fam.presets.map((preset) => (
+                      <option key={preset.id} value={preset.id}>
+                        {preset.name} ({preset.id})
+                      </option>
+                    ))}
+                  </optgroup>
+                ))}
+              </select>
+            </label>
+
+            {/* Color Family Quick Swatches + Active Family Variant Preview Chips */}
+            <div
+              data-testid="pdf-table-theme-swatches"
+              style={{ display: 'flex', flexDirection: 'column', gap: 6 }}
+            >
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                {themeGroups.map((fam) => {
+                  const repPreset =
+                    fam.presets.find((p) => p.id.endsWith('HeaderAccent')) ?? fam.presets[0];
+                  const isFamActive = fam.group === activeFamily?.group;
+                  return (
+                    <button
+                      key={fam.group}
+                      type="button"
+                      data-testid={`pdf-table-family-chip-${fam.group}`}
+                      title={fam.labelZh}
+                      onClick={() => repPreset && applyThemeChange(repPreset.id)}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 4,
+                        padding: '2px 6px',
+                        fontSize: 10.5,
+                        borderRadius: 4,
+                        cursor: 'pointer',
+                        background: isFamActive ? '#EFF6FF' : '#FFFFFF',
+                        border: isFamActive ? '1.5px solid #2563EB' : '1px solid #D5D8DF',
+                        color: '#1E293B',
+                      }}
+                    >
+                      <span
+                        style={{
+                          width: 10,
+                          height: 10,
+                          borderRadius: 2,
+                          background: fam.accentColor,
+                          border: '1px solid rgba(15,23,42,0.18)',
+                          display: 'inline-block',
+                        }}
+                      />
+                      <span>{fam.labelEn}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {activeFamily && (
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(4, 1fr)',
+                    gap: 4,
+                  }}
+                >
+                  {activeFamily.presets
+                    .filter((p) => p.id.startsWith('univer'))
+                    .map((preset) => {
+                      const isSelected = preset.id === activeThemeId;
+                      const shortVariant = preset.name.replace(/^[A-Za-z]+\s+/, '');
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          data-testid={`pdf-table-theme-chip-${preset.id}`}
+                          title={`${preset.name} (${preset.id})`}
+                          onClick={() => applyThemeChange(preset.id)}
+                          style={{
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: 2,
+                            padding: 3,
+                            borderRadius: 4,
+                            cursor: 'pointer',
+                            background: isSelected ? '#EFF6FF' : '#FFFFFF',
+                            border: isSelected ? '1.5px solid #2563EB' : '1px solid #E3E5EA',
+                          }}
+                        >
+                          <div
+                            style={{
+                              width: '100%',
+                              height: 16,
+                              borderRadius: 2,
+                              overflow: 'hidden',
+                              border: `1px solid ${preset.borderColor}`,
+                              display: 'flex',
+                              flexDirection: 'column',
+                            }}
+                          >
+                            <div
+                              style={{
+                                height: 6,
+                                background: preset.headerBackgroundColor,
+                                borderBottom: `1px solid ${preset.borderColor}`,
+                              }}
+                            />
+                            <div style={{ height: 5, background: '#FFFFFF' }} />
+                            <div
+                              style={{
+                                height: 5,
+                                background:
+                                  preset.zebraStripeColor ??
+                                  preset.firstColumnBackgroundColor ??
+                                  '#FFFFFF',
+                              }}
+                            />
+                          </div>
+                          <span
+                            style={{
+                              fontSize: 9.5,
+                              color: '#334155',
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap',
+                              width: '100%',
+                              textAlign: 'center',
+                            }}
+                          >
+                            {shortVariant}
+                          </span>
+                        </button>
+                      );
+                    })}
+                </div>
+              )}
+            </div>
+
+            {/* 6 Table Theme Option Toggles */}
+            <div
+              data-testid="pdf-table-theme-options"
+              style={{
+                display: 'grid',
+                gridTemplateColumns: '1fr 1fr',
+                gap: '4px 8px',
+                padding: '6px 8px',
+                background: '#F9FAFB',
+                border: '1px solid #E3E5EA',
+                borderRadius: 5,
               }}
             >
-              + 添加列
-            </button>
-          </div>
+              {themeOptionItems.map((opt) => (
+                <label key={opt.key} className="univer-pdf-checkbox-row" style={{ fontSize: 11.5 }}>
+                  <input
+                    type="checkbox"
+                    data-testid={`pdf-table-theme-opt-${opt.key}`}
+                    checked={Boolean(activeThemeOptions[opt.key])}
+                    onChange={(e) =>
+                      applyThemeChange(extractedTheme.themeId, {
+                        [opt.key]: e.target.checked,
+                      })
+                    }
+                  />
+                  <span>{opt.label}</span>
+                </label>
+              ))}
+            </div>
 
-          {element.columns.map((col, idx) => (
-            <div
-              key={col.id || idx}
-              style={{ display: 'flex', flexDirection: 'column', gap: 4, paddingBottom: 6, borderBottom: '1px dashed #E3E5EA' }}
-            >
-              <div className="univer-pdf-col-editor">
+            <div className="univer-pdf-inspector-heading" style={{ marginTop: 4 }}>
+              票据明细汇总与斑马纹
+            </div>
+            <label className="univer-pdf-checkbox-row">
+              <input
+                type="checkbox"
+                checked={element.showHead !== false}
+                onChange={(e) => updateElement({ showHead: e.target.checked } as any)}
+              />
+              <span>显示表头行 (showHead)</span>
+            </label>
+            <label className="univer-pdf-form-row">
+              <span>边框线型</span>
+              <select
+                value={element.borderStyle ?? 'solid'}
+                onChange={(e) =>
+                  updateElement({
+                    borderStyle: e.target.value as 'solid' | 'dashed' | 'dotted',
+                  } as any)
+                }
+              >
+                <option value="solid">实线边框 (solid)</option>
+                <option value="dashed">虚线边框 (dashed)</option>
+                <option value="dotted">点线边框 (dotted)</option>
+              </select>
+            </label>
+            {features.tableTotals && (
+              <>
+                <label className="univer-pdf-checkbox-row">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(element.showPageSubtotal)}
+                    onChange={(e) => updateElement({ showPageSubtotal: e.target.checked } as any)}
+                  />
+                  <span>启用本页小计 (showPageSubtotal)</span>
+                </label>
+                {element.showPageSubtotal && (
+                  <label className="univer-pdf-form-row">
+                    <span>小计标签</span>
+                    <input
+                      type="text"
+                      placeholder="本页小计"
+                      value={element.pageSubtotalLabel ?? '本页小计'}
+                      onChange={(e) => updateElement({ pageSubtotalLabel: e.target.value } as any)}
+                    />
+                  </label>
+                )}
+                <label className="univer-pdf-checkbox-row">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(element.showGrandTotal)}
+                    onChange={(e) => updateElement({ showGrandTotal: e.target.checked } as any)}
+                  />
+                  <span>启用末尾总计 (showGrandTotal)</span>
+                </label>
+                {element.showGrandTotal && (
+                  <label className="univer-pdf-form-row">
+                    <span>总计标签</span>
+                    <input
+                      type="text"
+                      placeholder="总计"
+                      value={element.grandTotalLabel ?? '总计'}
+                      onChange={(e) => updateElement({ grandTotalLabel: e.target.value } as any)}
+                    />
+                  </label>
+                )}
+              </>
+            )}
+            <div className="univer-pdf-grid-2">
+              <label className="univer-pdf-form-row">
+                <span>表头底色</span>
                 <input
-                  type="text"
-                  placeholder="表头"
-                  value={col.header}
-                  onChange={(e) => {
-                    const next = [...element.columns];
-                    next[idx] = { ...col, header: e.target.value };
-                    updateElement({ columns: next } as any);
-                  }}
+                  type="color"
+                  data-testid="pdf-table-head-bg-input"
+                  value={element.headerStyle?.backgroundColor || resolvedTheme.headBgColor || '#F9FAFB'}
+                  onChange={(e) =>
+                    updateElement({
+                      headerStyle: {
+                        ...(element.headerStyle ?? {}),
+                        backgroundColor: e.target.value,
+                      },
+                    } as any)
+                  }
                 />
-                {(features.dynamicTable || features.datasetBinding) && (
+              </label>
+              <label className="univer-pdf-form-row">
+                <span>边框颜色</span>
+                <input
+                  type="color"
+                  data-testid="pdf-table-border-color-input"
+                  value={element.borderColor || resolvedTheme.borderColor || '#E3E5EA'}
+                  onChange={(e) => updateElement({ borderColor: e.target.value } as any)}
+                />
+              </label>
+            </div>
+            <label className="univer-pdf-form-row">
+              <span>斑马纹颜色</span>
+              <div style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
+                <input
+                  type="color"
+                  data-testid="pdf-table-stripe-bg-input"
+                  value={
+                    element.zebraStripeColor ||
+                    element.stripedColor ||
+                    resolvedTheme.stripeBgColor ||
+                    '#F9FAFB'
+                  }
+                  onChange={(e) =>
+                    updateElement({
+                      zebraStripeColor: e.target.value,
+                      stripedColor: e.target.value,
+                    } as any)
+                  }
+                />
+                <button
+                  type="button"
+                  className="univer-pdf-mini-btn"
+                  onClick={() => updateElement({ zebraStripeColor: '', stripedColor: '' } as any)}
+                >
+                  无斑马纹
+                </button>
+              </div>
+            </label>
+
+            <div className="univer-pdf-inspector-heading" style={{ marginTop: 6 }}>
+              <span>{features.dynamicTable || features.datasetBinding ? '动态表格列配置' : '表格列配置'}</span>
+              <button
+                type="button"
+                className="univer-pdf-mini-btn is-soft-primary"
+                onClick={() => {
+                  const nextCols: IPdfTableColumn[] = [
+                    ...element.columns,
+                    {
+                      id: `col-${generateRandomId(4)}`,
+                      header: `新列 ${element.columns.length + 1}`,
+                      field: `col${element.columns.length + 1}`,
+                      widthRatio: 1,
+                      align: 'left',
+                      format: 'text',
+                      summaryType: 'none',
+                    },
+                  ];
+                  updateElement({ columns: nextCols } as any);
+                }}
+              >
+                + 添加列
+              </button>
+            </div>
+
+            {element.columns.map((col, idx) => (
+              <div
+                key={col.id || idx}
+                style={{ display: 'flex', flexDirection: 'column', gap: 4, paddingBottom: 6, borderBottom: '1px dashed #E3E5EA' }}
+              >
+                <div className="univer-pdf-col-editor">
                   <input
                     type="text"
-                    placeholder="field"
-                    value={col.field}
+                    placeholder="表头"
+                    value={col.header}
                     onChange={(e) => {
                       const next = [...element.columns];
-                      next[idx] = { ...col, field: e.target.value };
+                      next[idx] = { ...col, header: e.target.value };
                       updateElement({ columns: next } as any);
                     }}
                   />
-                )}
-                <input
-                  type="number"
-                  min={0.5}
-                  step={0.5}
-                  title="列宽权重"
-                  style={{ width: 46 }}
-                  value={col.widthRatio}
-                  onChange={(e) => {
-                    const next = [...element.columns];
-                    next[idx] = { ...col, widthRatio: Math.max(0.5, Number(e.target.value) || 1) };
-                    updateElement({ columns: next } as any);
-                  }}
-                />
-                {element.columns.length > 1 && (
-                  <button
-                    type="button"
-                    className="univer-pdf-mini-btn is-danger"
-                    onClick={() => {
-                      const next = element.columns.filter((_, i) => i !== idx);
+                  {(features.dynamicTable || features.datasetBinding) && (
+                    <input
+                      type="text"
+                      placeholder="field"
+                      value={col.field}
+                      onChange={(e) => {
+                        const next = [...element.columns];
+                        next[idx] = { ...col, field: e.target.value };
+                        updateElement({ columns: next } as any);
+                      }}
+                    />
+                  )}
+                  <input
+                    type="number"
+                    min={0.5}
+                    step={0.5}
+                    title="列宽权重"
+                    style={{ width: 46 }}
+                    value={col.widthRatio}
+                    onChange={(e) => {
+                      const next = [...element.columns];
+                      next[idx] = { ...col, widthRatio: Math.max(0.5, Number(e.target.value) || 1) };
                       updateElement({ columns: next } as any);
                     }}
+                  />
+                  {element.columns.length > 1 && (
+                    <button
+                      type="button"
+                      className="univer-pdf-mini-btn is-danger"
+                      onClick={() => {
+                        const next = element.columns.filter((_, i) => i !== idx);
+                        updateElement({ columns: next } as any);
+                      }}
+                    >
+                      {'\u00D7'}
+                    </button>
+                  )}
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4 }}>
+                  <select
+                    title="水平对齐"
+                    value={col.align ?? 'left'}
+                    onChange={(e) => {
+                      const next = [...element.columns];
+                      next[idx] = { ...col, align: e.target.value as any };
+                      updateElement({ columns: next } as any);
+                    }}
+                    style={{ fontSize: 10.5 }}
                   >
-                    ×
-                  </button>
-                )}
+                    <option value="left">居左</option>
+                    <option value="center">居中</option>
+                    <option value="right">居右</option>
+                  </select>
+                  <select
+                    title="垂直对齐"
+                    value={col.verticalAlign ?? 'middle'}
+                    onChange={(e) => {
+                      const next = [...element.columns];
+                      next[idx] = { ...col, verticalAlign: e.target.value as any };
+                      updateElement({ columns: next } as any);
+                    }}
+                    style={{ fontSize: 10.5 }}
+                  >
+                    <option value="top">顶对齐</option>
+                    <option value="middle">垂直居中</option>
+                    <option value="bottom">底对齐</option>
+                  </select>
+                  <select
+                    title="数据格式"
+                    value={col.format ?? 'text'}
+                    onChange={(e) => {
+                      const next = [...element.columns];
+                      next[idx] = { ...col, format: e.target.value as any };
+                      updateElement({ columns: next } as any);
+                    }}
+                    style={{ fontSize: 10.5 }}
+                  >
+                    <option value="text">文本</option>
+                    <option value="number">千分位数字</option>
+                    <option value="currency">货币 ({'\u00A5'})</option>
+                    <option value="percent">百分比 (%)</option>
+                  </select>
+                  <select
+                    title="汇总统计"
+                    value={col.summaryType ?? 'none'}
+                    onChange={(e) => {
+                      const next = [...element.columns];
+                      next[idx] = { ...col, summaryType: e.target.value as any };
+                      updateElement({ columns: next } as any);
+                    }}
+                    style={{ fontSize: 10.5 }}
+                  >
+                    <option value="none">不汇总</option>
+                    <option value="sum">求和 (Sum)</option>
+                    <option value="avg">均值 (Avg)</option>
+                    <option value="count">计数 (Count)</option>
+                  </select>
+                </div>
               </div>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4 }}>
-                <select
-                  title="水平对齐"
-                  value={col.align ?? 'left'}
-                  onChange={(e) => {
-                    const next = [...element.columns];
-                    next[idx] = { ...col, align: e.target.value as any };
-                    updateElement({ columns: next } as any);
-                  }}
-                  style={{ fontSize: 10.5 }}
-                >
-                  <option value="left">居左</option>
-                  <option value="center">居中</option>
-                  <option value="right">居右</option>
-                </select>
-                <select
-                  title="垂直对齐"
-                  value={col.verticalAlign ?? 'middle'}
-                  onChange={(e) => {
-                    const next = [...element.columns];
-                    next[idx] = { ...col, verticalAlign: e.target.value as any };
-                    updateElement({ columns: next } as any);
-                  }}
-                  style={{ fontSize: 10.5 }}
-                >
-                  <option value="top">顶对齐</option>
-                  <option value="middle">垂直居中</option>
-                  <option value="bottom">底对齐</option>
-                </select>
-                <select
-                  title="数据格式"
-                  value={col.format ?? 'text'}
-                  onChange={(e) => {
-                    const next = [...element.columns];
-                    next[idx] = { ...col, format: e.target.value as any };
-                    updateElement({ columns: next } as any);
-                  }}
-                  style={{ fontSize: 10.5 }}
-                >
-                  <option value="text">文本</option>
-                  <option value="number">千分位数字</option>
-                  <option value="currency">货币 (¥)</option>
-                  <option value="percent">百分比 (%)</option>
-                </select>
-                <select
-                  title="汇总统计"
-                  value={col.summaryType ?? 'none'}
-                  onChange={(e) => {
-                    const next = [...element.columns];
-                    next[idx] = { ...col, summaryType: e.target.value as any };
-                    updateElement({ columns: next } as any);
-                  }}
-                  style={{ fontSize: 10.5 }}
-                >
-                  <option value="none">不汇总</option>
-                  <option value="sum">求和 (Sum)</option>
-                  <option value="avg">均值 (Avg)</option>
-                  <option value="count">计数 (Count)</option>
-                </select>
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
+            ))}
+          </div>
+        );
+      })()}
     </div>
   );
 };

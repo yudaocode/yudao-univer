@@ -46,6 +46,7 @@ import {
   type BoardTableDiagramPreset,
   BoardUMLClassRelationType,
   type BoardUnitModel,
+  captureBoardScreenshot,
   CastBoardSessionVoteCommand,
   computeBoardBounds,
   computeBoardConnectorPath,
@@ -81,6 +82,7 @@ import {
   type IBoardData,
   type IBoardElement,
   type IBoardElementDescriptor,
+  type IBoardElementFindResult,
   type IBoardElementGeometry,
   type IBoardElementLayoutInfo,
   type IBoardElementTransform,
@@ -98,6 +100,9 @@ import {
   type IBoardLayoutPlanAction,
   type IBoardMindmapElement,
   type IBoardProConnectorEndpoint,
+  type IBoardRenderedLayoutInspectionOptions,
+  type IBoardScreenshotOptions,
+  type IBoardScreenshotResult,
   IBoardSelectionService,
   type IBoardSettings,
   type IBoardShapeData,
@@ -107,6 +112,7 @@ import {
   type IBoardThemeData,
   type IBoardUnitData,
   type IBoardViewport,
+  type IBoardViewportPoint,
   type IBoardVotingLeaderboardEntry,
   type ICreateBoardContainerElementOptions,
   type ICreateBoardSwimlaneElementOptions,
@@ -124,8 +130,11 @@ import {
   InsertBoardResourceCommand,
   isContainerLikeElement,
   LayoutBoardMindmapCommand,
+  normalizeBoardSearchText,
   normalizeConnectorLabel,
   ReplaceBoardSnapshotCommand,
+  resolveContainerAtPoint as resolveBoardContainerAtPoint,
+  resolveDropTargetAtPoint as resolveBoardDropTargetAtPoint,
   RevealPrivateBrainstormCommand,
   SetBoardFrameConcealedCommand,
   SetBoardFramePresenterNotesCommand,
@@ -411,18 +420,40 @@ export class FBoard extends FBase {
   findElementsByText(
     query: string | RegExp,
     options?: { caseSensitive?: boolean; includeHidden?: boolean }
-  ): IBoardElement[] {
+  ): IBoardElementFindResult[] {
+    if (typeof query === 'string' && normalizeBoardSearchText(query).length === 0) {
+      return [];
+    }
     const regex =
       query instanceof RegExp
-        ? query
+        ? new RegExp(query.source, query.flags.replace(/g/g, ''))
         : new RegExp(
-            query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'),
+            normalizeBoardSearchText(query).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'),
             options?.caseSensitive ? '' : 'i'
           );
-    return this.findElements({
-      text: regex,
-      includeHidden: options?.includeHidden ?? true,
-    });
+    const activePageId = this.getActivePageId();
+    const results: IBoardElementFindResult[] = [];
+    for (const el of this._model.getElementsOrdered()) {
+      if (!(options?.includeHidden ?? false) && el.hidden) continue;
+      const normalized = normalizeBoardSearchText(extractElementPlainText(el));
+      if (!normalized) continue;
+      const match = regex.exec(normalized);
+      if (!match) continue;
+      const bounds = this.getElementBounds(el.id) ?? toProRect(el.x, el.y, el.width, el.height);
+      results.push({
+        id: el.id,
+        elementId: el.id,
+        pageId: activePageId,
+        type: el.type,
+        text: normalized,
+        matchedText: match[0],
+        matchIndex: match.index,
+        ...(el.name ? { name: el.name } : {}),
+        bounds,
+        element: Tools.deepClone(el),
+      });
+    }
+    return results;
   }
 
   describeElement(elementId: string): IBoardElementDescriptor | null {
@@ -1500,8 +1531,35 @@ export class FBoard extends FBase {
     };
   }
 
-  analyzeRenderedLayout(elementIds?: readonly string[]): IBoardLayoutAnalysis {
-    return this.analyzeModelLayout(elementIds);
+  analyzeRenderedLayout(
+    focusPaddingOrElementIds?: number | readonly string[],
+    inspection?: IBoardRenderedLayoutInspectionOptions
+  ): IBoardLayoutAnalysis | false {
+    const snap = this._model.getSnapshot();
+    const activePageId = this.getActivePageId();
+    if (!snap.pages || !snap.pages[activePageId]) {
+      return false;
+    }
+    const elementIds = Array.isArray(focusPaddingOrElementIds)
+      ? focusPaddingOrElementIds
+      : inspection?.elementIds;
+    const focusPadding =
+      typeof focusPaddingOrElementIds === 'number' ? focusPaddingOrElementIds : 0;
+    const base = this.analyzeModelLayout(elementIds);
+    const boundingRect =
+      base.boundingRect && focusPadding !== 0
+        ? toProRect(
+            base.boundingRect.left - focusPadding,
+            base.boundingRect.top - focusPadding,
+            Math.max(1, base.boundingRect.width + focusPadding * 2),
+            Math.max(1, base.boundingRect.height + focusPadding * 2)
+          )
+        : base.boundingRect;
+    return {
+      ...base,
+      boundingRect,
+      rendered: false,
+    };
   }
 
   analyzeLayout(elementIds?: readonly string[]): IBoardLayoutAnalysis {
@@ -1616,21 +1674,23 @@ export class FBoard extends FBase {
     elementIds?: readonly string[];
     frameId?: string;
     padding?: number;
-  }): IBoardProRect {
+  }): IBoardProRect & { ok: true; bounds: IBoardProRect } {
     const pad = options?.padding ?? 24;
     if (options?.elementIds && options.elementIds.length > 0) {
       const rect = this.getElementsBoundingRectByIds(options.elementIds);
       if (rect) {
-        return toProRect(
+        const resolved = toProRect(
           rect.left - pad,
           rect.top - pad,
           rect.width + pad * 2,
           rect.height + pad * 2
         );
+        return { ...resolved, ok: true, bounds: resolved };
       }
     }
     const b = computeBoardBounds(this._model.save(), options?.frameId, pad);
-    return toProRect(b.x, b.y, b.width, b.height);
+    const resolved = toProRect(b.x, b.y, b.width, b.height);
+    return { ...resolved, ok: true, bounds: resolved };
   }
 
   // ==========================================================================
@@ -2897,76 +2957,17 @@ export class FBoard extends FBase {
 
   resolveContainerAtPoint(
     point: { x: number; y: number },
-    options?: { excludeIds?: readonly string[] }
+    options?: { excludeIds?: readonly string[]; onlySpatialContainers?: boolean }
   ): IBoardElement | null {
-    const exclude = new Set(options?.excludeIds ?? []);
-    const ordered = this._model.getElementsOrdered();
-    // Top-most (deepest) container containing `point`
-    for (let i = ordered.length - 1; i >= 0; i -= 1) {
-      const el = ordered[i];
-      if (!isContainerLikeElement(el) || el.hidden || exclude.has(el.id)) continue;
-      if (
-        point.x >= el.x &&
-        point.x <= el.x + el.width &&
-        point.y >= el.y &&
-        point.y <= el.y + el.height
-      ) {
-        return Tools.deepClone(el);
-      }
-    }
-    return null;
+    const found = resolveBoardContainerAtPoint(this._model.getSnapshot(), point, options);
+    return found ? Tools.deepClone(found) : null;
   }
 
   resolveDropTargetAtPoint(
     point: { x: number; y: number },
-    options?: { draggedElementIds?: readonly string[] }
+    options?: { draggedElementIds?: readonly string[]; onlySpatialContainers?: boolean }
   ): { containerId: string; laneId?: string } | null {
-    const exclude = new Set<string>();
-    for (const did of options?.draggedElementIds ?? []) {
-      exclude.add(did);
-      for (const desc of this._model.getContainerDescendantIds(did)) {
-        exclude.add(desc);
-      }
-    }
-    const container = this.resolveContainerAtPoint(point, { excludeIds: Array.from(exclude) });
-    if (!container) return null;
-
-    if (
-      container.type === 'container' &&
-      container.containerData?.kind === BoardContainerKind.Swimlane &&
-      container.containerData.swimlane
-    ) {
-      const sw = container.containerData.swimlane;
-      const headerH = sw.headerSize ?? container.containerData.headerSize ?? 40;
-      const collapsedSize = sw.collapsedLaneSize ?? 36;
-      const lanes = [...sw.lanes].sort((a, b) => a.order - b.order);
-      const totalSpan = Math.max(
-        1,
-        lanes.reduce((s, l) => s + (l.collapsed ? collapsedSize : l.size), 0)
-      );
-      if (sw.orientation === 'vertical') {
-        let cursorX = container.x;
-        for (const lane of lanes) {
-          const w = ((lane.collapsed ? collapsedSize : lane.size) / totalSpan) * container.width;
-          if (point.x >= cursorX && point.x <= cursorX + w) {
-            return { containerId: container.id, laneId: lane.id };
-          }
-          cursorX += w;
-        }
-      } else {
-        const bodyH = Math.max(1, container.height - headerH);
-        let cursorY = container.y + headerH;
-        for (const lane of lanes) {
-          const h = ((lane.collapsed ? collapsedSize : lane.size) / totalSpan) * bodyH;
-          if (point.y >= cursorY && point.y <= cursorY + h) {
-            return { containerId: container.id, laneId: lane.id };
-          }
-          cursorY += h;
-        }
-      }
-    }
-
-    return { containerId: container.id };
+    return resolveBoardDropTargetAtPoint(this._model.getSnapshot(), point, options);
   }
 
   createSwimlane(options?: ICreateBoardSwimlaneElementOptions): string | null {
@@ -3446,23 +3447,25 @@ export class FBoard extends FBase {
 
   focusElement(
     elementId: string,
-    options?: { zoom?: number; select?: boolean }
+    viewportPoint?: Partial<IBoardViewportPoint> & { zoom?: number; select?: boolean }
   ): boolean {
     const center = this.getElementCenter(elementId);
     if (!center) return false;
-    const zoom = options?.zoom ?? this._model.getViewport().zoom ?? 1;
+    const zoom = viewportPoint?.zoom ?? this._model.getViewport().zoom ?? 1;
+    const targetX = typeof viewportPoint?.x === 'number' ? viewportPoint.x : 600;
+    const targetY = typeof viewportPoint?.y === 'number' ? viewportPoint.y : 400;
     const ok = this.setViewport({
-      panX: Math.round(600 - center.x * zoom),
-      panY: Math.round(400 - center.y * zoom),
+      panX: targetX - center.x * zoom,
+      panY: targetY - center.y * zoom,
       zoom,
     });
-    if (options?.select !== false) {
+    if (viewportPoint?.select !== false) {
       this.selectElements([elementId]);
     }
     return ok;
   }
 
-  getElementViewportPoint(elementId: string): { x: number; y: number } | null {
+  getElementViewportPoint(elementId: string): IBoardViewportPoint | null {
     const center = this.getElementCenter(elementId);
     if (!center) return null;
     const vp = this._model.getViewport();
@@ -3492,24 +3495,8 @@ export class FBoard extends FBase {
     return this.setSettings({ objectListPanelOpen: open });
   }
 
-  async getScreenshot(options?: {
-    format?: 'png' | 'jpeg' | 'svg';
-    scale?: number;
-    elementIds?: readonly string[];
-    frameId?: string;
-  }): Promise<string> {
-    if (options?.format === 'svg') {
-      const svg = this.exportSvg({
-        frameId: options.frameId,
-        elementIds: options.elementIds ? [...options.elementIds] : undefined,
-      });
-      return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
-    }
-    return await exportBoardToRasterDataUrl(
-      this._model.save(),
-      options?.format ?? 'png',
-      options?.scale ?? 2
-    );
+  async getScreenshot(options?: IBoardScreenshotOptions): Promise<IBoardScreenshotResult> {
+    return await captureBoardScreenshot(this._model.save(), options);
   }
 
   getSettings(): IBoardSettings {
@@ -3519,6 +3506,9 @@ export class FBoard extends FBase {
       gridVisible: snap.gridStyle !== 'none',
       gridSize: snap.settings?.gridSize ?? 24,
       gridStyle: snap.gridStyle,
+      darkCanvas: snap.settings?.darkCanvas ?? false,
+      minimapVisible: snap.settings?.minimapVisible ?? true,
+      rulerVisible: snap.settings?.rulerVisible ?? false,
       interactionMode: this.getInteractionMode(),
       objectListPanelOpen: snap.settings?.objectListPanelOpen ?? true,
       autoCaptureContainers: snap.settings?.autoCaptureContainers ?? true,
@@ -3537,6 +3527,9 @@ export class FBoard extends FBase {
       patch.gridStyle = settings.gridStyle;
     } else if (settings.gridVisible !== undefined) {
       patch.gridStyle = settings.gridVisible ? 'dots' : 'none';
+    }
+    if (settings.darkCanvas !== undefined) {
+      patch.backgroundColor = settings.darkCanvas ? '#0F172A' : '#F8FAFC';
     }
     return this._commandService.syncExecuteCommand(UpdateBoardPropsCommand.id, {
       unitId: this.getId(),

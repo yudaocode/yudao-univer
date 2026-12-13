@@ -1,5 +1,5 @@
 import { queryBaseTableView } from '@yudaocode/univer-bases';
-import React from 'react';
+import React, { useEffect } from 'react';
 import { BaseCloseIcon } from '../icons/base-icons';
 import { CalendarView } from './calendar/CalendarView';
 import { DashboardView } from './dashboard/DashboardView';
@@ -15,7 +15,23 @@ import { BasePivotView } from './pivot/BasePivotView';
 import { BasesViewToolbar } from './toolbar/BasesViewToolbar';
 
 export const BasesMainView: React.FC = () => {
-  const { unit, snapshot, selectionState, selectionService } = useActiveBaseWorkspace();
+  const { unit, snapshot, selectionState, selectionService, uiState, uiStateService } =
+    useActiveBaseWorkspace();
+
+  const activeTable = unit?.getActiveTable() ?? null;
+  const activeView = unit?.getActiveView() ?? null;
+
+  useEffect(() => {
+    if (!uiStateService) return;
+    if (activeView) {
+      uiStateService.setMountedView({
+        viewId: activeView.id,
+        viewType: activeView.type,
+      });
+    } else {
+      uiStateService.setMountedView(null);
+    }
+  }, [uiStateService, activeView?.id, activeView?.type]);
 
   if (!unit || !snapshot) {
     return (
@@ -25,8 +41,6 @@ export const BasesMainView: React.FC = () => {
     );
   }
 
-  const activeTable = unit.getActiveTable();
-  const activeView = unit.getActiveView();
   if (!activeTable || !activeView) {
     return null;
   }
@@ -64,7 +78,13 @@ export const BasesMainView: React.FC = () => {
   };
 
   return (
-    <div className="univer-bases-main" data-testid="bases-main-view">
+    <div
+      className="univer-bases-main"
+      data-testid="bases-main-view"
+      data-disable-edit={Boolean(uiState?.disableEdit)}
+      data-right-sidebar-open={Boolean(uiState?.rightSidebarOpen)}
+      data-refresh-revision={uiState?.refreshRevision ?? 0}
+    >
       <BasesViewToolbar
         table={activeTable}
         activeView={activeView}

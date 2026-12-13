@@ -16,6 +16,8 @@ import { map } from 'rxjs';
 import {
   ExportBoardFileOperation,
   FitBoardToScreenOperation,
+  InsertBoardContainerOperation,
+  InsertBoardSwimlaneOperation,
   OpenBoardMermaidModalOperation,
   OpenBoardPrintModalOperation,
   OpenBoardResourceModalOperation,
@@ -102,6 +104,15 @@ export const boardsMenuSchema: MenuSchemaType = {
         params: { element: { type: 'frame' } },
       }),
     },
+    ['boards-ui.menu.add-container']: {
+      order: 2.5,
+      menuItemFactory: makeSimpleMenuBtn({
+        id: 'boards-ui.menu.add-container',
+        commandId: InsertBoardContainerOperation.id,
+        title: 'boards.ribbon.insertContainer',
+        icon: 'BoardContainerIcon',
+      }),
+    },
     ['boards-ui.menu.add-sticky']: {
       order: 3,
       menuItemFactory: makeSimpleMenuBtn({
@@ -169,10 +180,9 @@ export const boardsMenuSchema: MenuSchemaType = {
       order: 2,
       menuItemFactory: makeSimpleMenuBtn({
         id: 'boards-ui.menu.insert-swimlane',
-        commandId: AddBoardElementsCommand.id,
+        commandId: InsertBoardSwimlaneOperation.id,
         title: 'boards.ribbon.insertSwimlane',
         icon: 'BoardSwimlaneIcon',
-        params: { element: { type: 'swimlane' } },
       }),
     },
     ['boards-ui.menu.resource-gallery']: {

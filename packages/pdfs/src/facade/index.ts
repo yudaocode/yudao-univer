@@ -6,6 +6,7 @@ export {
   FEventNamePdfsMixin,
   type IBeforePdfExportEventParams,
   type IBeforePdfPrintEventParams,
+  type IFormulaShapeResultChangedEventParams,
   type IFPdfEventNameMixin,
   type IPdfDisposedEventParams,
   type IPdfElementSelectedEventParams,

@@ -18,6 +18,7 @@ import {
   type ICompileSlideTemplateOptions,
 } from '../template/slide-template-engine';
 import {
+  getDefaultSmartArtUrnForLayout,
   type ISlideAnimation,
   type ISlideBackground,
   type ISlideChartElement,
@@ -39,12 +40,18 @@ import {
   type ISlideShapeElement,
   type ISlideShowSettings,
   type ISlideSize,
+  type ISlideSmartArtElement,
   type ISlideTableCell,
   type ISlideTableElement,
   type ISlideTextElement,
   type ISlideTheme,
   type ISlideTransition,
   type ISlideUnitData,
+  type ISmartArtData,
+  type ISmartArtDataNode,
+  rebuildSmartArtPresentationShapes,
+  resolveSmartArtCategoryAndLayout,
+  ShapeTypeEnum,
   SLIDE_SIZE_PRESETS,
   SLIDE_THEME_PRESETS,
   type SlideAnimationCategory,
@@ -56,6 +63,11 @@ import {
   type SlideShapeKind,
   type SlideTextWarpPreset,
   type SlideTransitionType,
+  SmartArtDirectionEnum,
+  SmartArtNodeRoleEnum,
+  SmartArtTextFontSizeModeEnum,
+  smartArtDataToItems,
+  smartArtItemsToData,
 } from '../types/slide-data';
 import {
   decryptPptxBytes,
@@ -727,6 +739,7 @@ export function exportPptxBytesSync(
   const mediaExts = new Set<string>();
   let mediaCounter = 0;
   let chartCounter = 0;
+  let diagramCounter = 0;
 
   const slideCount = snapshot.slideOrder.length;
   const cx = ptToEmu(snapshot.slideSize.widthPt || 960);
@@ -1152,6 +1165,14 @@ export function exportPptxBytesSync(
       if (el.type === 'image' || el.type === 'svg') {
         const src = el.svgContent ? svgToDataUri(el.svgContent) : el.src;
         const rId = addMedia(src);
+        const picPrst = String(el.prstGeom || el.shapeData?.shapeType || 'rect');
+        const adjEntries = Object.entries(el.adjustValues ?? el.shapeData?.adjustValues ?? {});
+        const avLstXml =
+          adjEntries.length > 0
+            ? `<a:avLst>${adjEntries
+                .map(([k, v]) => `<a:gd name="${escapeXml(k)}" fmla="val ${Math.round(Number(v) || 0)}"/>`)
+                .join('')}</a:avLst>`
+            : '<a:avLst/>';
         return `<p:pic>
           <p:nvPicPr>
             ${buildCNvPrTag(spId, el, {
@@ -1159,6 +1180,8 @@ export function exportPptxBytesSync(
               id: el.id,
               fit: el.fit,
               crop: el.crop,
+              prstGeom: el.prstGeom,
+              adjustValues: el.adjustValues,
               altText: el.altText,
             })}
             <p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr>
@@ -1170,7 +1193,7 @@ export function exportPptxBytesSync(
           </p:blipFill>
           <p:spPr>
             <a:xfrm${rotAttr}><a:off x="${offX}" y="${offY}"/><a:ext cx="${extCx}" cy="${extCy}"/></a:xfrm>
-            <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
+            <a:prstGeom prst="${escapeXml(picPrst)}">${avLstXml}</a:prstGeom>
           </p:spPr>
         </p:pic>`;
       }
@@ -1304,17 +1327,166 @@ export function exportPptxBytesSync(
         </p:graphicFrame>`;
       }
 
+      if (el.type === 'smartArt') {
+        diagramCounter += 1;
+        const dIdx = diagramCounter;
+        const saData: ISmartArtData = el.smartArtData
+          ? Tools.deepClone(el.smartArtData)
+          : smartArtItemsToData({
+              layout: el.layout ?? el.smartArtType ?? 'process',
+              layoutId: el.layoutId,
+              items: el.items,
+              width: el.width,
+              height: el.height,
+              rebuildFromItems: true,
+            });
+        const layoutUrn =
+          el.layoutId ||
+          saData.layout?.id ||
+          getDefaultSmartArtUrnForLayout(el.layout ?? el.smartArtType ?? 'process');
+        const { category } = resolveSmartArtCategoryAndLayout(layoutUrn);
+
+        const ptItemsXml: string[] = [`<dgm:pt modelId="0" type="doc"/>`];
+        const cxnItemsXml: string[] = [];
+        const emittedNodeIds = new Set<string>();
+
+        const emitNodeTree = (nodeId: string, parentModelId: string, ordIdx: number) => {
+          const node = saData.nodes[nodeId];
+          if (!node || emittedNodeIds.has(nodeId)) return;
+          emittedNodeIds.add(nodeId);
+          const ptType = node.role === SmartArtNodeRoleEnum.Assistant ? 'asst' : 'node';
+          const rawText = node.text?.text ?? '';
+          const lines = rawText.split('\n');
+          const pXml = lines
+            .map(
+              (line) =>
+                `<a:p><a:r><a:rPr lang="zh-CN" altLang="en-US" sz="1200"/><a:t>${escapeXml(line)}</a:t></a:r></a:p>`
+            )
+            .join('');
+          ptItemsXml.push(
+            `<dgm:pt modelId="${escapeXml(node.id)}" type="${ptType}"><dgm:prSet/><dgm:spPr/><dgm:t><a:bodyPr/><a:lstStyle/>${pXml}</dgm:t></dgm:pt>`
+          );
+          cxnItemsXml.push(
+            `<dgm:cxn modelId="cxn-${escapeXml(parentModelId)}-${ordIdx}-${escapeXml(node.id)}" type="parOf" srcId="${escapeXml(parentModelId)}" destId="${escapeXml(node.id)}" srcOrd="${ordIdx}" destOrd="0"/>`
+          );
+          (node.childIds ?? []).forEach((cid, cIdx) => {
+            emitNodeTree(cid, node.id, cIdx);
+          });
+        };
+
+        saData.rootNodeIds.forEach((rid, rIdx) => {
+          emitNodeTree(rid, '0', rIdx);
+        });
+        Object.keys(saData.nodes).forEach((nid) => {
+          if (!emittedNodeIds.has(nid)) {
+            emitNodeTree(nid, '0', saData.rootNodeIds.length);
+          }
+        });
+
+        const dataFile = `data${dIdx}.xml`;
+        const layoutFile = `layout${dIdx}.xml`;
+        const quickStyleFile = `quickStyle${dIdx}.xml`;
+        const colorsFile = `colors${dIdx}.xml`;
+
+        contentTypeOverrides.push(
+          `<Override PartName="/ppt/diagrams/${dataFile}" ContentType="application/vnd.openxmlformats-officedocument.drawingml.diagramData+xml"/>`,
+          `<Override PartName="/ppt/diagrams/${layoutFile}" ContentType="application/vnd.openxmlformats-officedocument.drawingml.diagramLayout+xml"/>`,
+          `<Override PartName="/ppt/diagrams/${quickStyleFile}" ContentType="application/vnd.openxmlformats-officedocument.drawingml.diagramStyle+xml"/>`,
+          `<Override PartName="/ppt/diagrams/${colorsFile}" ContentType="application/vnd.openxmlformats-officedocument.drawingml.diagramColors+xml"/>`
+        );
+
+        files.push(
+          {
+            name: `ppt/diagrams/${dataFile}`,
+            content: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<dgm:dataModel xmlns:dgm="http://schemas.openxmlformats.org/drawingml/2006/diagram" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+  <dgm:ptLst>${ptItemsXml.join('')}</dgm:ptLst>
+  <dgm:cxnLst>${cxnItemsXml.join('')}</dgm:cxnLst>
+  <dgm:bg/>
+  <dgm:whole/>
+</dgm:dataModel>`,
+          },
+          {
+            name: `ppt/diagrams/${layoutFile}`,
+            content: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<dgm:layoutDef xmlns:dgm="http://schemas.openxmlformats.org/drawingml/2006/diagram" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" uniqueId="${escapeXml(layoutUrn)}">
+  <dgm:title val="${escapeXml(el.title || '')}"/>
+  <dgm:catLst><dgm:cat type="${escapeXml(category)}" pri="1000"/></dgm:catLst>
+  <dgm:layoutNode name="diagram"/>
+</dgm:layoutDef>`,
+          },
+          {
+            name: `ppt/diagrams/${quickStyleFile}`,
+            content: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<dgm:styleDef xmlns:dgm="http://schemas.openxmlformats.org/drawingml/2006/diagram" uniqueId="${escapeXml(saData.style?.quickStyleId || 'urn:microsoft.com/office/officeart/2005/8/quickstyle/simple1')}">
+  <dgm:title val=""/>
+</dgm:styleDef>`,
+          },
+          {
+            name: `ppt/diagrams/${colorsFile}`,
+            content: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<dgm:colorsDef xmlns:dgm="http://schemas.openxmlformats.org/drawingml/2006/diagram" uniqueId="${escapeXml(saData.style?.colorStyleId || 'urn:microsoft.com/office/officeart/2005/8/colors/colorful1')}">
+  <dgm:title val=""/>
+</dgm:colorsDef>`,
+          }
+        );
+
+        const dmRelId = `rIdDgmDm${dIdx}`;
+        const loRelId = `rIdDgmLo${dIdx}`;
+        const qsRelId = `rIdDgmQs${dIdx}`;
+        const csRelId = `rIdDgmCs${dIdx}`;
+        slideRels.push(
+          {
+            id: dmRelId,
+            type: 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/diagramData',
+            target: `../diagrams/${dataFile}`,
+          },
+          {
+            id: loRelId,
+            type: 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/diagramLayout',
+            target: `../diagrams/${layoutFile}`,
+          },
+          {
+            id: qsRelId,
+            type: 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/diagramQuickStyle',
+            target: `../diagrams/${quickStyleFile}`,
+          },
+          {
+            id: csRelId,
+            type: 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/diagramColors',
+            target: `../diagrams/${colorsFile}`,
+          }
+        );
+
+        return `<p:graphicFrame>
+          <p:nvGraphicFramePr>
+            ${buildCNvPrTag(spId, el, {
+              kind: 'smartArt',
+              id: el.id,
+              title: el.title,
+              accentColor: el.accentColor,
+              direction: saData.direction,
+            })}
+            <p:cNvGraphicFramePr><a:graphicFrameLocks noGrp="1"/></p:cNvGraphicFramePr>
+            <p:nvPr/>
+          </p:nvGraphicFramePr>
+          <p:xfrm><a:off x="${offX}" y="${offY}"/><a:ext cx="${extCx}" cy="${extCy}"/></p:xfrm>
+          <a:graphic>
+            <a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/diagram">
+              <dgm:relIds xmlns:dgm="http://schemas.openxmlformats.org/drawingml/2006/diagram" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:dm="${dmRelId}" r:lo="${loRelId}" r:qs="${qsRelId}" r:cs="${csRelId}"/>
+            </a:graphicData>
+          </a:graphic>
+        </p:graphicFrame>`;
+      }
+
       if (
-        el.type === 'smartArt' ||
         el.type === 'codeBlock' ||
         el.type === 'sheetEmbed' ||
         el.type === 'video' ||
         el.type === 'audio'
       ) {
         let svgDataUri: string;
-        if (el.type === 'smartArt') {
-          svgDataUri = renderSlideSmartArtToSvgDataUri(el, snapshot.theme);
-        } else if (el.type === 'video' || el.type === 'audio') {
+        if (el.type === 'video' || el.type === 'audio') {
           svgDataUri = renderSlideMediaToSvgDataUri(el, snapshot.theme);
         } else if (el.type === 'codeBlock') {
           const lines = el.code.split('\n').slice(0, 12);
@@ -3078,6 +3250,25 @@ export function importPptxBytesSync(
             };
             ordered.push(mediaEl);
           } else {
+            const picSpPr = extractBalancedBlocks(item.xml, 'p:spPr')[0] ?? '';
+            const picPrst = /<a:prstGeom\s+prst="([^"]+)"/.exec(picSpPr)?.[1];
+            const parsedAdj: Record<string, number> = {};
+            const avLstBlock = extractBalancedBlocks(picSpPr, 'a:avLst')[0] ?? '';
+            for (const gm of avLstBlock.matchAll(/<a:gd\b([^>]*)\/?>/g)) {
+              const gName = getAttr(gm[1], 'name');
+              const gFmla = getAttr(gm[1], 'fmla');
+              const valMatch = gFmla ? /^val\s+(-?\d+)/.exec(gFmla.trim()) : null;
+              if (gName && valMatch) {
+                parsedAdj[gName] = Number(valMatch[1]);
+              }
+            }
+            const resolvedPrst =
+              (meta?.prstGeom as string | undefined) ??
+              (picPrst && picPrst !== 'rect' ? picPrst : undefined);
+            const resolvedAdj =
+              (meta?.adjustValues as Record<string, number> | undefined) ??
+              (Object.keys(parsedAdj).length > 0 ? parsedAdj : undefined);
+
             const imgEl: ISlideImageElement = {
               ...baseActionAndMorph,
               id: elId,
@@ -3091,6 +3282,8 @@ export function importPptxBytesSync(
               src: media?.dataUrl ?? '',
               fit: (meta?.fit as ISlideImageElement['fit']) ?? 'contain',
               ...(meta?.crop ? { crop: meta.crop as ISlideImageElement['crop'] } : {}),
+              ...(resolvedPrst ? { prstGeom: resolvedPrst } : {}),
+              ...(resolvedAdj ? { adjustValues: resolvedAdj } : {}),
             };
             ordered.push(imgEl);
           }
@@ -3185,6 +3378,182 @@ export function importPptxBytesSync(
               ordered.push(chartEl);
               if (spIdNum) spIdToElId.set(spIdNum, chartEl.id);
             }
+          } else if (/<dgm:relIds\b/.test(item.xml) || /drawingml\/2006\/diagram/.test(item.xml)) {
+            const relOpen = /<dgm:relIds\b([^>]*)\/?>/.exec(item.xml)?.[1] ?? '';
+            const dmRId = getAttr(relOpen, 'r:dm');
+            const loRId = getAttr(relOpen, 'r:lo');
+            const qsRId = getAttr(relOpen, 'r:qs');
+            const csRId = getAttr(relOpen, 'r:cs');
+
+            const dmRel = dmRId ? slideRels.get(dmRId) : undefined;
+            const loRel = loRId ? slideRels.get(loRId) : undefined;
+            const qsRel = qsRId ? slideRels.get(qsRId) : undefined;
+            const csRel = csRId ? slideRels.get(csRId) : undefined;
+
+            const dmXml = dmRel ? readText(resolveZipRelativePath(slideDir, dmRel.target)) : undefined;
+            const loXml = loRel ? readText(resolveZipRelativePath(slideDir, loRel.target)) : undefined;
+            const qsXml = qsRel ? readText(resolveZipRelativePath(slideDir, qsRel.target)) : undefined;
+            const csXml = csRel ? readText(resolveZipRelativePath(slideDir, csRel.target)) : undefined;
+
+            const layoutDefOpen = loXml ? /<dgm:layoutDef\b([^>]*)>/.exec(loXml)?.[1] ?? '' : '';
+            const layoutUrn =
+              getAttr(layoutDefOpen, 'uniqueId') ||
+              'urn:microsoft.com/office/officeart/2005/8/layout/process1';
+            const loTitleTag = loXml ? /<dgm:title\b([^>]*)\/?>/.exec(loXml)?.[1] ?? '' : '';
+            const diagramTitle =
+              (typeof meta?.title === 'string' ? meta.title : undefined) ??
+              (getAttr(loTitleTag, 'val') || undefined);
+            const quickStyleId = qsXml
+              ? getAttr(/<dgm:styleDef\b([^>]*)>/.exec(qsXml)?.[1] ?? '', 'uniqueId')
+              : undefined;
+            const colorStyleId = csXml
+              ? getAttr(/<dgm:colorsDef\b([^>]*)>/.exec(csXml)?.[1] ?? '', 'uniqueId')
+              : undefined;
+
+            const nodes: Record<string, ISmartArtDataNode> = {};
+            const rootNodeIds: string[] = [];
+            let docModelId = '0';
+
+            if (dmXml) {
+              const ptLstXml = extractBalancedBlocks(dmXml, 'dgm:ptLst')[0] ?? dmXml;
+              // Match both self-closing `<dgm:pt .../>` and paired `<dgm:pt ...>...</dgm:pt>`
+              for (const scMatch of ptLstXml.matchAll(/<dgm:pt\b([^>]*)\/>/g)) {
+                const mId = getAttr(scMatch[1], 'modelId');
+                const ptType = getAttr(scMatch[1], 'type');
+                if (ptType === 'doc' && mId) {
+                  docModelId = mId;
+                }
+              }
+              const ptBlocks = extractBalancedBlocks(ptLstXml, 'dgm:pt');
+              for (const ptXml of ptBlocks) {
+                const ptOpen = /^<dgm:pt\b([^>]*)>/.exec(ptXml)?.[1] ?? '';
+                const mId = getAttr(ptOpen, 'modelId');
+                const ptType = getAttr(ptOpen, 'type') ?? 'node';
+                if (!mId) continue;
+                if (ptType === 'doc') {
+                  docModelId = mId;
+                  continue;
+                }
+                if (ptType === 'parTrans' || ptType === 'sibTrans' || ptType === 'pres') {
+                  continue;
+                }
+                const tBlock = extractBalancedBlocks(ptXml, 'dgm:t')[0] ?? '';
+                const pBlocks = extractBalancedBlocks(tBlock, 'a:p');
+                const pLines = pBlocks.map((pB) =>
+                  Array.from(pB.matchAll(/<a:t(?:\s[^>]*)?>([\s\S]*?)<\/a:t>/g))
+                    .map((tm) => unescapeXml(tm[1]))
+                    .join('')
+                );
+                const textVal = pLines.join('\n');
+                nodes[mId] = {
+                  id: mId,
+                  childIds: [],
+                  role:
+                    ptType === 'asst'
+                      ? SmartArtNodeRoleEnum.Assistant
+                      : SmartArtNodeRoleEnum.Content,
+                  text: {
+                    isRichText: false,
+                    isHorizontal: true,
+                    text: textVal,
+                  },
+                  fontSizeMode: SmartArtTextFontSizeModeEnum.Auto,
+                };
+              }
+
+              const cxnLstXml = extractBalancedBlocks(dmXml, 'dgm:cxnLst')[0] ?? '';
+              const rawEdges: Array<{ srcId: string; destId: string; srcOrd: number }> = [];
+              for (const cm of cxnLstXml.matchAll(/<dgm:cxn\b([^>]*?)(?:\/>|>)/g)) {
+                const cxnType = getAttr(cm[1], 'type') ?? 'parOf';
+                if (cxnType !== 'parOf' && cxnType !== 'asst') continue;
+                const srcId = getAttr(cm[1], 'srcId');
+                const destId = getAttr(cm[1], 'destId');
+                const srcOrd = Number(getAttr(cm[1], 'srcOrd') ?? 0);
+                if (srcId !== undefined && destId !== undefined) {
+                  rawEdges.push({ srcId, destId, srcOrd });
+                }
+              }
+              rawEdges.sort((a, b) => a.srcOrd - b.srcOrd);
+
+              for (const edge of rawEdges) {
+                if (!nodes[edge.destId]) continue;
+                if (edge.srcId === docModelId || !nodes[edge.srcId]) {
+                  if (!rootNodeIds.includes(edge.destId)) {
+                    rootNodeIds.push(edge.destId);
+                  }
+                } else {
+                  nodes[edge.destId].parentId = edge.srcId;
+                  if (!nodes[edge.srcId].childIds.includes(edge.destId)) {
+                    nodes[edge.srcId].childIds.push(edge.destId);
+                  }
+                }
+              }
+            }
+
+            for (const nid of Object.keys(nodes)) {
+              if (!nodes[nid].parentId && !rootNodeIds.includes(nid)) {
+                rootNodeIds.push(nid);
+              }
+            }
+
+            const { category, internalLayout } = resolveSmartArtCategoryAndLayout(layoutUrn);
+            const direction =
+              meta?.direction === SmartArtDirectionEnum.RightToLeft
+                ? SmartArtDirectionEnum.RightToLeft
+                : SmartArtDirectionEnum.LeftToRight;
+            const smartArtData = rebuildSmartArtPresentationShapes(
+              {
+                version: 1,
+                viewport: { width: box.width, height: box.height },
+                layout: {
+                  id: layoutUrn,
+                  category,
+                  editCapabilities: {
+                    maxDepth: 5,
+                    supportsAddAfter: true,
+                    supportsAssistant: category === 'hierarchy',
+                  },
+                },
+                style: {
+                  ...(quickStyleId ? { quickStyleId } : {}),
+                  ...(colorStyleId ? { colorStyleId } : {}),
+                },
+                direction,
+                rootNodeIds,
+                nodes,
+                presentationShapeOrder: [],
+                presentationShapes: {},
+              },
+              box.width,
+              box.height
+            );
+
+            const smartArtEl: ISlideSmartArtElement = {
+              ...baseActionAndMorph,
+              id: elId,
+              type: 'smartArt',
+              name: resolvedDisplayName || '智能图示',
+              x: box.x,
+              y: box.y,
+              width: box.width,
+              height: box.height,
+              rotation: box.rotation,
+              layout: internalLayout,
+              smartArtType: internalLayout,
+              layoutId: layoutUrn,
+              ...(diagramTitle ? { title: diagramTitle } : {}),
+              ...(typeof meta?.accentColor === 'string' ? { accentColor: meta.accentColor } : {}),
+              items: smartArtDataToItems(smartArtData),
+              smartArtData,
+              presentationShapes: smartArtData.presentationShapes,
+              presentationShapeOrder: smartArtData.presentationShapeOrder,
+              shapeData: {
+                shapeType: ShapeTypeEnum.SmartArt,
+                smartArt: smartArtData,
+              },
+            };
+            ordered.push(smartArtEl);
+            if (spIdNum) spIdToElId.set(spIdNum, smartArtEl.id);
           }
         }
       }
@@ -3370,3 +3739,10 @@ export async function importPptxBytes(
   }
   return importPptxBytesSync(bytes, options);
 }
+
+export {
+  exportPptxBytes as encodePptx,
+  exportPptxBytesSync as encodePptxSync,
+  importPptxBytes as decodePptx,
+  importPptxBytesSync as decodePptxSync,
+};

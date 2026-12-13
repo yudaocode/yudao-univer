@@ -62,6 +62,8 @@ import {
   resolveHeadingLevelForText,
 } from '../diagnostics/pdf-accessibility';
 import {
+  extractPdfTableThemeFromElement,
+  formatPdfListItemRows,
   type IPdfAnnotationElement,
   type IPdfAttachment,
   type IPdfBarcodeElement,
@@ -109,6 +111,7 @@ import {
   type PdfTableBorderStyle,
   ptToMm,
   resolvePdfCropBoxPt,
+  resolvePdfTableThemeStyle,
   resolvePolygonNormalizedPoints,
 } from '../types/pdf-data';
 import { extractSvgTextDescriptors } from './pdf-stamps';
@@ -3101,17 +3104,41 @@ async function drawTableChunk(
       acc += colWidths[c];
     }
   }
-  const stripeBg = el.zebraStripeColor ?? el.stripedColor;
+  const extractedTheme = extractPdfTableThemeFromElement(el);
+  const resolvedTheme = extractedTheme.hasExplicitTheme
+    ? resolvePdfTableThemeStyle(extractedTheme.themeId, extractedTheme.themeOptions)
+    : undefined;
+  const stripeBg =
+    (extractedTheme.hasExplicitTheme && !extractedTheme.themeOptions.bandedRows
+      ? undefined
+      : (el.zebraStripeColor || el.stripedColor || resolvedTheme?.stripeBgColor)) || undefined;
   const zebraParity: PdfZebraParityMode =
     tableRenderOpts?.zebraParity ?? el.zebraParity ?? 'continuous';
-  const defaultBorderW = el.borderWidth ?? 0.75;
-  const defaultBorderCol = el.borderColor ?? '#cbd5e1';
+  const defaultBorderW = el.borderWidth ?? resolvedTheme?.borderWidth ?? 0.75;
+  const defaultBorderCol = el.borderColor ?? resolvedTheme?.borderColor ?? '#cbd5e1';
+  const effectiveBorderWidths =
+    el.borderWidths ??
+    (extractedTheme.preset?.borderWidths ? { ...extractedTheme.preset.borderWidths } : undefined);
 
   // Draw Header Row when active on this chunk
   if (showHeadOnThisChunk && headerH > 0) {
+    const headerEmphasis = !extractedTheme.hasExplicitTheme || extractedTheme.themeOptions.firstRow;
     for (let c = 0; c < colCount; c++) {
       const col = el.columns[c];
       const cw = colWidths[c];
+      const isHeaderColAccent =
+        !headerEmphasis &&
+        ((extractedTheme.themeOptions.firstColumn && c === 0) ||
+          (extractedTheme.themeOptions.lastColumn && c === colCount - 1));
+      const headBg = headerEmphasis
+        ? (el.headerStyle?.backgroundColor ?? resolvedTheme?.headBgColor ?? '#f1f5f9')
+        : isHeaderColAccent
+          ? (resolvedTheme?.firstColumnBgColor ?? resolvedTheme?.bodyBgColor ?? '#ffffff')
+          : (resolvedTheme?.bodyBgColor ?? el.bodyStyle?.backgroundColor ?? '#ffffff');
+      const headFg = headerEmphasis
+        ? (el.headerStyle?.color ?? resolvedTheme?.headTextColor ?? '#1f2329')
+        : (resolvedTheme?.bodyTextColor ?? el.bodyStyle?.color ?? '#334155');
+      const headWeight: 'normal' | 'bold' = headerEmphasis || isHeaderColAccent ? 'bold' : 'normal';
       await drawTableCellWithBorders(
         pdfDoc,
         page,
@@ -3123,17 +3150,18 @@ async function drawTableChunk(
         headerH,
         {
           fontSize: 10,
-          fontWeight: 'bold',
-          backgroundColor: '#f1f5f9',
           textAlign: col.align ?? 'left',
           verticalAlign: 'middle',
           padding: 5,
           ...el.headerStyle,
+          fontWeight: headerEmphasis ? (el.headerStyle?.fontWeight ?? 'bold') : headWeight,
+          backgroundColor: headBg,
+          color: headFg,
         },
         {
           borderColor: el.headerStyle?.borderColor ?? defaultBorderCol,
           defaultBorderWidth: el.headerStyle?.borderWidth ?? defaultBorderW,
-          borderWidths: el.borderWidths,
+          borderWidths: effectiveBorderWidths,
           borderStyle: el.borderStyle,
         },
         cjkState,
@@ -3201,8 +3229,9 @@ async function drawTableChunk(
     string,
     'top' | 'middle' | 'bottom'
   >;
-  const tableTheme = el.metadata?.tableTheme as IPdfTableTheme | undefined;
-  const themePreset = el.metadata?.tableThemePreset as IPdfTableThemePreset | undefined;
+  const themeOpts = extractedTheme.themeOptions;
+  const themePreset =
+    extractedTheme.preset ?? (el.metadata?.tableThemePreset as IPdfTableThemePreset | undefined);
   const totalTableRowCount = (el.rows ?? []).length;
 
   // Draw Body Rows
@@ -3212,18 +3241,19 @@ async function drawTableChunk(
     const rowCells = chunk.formattedRows[r];
     const globalR = chunk.startRowIndex + r;
     const isUnifiedFirstRowHeader =
-      el.showHead === false && Boolean(tableTheme?.options?.firstRow) && globalR === 0;
+      el.showHead === false && Boolean(themeOpts.firstRow) && globalR === 0;
     const isUnifiedLastRow =
-      Boolean(tableTheme?.options?.lastRow) &&
+      Boolean(themeOpts.lastRow) &&
       totalTableRowCount > 1 &&
       globalR === totalTableRowCount - 1;
     const bandParityIdx =
-      el.showHead === false && tableTheme?.options?.firstRow
+      el.showHead === false && themeOpts.firstRow
         ? Math.max(0, globalR - 1)
         : zebraParity === 'chunk'
           ? r
           : globalR;
-    const isZebra = !isUnifiedFirstRowHeader && bandParityIdx % 2 === 1;
+    const isZebra =
+      !isUnifiedFirstRowHeader && Boolean(themeOpts.bandedRows) && bandParityIdx % 2 === 1;
 
     for (let c = 0; c < colCount; c++) {
       const localKey = `${r}:${c}`;
@@ -3267,9 +3297,9 @@ async function drawTableChunk(
           ? ''
           : (rowCells[c] ?? '');
 
-      const isFirstColAccent = Boolean(tableTheme?.options?.firstColumn) && c === 0;
-      const isLastColAccent = Boolean(tableTheme?.options?.lastColumn) && c === colCount - 1;
-      const isBandedCol = Boolean(tableTheme?.options?.bandedColumns) && c % 2 === 1;
+      const isFirstColAccent = Boolean(themeOpts.firstColumn) && c === 0;
+      const isLastColAccent = Boolean(themeOpts.lastColumn) && c === colCount - 1;
+      const isBandedCol = Boolean(themeOpts.bandedColumns) && c % 2 === 1;
 
       let themeRegionBg: string | undefined;
       let themeRegionTextColor: string | undefined;
@@ -3277,24 +3307,41 @@ async function drawTableChunk(
 
       if (isUnifiedFirstRowHeader) {
         themeRegionBg =
-          themePreset?.headerBackgroundColor ?? el.headerStyle?.backgroundColor ?? '#f1f5f9';
+          themePreset?.headerBackgroundColor ??
+          resolvedTheme?.headBgColor ??
+          el.headerStyle?.backgroundColor ??
+          '#f1f5f9';
         themeRegionTextColor =
-          themePreset?.headerTextColor ?? el.headerStyle?.color ?? '#182433';
+          themePreset?.headerTextColor ??
+          resolvedTheme?.headTextColor ??
+          el.headerStyle?.color ??
+          '#182433';
         themeRegionBold = true;
       } else if (isUnifiedLastRow) {
         themeRegionBg =
-          themePreset?.lastRowBackgroundColor ?? themePreset?.zebraStripeColor ?? stripeBg;
+          resolvedTheme?.lastRowBgColor ??
+          themePreset?.lastRowBackgroundColor ??
+          themePreset?.zebraStripeColor ??
+          stripeBg;
         themeRegionBold = true;
       } else if (isFirstColAccent) {
         themeRegionBg =
-          themePreset?.firstColumnBackgroundColor ?? themePreset?.zebraStripeColor ?? stripeBg;
+          resolvedTheme?.firstColumnBgColor ??
+          themePreset?.firstColumnBackgroundColor ??
+          themePreset?.zebraStripeColor ??
+          stripeBg;
         themeRegionBold = true;
       } else if (isLastColAccent) {
+        themeRegionBg =
+          resolvedTheme?.lastColumnBgColor ??
+          themePreset?.firstColumnBackgroundColor ??
+          themePreset?.zebraStripeColor ??
+          stripeBg;
         themeRegionBold = true;
       } else if (isZebra && stripeBg) {
         themeRegionBg = stripeBg;
-      } else if (isBandedCol && stripeBg) {
-        themeRegionBg = stripeBg;
+      } else if (isBandedCol) {
+        themeRegionBg = resolvedTheme?.bandedColumnBgColor ?? stripeBg ?? '#F8FAFC';
       }
 
       const explicitFillBg =
@@ -5635,8 +5682,6 @@ export async function exportPdfBytes(
           : undefined;
         const chunkItems = activeListChunk ? activeListChunk.items : listEl.items;
         const startNumberBase = activeListChunk ? activeListChunk.startIndex : 0;
-        const baseStartNum = Math.max(1, Math.floor(listEl.startNumber ?? 1));
-        const itemLevels = listEl.itemLevels ?? [];
         const listTop =
           activeListChunk && chunkIndex > 0
             ? Math.max(24, marginTopPt || 36) + offsetYPt
@@ -5646,138 +5691,16 @@ export async function exportPdfBytes(
           ((listChunksByElementId[elementId]?.length ?? 1) > 1 || listEl.overflow === 'expand')
             ? Math.max(height, pageHeight - listTop - Math.max(18, marginBottomPt || 24))
             : height;
-        const toAlphaLabel = (n: number, upper: boolean): string => {
-          let rem = Math.max(1, n);
-          let out = '';
-          while (rem > 0) {
-            const mod = (rem - 1) % 26;
-            out = String.fromCharCode((upper ? 65 : 97) + mod) + out;
-            rem = Math.floor((rem - 1) / 26);
-          }
-          return out;
-        };
-        const toRomanLabel = (n: number, upper: boolean): string => {
-          const table: Array<[number, string]> = [
-            [1000, 'M'],
-            [900, 'CM'],
-            [500, 'D'],
-            [400, 'CD'],
-            [100, 'C'],
-            [90, 'XC'],
-            [50, 'L'],
-            [40, 'XL'],
-            [10, 'X'],
-            [9, 'IX'],
-            [5, 'V'],
-            [4, 'IV'],
-            [1, 'I'],
-          ];
-          let rem = Math.max(1, Math.min(3999, Math.floor(n)));
-          let res = '';
-          for (const [val, sym] of table) {
-            while (rem >= val) {
-              res += sym;
-              rem -= val;
-            }
-          }
-          return upper ? res : res.toLowerCase();
-        };
 
-        const levelCounters = new Array<number>(9).fill(0);
-        for (let preIdx = 0; preIdx < startNumberBase; preIdx++) {
-          const preLvl = Math.max(0, Math.min(8, Math.floor(itemLevels[preIdx] ?? 0)));
-          if (preLvl === 0 && levelCounters[0] === 0) {
-            levelCounters[0] = baseStartNum;
-          } else {
-            levelCounters[preLvl] += 1;
-          }
-          for (let deeper = preLvl + 1; deeper < 9; deeper++) {
-            levelCounters[deeper] = 0;
-          }
-        }
-
-        const preset = listEl.presetId;
-        const formattedLines = chunkItems
-          .map((item, idx) => {
-            const globalIdx = startNumberBase + idx;
-            const lvl = Math.max(0, Math.min(8, Math.floor(itemLevels[globalIdx] ?? 0)));
-            if (lvl === 0 && levelCounters[0] === 0) {
-              levelCounters[0] = baseStartNum;
-            } else {
-              levelCounters[lvl] = (levelCounters[lvl] || 0) + 1;
-            }
-            for (let deeper = lvl + 1; deeper < 9; deeper++) {
-              levelCounters[deeper] = 0;
-            }
-            const ord = lvl === 0 ? levelCounters[0] : Math.max(1, levelCounters[lvl]);
-            const indent = lvl > 0 ? '   '.repeat(lvl) : '';
-
-            let prefix: string;
-            if (listEl.listType === 'ordered' || preset?.startsWith('ordered-')) {
-              switch (preset) {
-                case 'ordered-decimal-paren':
-                  prefix = `${ord}) `;
-                  break;
-                case 'ordered-decimal-zero':
-                  prefix = `${String(ord).padStart(2, '0')}. `;
-                  break;
-                case 'ordered-alpha':
-                case 'lower-alpha':
-                  prefix = `${toAlphaLabel(ord, false)}. `;
-                  break;
-                case 'upper-alpha':
-                  prefix = `${toAlphaLabel(ord, true)}. `;
-                  break;
-                case 'upper-roman':
-                  prefix = `${toRomanLabel(ord, true)}. `;
-                  break;
-                case 'lower-roman':
-                  prefix = `${toRomanLabel(ord, false)}. `;
-                  break;
-                case 'ordered-number-alpha':
-                  prefix = lvl % 2 === 1 ? `${toAlphaLabel(ord, false)}. ` : `${ord}. `;
-                  break;
-                case 'ordered-multilevel': {
-                  const chain: number[] = [];
-                  for (let k = 0; k <= lvl; k++) {
-                    chain.push(Math.max(1, levelCounters[k] || (k === 0 ? baseStartNum : 1)));
-                  }
-                  prefix = `${chain.join('.')}. `;
-                  break;
-                }
-                default:
-                  prefix = `${ord}. `;
-                  break;
-              }
-            } else if (listEl.listType === 'check' || preset === 'checklist' || preset === 'unordered-check') {
-              prefix = '[x] ';
-            } else {
-              switch (preset) {
-                case 'unordered-circle':
-                case 'bullet-circle':
-                  prefix = '◦ ';
-                  break;
-                case 'unordered-square':
-                case 'bullet-square':
-                  prefix = '▪ ';
-                  break;
-                case 'unordered-diamond':
-                  prefix = '◆ ';
-                  break;
-                case 'unordered-arrow':
-                  prefix = '▸ ';
-                  break;
-                case 'unordered-disc':
-                case 'bullet-disc':
-                  prefix = '• ';
-                  break;
-                default:
-                  prefix = lvl % 2 === 1 ? '◦ ' : '• ';
-                  break;
-              }
-            }
-            return `${indent}${prefix}${resolveTemplateString(item, undefined, effectiveData, pageCtx)}`;
-          })
+        const formattedRows = formatPdfListItemRows(listEl, {
+          startIndexOffset: startNumberBase,
+          itemsOverride: chunkItems,
+        });
+        const formattedLines = formattedRows
+          .map(
+            (row) =>
+              `${row.indentSpaces}${row.marker} ${resolveTemplateString(row.text, undefined, effectiveData, pageCtx)}`
+          )
           .join('\n');
         await drawTextBox(
           pdfDoc,
@@ -7591,6 +7514,67 @@ export async function exportPdfBytes(
       PDFString.of(acroCjkState ? '/FCjk 11 Tf 0 0 0 rg' : '/Helv 11 Tf 0 0 0 rg')
     );
     acroDict.delete(PDFName.of('NeedAppearances'));
+  }
+
+  // Embed ISO 32000-1 `/PieceInfo -> /UniverPdf` round-trip metadata for TABLE themes & LIST presets
+  // when privacy sanitization and size optimization are not active
+  if (!snapshot.metadata?.sanitized && !optimizeSize) {
+    const elementsByPageIndex: Record<number, IPdfPageElement[]> = {};
+    let hasStructuredElements = false;
+    snapshot.document.pageOrder.forEach((pid, pIdx) => {
+      const pageMap = snapshot.editState.elementsByPage[pid] ?? {};
+      const order = snapshot.editState.elementOrderByPage[pid] ?? Object.keys(pageMap);
+      const preserved: IPdfPageElement[] = [];
+      for (const elId of order) {
+        const el = pageMap[elId];
+        if (!el || el.hidden) continue;
+        if (el.type === PdfElementType.TABLE) {
+          const extracted = extractPdfTableThemeFromElement(el);
+          const cloned = Tools.deepClone(el);
+          if (extracted.themeId !== null && cloned.themeId === undefined) {
+            cloned.themeId = extracted.themeId;
+          }
+          if (extracted.hasExplicitTheme && cloned.themeOptions === undefined) {
+            cloned.themeOptions = { ...extracted.themeOptions };
+          }
+          preserved.push(cloned);
+        } else if (el.type === PdfElementType.LIST) {
+          const cloned = Tools.deepClone(el);
+          const preset = cloned.listPreset ?? cloned.presetId;
+          if (preset) {
+            cloned.listPreset = preset;
+            cloned.presetId = preset;
+          }
+          preserved.push(cloned);
+        }
+      }
+      if (preserved.length > 0) {
+        elementsByPageIndex[pIdx] = preserved;
+        hasStructuredElements = true;
+      }
+    });
+
+    if (hasStructuredElements) {
+      const payloadJson = JSON.stringify({
+        version: 1,
+        elementsByPageIndex,
+      });
+      const streamRef = pdfDoc.context.register(
+        pdfDoc.context.flateStream(new TextEncoder().encode(payloadJson))
+      );
+      let pieceInfo = pdfDoc.context.lookupMaybe(pdfDoc.catalog.get(PDFName.of('PieceInfo')), PDFDict);
+      if (!pieceInfo) {
+        pieceInfo = pdfDoc.context.obj({});
+        pdfDoc.catalog.set(PDFName.of('PieceInfo'), pieceInfo);
+      }
+      pieceInfo.set(
+        PDFName.of('UniverPdf'),
+        pdfDoc.context.obj({
+          LastModified: PDFString.of('D:20260101000000Z'),
+          Private: streamRef,
+        })
+      );
+    }
   }
 
   // Compress raw streams & prune unreferenced indirect objects when `optimizeSize` is requested

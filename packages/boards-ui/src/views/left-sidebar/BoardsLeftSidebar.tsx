@@ -23,6 +23,7 @@ import {
 import React, { useMemo, useRef, useState } from 'react';
 import { of } from 'rxjs';
 import {
+  BoardContainerIcon,
   BoardDocUploadIcon,
   BoardEntityCardIcon,
   BoardFrameIcon,
@@ -38,14 +39,24 @@ import {
 } from '../../icons/board-icons';
 import {
   FitBoardToScreenOperation,
+  InsertBoardContainerOperation,
+  InsertBoardSwimlaneOperation,
   OpenBoardDocImportModalOperation,
   OpenBoardMermaidModalOperation,
   OpenBoardResourceModalOperation,
 } from '../../operations/board-ui.operation';
+import {
+  findBoardElementsByNormalizedText,
+  getOrCreateBoardUIRuntime,
+} from '../../services/board-ui-runtime.service';
 
 export type BoardsLeftTab = 'frames' | 'elements' | 'resources' | 'templates';
 
-export const BoardsLeftSidebar: React.FC = () => {
+export interface IBoardsLeftSidebarProps {
+  defaultTab?: BoardsLeftTab;
+}
+
+export const BoardsLeftSidebar: React.FC<IBoardsLeftSidebarProps> = ({ defaultTab }) => {
   const instanceService = useDependency(IUniverInstanceService);
   const commandService = useDependency(ICommandService);
   const selectionService = useDependency(IBoardSelectionService);
@@ -69,13 +80,25 @@ export const BoardsLeftSidebar: React.FC = () => {
     selectionService.getSelectedIds()
   );
 
-  const [activeTab, setActiveTab] = useState<BoardsLeftTab>('frames');
+  const runtimeEntry = useMemo(
+    () => (unit ? getOrCreateBoardUIRuntime(unit.getUnitId()) : null),
+    [unit]
+  );
+
+  const [activeTab, setActiveTab] = useState<BoardsLeftTab>(defaultTab ?? 'frames');
+  const [elementSearch, setElementSearch] = useState(() => runtimeEntry?.getSearchQuery() ?? '');
   const [resourceSearch, setResourceSearch] = useState('');
   const [resourcePack, setResourcePack] = useState<BoardResourcePackId | 'all'>('all');
   const [csvInput, setCsvInput] = useState(
     'text,color,author,votes\n灰度网关无损切换,green,林工,3\n补充慢查询索引巡检,yellow,陈工,2'
   );
   const quickDocInputRef = useRef<HTMLInputElement | null>(null);
+  const runtimePanelOpen = useObservable(
+    () => (runtimeEntry ? runtimeEntry.objectListPanelOpen$ : of(true)),
+    runtimeEntry ? runtimeEntry.getObjectListPanelOpen() : true,
+    false,
+    [runtimeEntry]
+  );
 
   const filteredStencils = useMemo(
     () => searchBoardResourceStencils(resourceSearch, resourcePack),
@@ -87,8 +110,33 @@ export const BoardsLeftSidebar: React.FC = () => {
     return <div className="yudao-boards-left-sidebar yudao-boards-empty">未挂载白板实例</div>;
   }
 
+  const isPanelOpen =
+    runtimeEntry?.isMounted()
+      ? runtimePanelOpen
+      : (currentSnap.settings?.objectListPanelOpen ?? runtimePanelOpen);
+  if (!isPanelOpen) {
+    return (
+      <aside
+        className="yudao-boards-left-sidebar is-collapsed"
+        data-testid="boards-left-sidebar-collapsed"
+        data-object-list-open="false"
+        style={{ display: 'none' }}
+      />
+    );
+  }
+
   const frames = unit.getFramesOrdered();
   const orderedElements = unit.getElementsOrdered();
+  const visibleSidebarElements = elementSearch.trim()
+    ? (() => {
+        const matchedIds = new Set(
+          findBoardElementsByNormalizedText(currentSnap, elementSearch, {
+            includeHidden: true,
+          }).map((r) => r.elementId)
+        );
+        return orderedElements.filter((el) => matchedIds.has(el.id));
+      })()
+    : orderedElements;
 
   const focusFrame = (frameId: string) => {
     const frame = currentSnap.elements[frameId];
@@ -173,7 +221,11 @@ export const BoardsLeftSidebar: React.FC = () => {
   };
 
   return (
-    <aside className="yudao-boards-left-sidebar" data-testid="boards-left-sidebar">
+    <aside
+      className="yudao-boards-left-sidebar"
+      data-testid="boards-left-sidebar"
+      data-object-list-open="true"
+    >
       <div className="yudao-boards-sidebar-tabs">
         <button
           type="button"
@@ -252,8 +304,41 @@ export const BoardsLeftSidebar: React.FC = () => {
 
       {activeTab === 'elements' && (
         <div className="yudao-boards-sidebar-section">
+          <div className="yudao-boards-inline-actions" style={{ marginBottom: 8 }}>
+            <button
+              type="button"
+              className="yudao-boards-mini-btn"
+              data-testid="boards-sidebar-add-container"
+              onClick={() =>
+                commandService.syncExecuteCommand(InsertBoardContainerOperation.id)
+              }
+            >
+              <BoardContainerIcon /> 分组容器
+            </button>
+            <button
+              type="button"
+              className="yudao-boards-mini-btn"
+              data-testid="boards-sidebar-add-swimlane"
+              onClick={() =>
+                commandService.syncExecuteCommand(InsertBoardSwimlaneOperation.id)
+              }
+            >
+              <BoardSwimlaneIcon /> 流程泳道
+            </button>
+          </div>
+          <input
+            type="text"
+            className="yudao-boards-sidebar-search"
+            data-testid="boards-elements-search-input"
+            value={elementSearch}
+            onChange={(e) => {
+              setElementSearch(e.target.value);
+              runtimeEntry?.setSearchQuery(e.target.value);
+            }}
+            placeholder="按文本搜索画布元素..."
+          />
           <div className="yudao-boards-element-list">
-            {orderedElements.map((el) => {
+            {visibleSidebarElements.map((el) => {
               const selected = selectedIds.includes(el.id);
               const label =
                 el.type === 'frame' ||
@@ -289,7 +374,7 @@ export const BoardsLeftSidebar: React.FC = () => {
                       el.containerData?.kind === 'swimlane' ? (
                         <BoardSwimlaneIcon />
                       ) : (
-                        <BoardFrameIcon />
+                        <BoardContainerIcon />
                       )
                     ) : el.type === 'swimlane' ? (
                       <BoardSwimlaneIcon />

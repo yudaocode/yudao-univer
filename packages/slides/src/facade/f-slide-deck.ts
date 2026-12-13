@@ -90,6 +90,7 @@ import {
   ReplaceSlideSnapshotCommand,
   ReplySlideCommentCommand,
   ResolveSlideCommentCommand,
+  resolveSmartArtCategoryAndLayout,
   SetActiveSlidePageCommand,
   SetSlideAnimationsCommand,
   SetSlideSizeCommand,
@@ -122,6 +123,7 @@ import {
   FImageBuilder,
   FSlideChart,
   FSlideChartBuilder,
+  FSlideImageBuilder,
   mapChartTypeStringToSlideChartType,
 } from './f-image-and-chart';
 import {
@@ -139,7 +141,12 @@ import {
   normalizeShapeTransformInput,
   wrapShapeFacade,
 } from './f-shape';
-import { FSlideTable, FSlideTableBuilder, FSlideTableCell } from './f-slide-table';
+import {
+  FSlideTable,
+  FSlideTableBuilder,
+  FSlideTableCell,
+  FSlideTableRange,
+} from './f-slide-table';
 
 function bytesToBase64DataUrl(bytes: Uint8Array, mimeType = 'image/png'): string {
   let binary = '';
@@ -158,13 +165,18 @@ export class FSlidePage extends FBase {
   constructor(
     private readonly _model: SlideUnitModel,
     private readonly _commandService: ICommandService,
-    private readonly _slideId: string
+    private readonly _slideId: string,
+    private readonly _injector?: Injector
   ) {
     super();
   }
 
   override ensureNotDisposed(): void {
     super.ensureNotDisposed();
+  }
+
+  get id(): string {
+    return this._slideId;
   }
 
   get unitId(): string {
@@ -354,43 +366,43 @@ export class FSlidePage extends FBase {
 
   private _wrapLegacyPageElement(el: ISlideElement): FPageElement {
     if (el.type === 'chart') {
-      return new FSlideChart(this._model, this._commandService, this._slideId, el.id, true);
+      return new FSlideChart(this._model, this._commandService, this._slideId, el.id, true, this._injector);
     }
     if (el.type === 'table') {
-      return new FSlideTable(this._model, this._commandService, this._slideId, el.id);
+      return new FSlideTable(this._model, this._commandService, this._slideId, el.id, this._injector);
     }
     if (el.type === 'video' || el.type === 'audio') {
-      return new FSlideMedia(this._model, this._commandService, this._slideId, el.id);
+      return new FSlideMedia(this._model, this._commandService, this._slideId, el.id, undefined, this._injector);
     }
     if (el.type === 'image') {
-      return new FImage(this._model, this._commandService, this._slideId, el.id);
+      return new FImage(this._model, this._commandService, this._slideId, el.id, this._injector);
     }
     if (el.type === 'group') {
-      return new FGroup(this._model, this._commandService, this._slideId, el.id);
+      return new FGroup(this._model, this._commandService, this._slideId, el.id, undefined, this._injector);
     }
-    return new FPageElement(this._model, this._commandService, this._slideId, el.id);
+    return new FPageElement(this._model, this._commandService, this._slideId, el.id, undefined, this._injector);
   }
 
   private _wrapProElement(el: ISlideElement): FPageElement {
     if (el.type === 'table') {
-      return new FSlideTable(this._model, this._commandService, this._slideId, el.id);
+      return new FSlideTable(this._model, this._commandService, this._slideId, el.id, this._injector);
     }
     if (el.type === 'chart') {
-      return new FSlideChart(this._model, this._commandService, this._slideId, el.id, false);
+      return new FSlideChart(this._model, this._commandService, this._slideId, el.id, false, this._injector);
     }
     if (el.type === 'image') {
-      return new FImage(this._model, this._commandService, this._slideId, el.id);
+      return new FImage(this._model, this._commandService, this._slideId, el.id, this._injector);
     }
     if (el.type === 'group') {
-      return new FGroup(this._model, this._commandService, this._slideId, el.id);
+      return new FGroup(this._model, this._commandService, this._slideId, el.id, undefined, this._injector);
     }
     if (el.type === 'video' || el.type === 'audio') {
-      return new FSlideMedia(this._model, this._commandService, this._slideId, el.id);
+      return new FSlideMedia(this._model, this._commandService, this._slideId, el.id, undefined, this._injector);
     }
     if (isShapeOrSmartArtOrConnectorElement(el)) {
-      return wrapShapeFacade(this._model, this._commandService, this._slideId, el);
+      return wrapShapeFacade(this._model, this._commandService, this._slideId, el, this._injector);
     }
-    return new FPageElement(this._model, this._commandService, this._slideId, el.id);
+    return new FPageElement(this._model, this._commandService, this._slideId, el.id, undefined, this._injector);
   }
 
   getElements(): FPageElement[] {
@@ -454,24 +466,35 @@ export class FSlidePage extends FBase {
   getChartById(id: string): FSlideChart | null {
     const el = this._model.getElement(this._slideId, id);
     if (!el || el.type !== 'chart') return null;
-    return new FSlideChart(this._model, this._commandService, this._slideId, id, true);
+    return new FSlideChart(this._model, this._commandService, this._slideId, id, true, this._injector);
   }
 
   getMediaById(id: string): FSlideMedia | null {
     const el = this._model.getElement(this._slideId, id);
     if (!el || (el.type !== 'video' && el.type !== 'audio')) return null;
-    return new FSlideMedia(this._model, this._commandService, this._slideId, id);
+    return new FSlideMedia(this._model, this._commandService, this._slideId, id, undefined, this._injector);
   }
 
   // =========================================================================
   // Tables (`newTable`, `insertTable`, `insertTableFromData`, `getTables`, ...)
   // =========================================================================
 
-  newTable(existing?: ISlideTableBuilderInfo | FSlideTable): FSlideTableBuilder {
-    if (existing instanceof FSlideTable) {
-      return existing.toBuilder();
+  newTable(
+    rowsOrExisting?: number | ISlideTableBuilderInfo | FSlideTable,
+    columns?: number
+  ): FSlideTableBuilder {
+    if (rowsOrExisting instanceof FSlideTable) {
+      return rowsOrExisting.toBuilder();
     }
-    return new FSlideTableBuilder(this.unitId, this._slideId, existing);
+    if (typeof rowsOrExisting === 'number') {
+      const rCount = Math.max(1, Math.floor(rowsOrExisting));
+      const cCount = Math.max(1, Math.floor(columns ?? 2));
+      const emptyMatrix = Array.from({ length: rCount }, () =>
+        Array.from({ length: cCount }, () => '')
+      );
+      return new FSlideTableBuilder(this.unitId, this._slideId).setValues(emptyMatrix);
+    }
+    return new FSlideTableBuilder(this.unitId, this._slideId, rowsOrExisting);
   }
 
   private _builderInfoToTableElement(info: ISlideTableBuilderInfo): Partial<ISlideTableElement> {
@@ -561,11 +584,31 @@ export class FSlidePage extends FBase {
   insertTable(
     tableInfoOrBuilder: ISlideTableBuilderInfo | FSlideTableBuilder,
     index?: number
+  ): FSlideTable | null;
+  insertTable(
+    rows: number,
+    columns: number,
+    options?: ICreateSlideTableOptions,
+    index?: number
+  ): FSlideTable | null;
+  insertTable(
+    tableInfoOrBuilderOrRows: ISlideTableBuilderInfo | FSlideTableBuilder | number,
+    indexOrColumns?: number,
+    maybeOptions?: ICreateSlideTableOptions,
+    maybeIndex?: number
   ): FSlideTable | null {
+    if (typeof tableInfoOrBuilderOrRows === 'number') {
+      const rCount = Math.max(1, Math.floor(tableInfoOrBuilderOrRows));
+      const cCount = Math.max(1, Math.floor(Number(indexOrColumns) || 1));
+      const emptyGrid = Array.from({ length: rCount }, () =>
+        Array.from({ length: cCount }, () => '')
+      );
+      return this.insertTableFromData(emptyGrid, maybeOptions, maybeIndex);
+    }
     const info =
-      tableInfoOrBuilder instanceof FSlideTableBuilder
-        ? tableInfoOrBuilder.build()
-        : tableInfoOrBuilder;
+      tableInfoOrBuilderOrRows instanceof FSlideTableBuilder
+        ? tableInfoOrBuilderOrRows.build()
+        : tableInfoOrBuilderOrRows;
     const tableEl = this._builderInfoToTableElement(info);
     const elementId = tableEl.id!;
     const ok = this._commandService.syncExecuteCommand(AddSlideElementCommand.id, {
@@ -573,10 +616,10 @@ export class FSlidePage extends FBase {
       slideId: this._slideId,
       elementType: 'table',
       element: tableEl,
-      index,
+      index: indexOrColumns,
     });
     if (!ok) return null;
-    return new FSlideTable(this._model, this._commandService, this._slideId, elementId);
+    return new FSlideTable(this._model, this._commandService, this._slideId, elementId, this._injector);
   }
 
   insertTableFromData(
@@ -605,19 +648,19 @@ export class FSlidePage extends FBase {
     return this._model
       .getSlideElementsOrdered(this._slideId)
       .filter((el): el is ISlideTableElement => el.type === 'table')
-      .map((el) => new FSlideTable(this._model, this._commandService, this._slideId, el.id));
+      .map((el) => new FSlideTable(this._model, this._commandService, this._slideId, el.id, this._injector));
   }
 
   getTableById(id: string): FSlideTable | null {
     const direct = this._model.getElement(this._slideId, id);
     if (direct && direct.type === 'table') {
-      return new FSlideTable(this._model, this._commandService, this._slideId, direct.id);
+      return new FSlideTable(this._model, this._commandService, this._slideId, direct.id, this._injector);
     }
     const byTableId = this._model
       .getSlideElementsOrdered(this._slideId)
       .find((el): el is ISlideTableElement => el.type === 'table' && el.tableId === id);
     if (!byTableId) return null;
-    return new FSlideTable(this._model, this._commandService, this._slideId, byTableId.id);
+    return new FSlideTable(this._model, this._commandService, this._slideId, byTableId.id, this._injector);
   }
 
   getTableAt(index: number): FSlideTable | null {
@@ -731,7 +774,7 @@ export class FSlidePage extends FBase {
         } as Partial<ISlideElement>,
       });
       if (!ok) return null;
-      return new FConnectorShape(this._model, this._commandService, this._slideId, id);
+      return new FConnectorShape(this._model, this._commandService, this._slideId, id, undefined, this._injector);
     }
 
     if (rawPreset === ShapeTypeEnum.TextBox) {
@@ -759,7 +802,7 @@ export class FSlidePage extends FBase {
         } as Partial<ISlideElement>,
       });
       if (!ok) return null;
-      return new FShape(this._model, this._commandService, this._slideId, id);
+      return new FShape(this._model, this._commandService, this._slideId, id, undefined, this._injector);
     }
 
     const fillColor =
@@ -804,25 +847,26 @@ export class FSlidePage extends FBase {
       } as Partial<ISlideShapeElement>,
     });
     if (!ok) return null;
-    return new FShape(this._model, this._commandService, this._slideId, id);
+    return new FShape(this._model, this._commandService, this._slideId, id, undefined, this._injector);
   }
 
   getShape(id: string): FShape | null {
     const el = this._model.getElement(this._slideId, id);
     if (!el || !isShapeOrSmartArtOrConnectorElement(el)) return null;
-    return wrapShapeFacade(this._model, this._commandService, this._slideId, el);
+    return wrapShapeFacade(this._model, this._commandService, this._slideId, el, this._injector);
   }
 
   getShapes(): FShape[] {
     return this._model
       .getSlideElementsOrdered(this._slideId)
       .filter((el) => isShapeOrSmartArtOrConnectorElement(el))
-      .map((el) => wrapShapeFacade(this._model, this._commandService, this._slideId, el));
+      .map((el) => wrapShapeFacade(this._model, this._commandService, this._slideId, el, this._injector));
   }
 
   insertSmartArt(
     layoutId = 'urn:microsoft.com/office/officeart/2005/8/layout/process1',
-    transform?: Partial<ISlideDrawingTransform>
+    transform?: Partial<ISlideDrawingTransform>,
+    labels?: string[]
   ): FShape | null {
     const left = transform?.left ?? 80;
     const top = transform?.top ?? 150;
@@ -830,22 +874,9 @@ export class FSlidePage extends FBase {
     const height = Math.max(40, transform?.height ?? 160);
     const rotation = transform?.rotation ?? 0;
 
-    const smartArtData = createInitialSmartArtData(layoutId, width, height);
+    const smartArtData = createInitialSmartArtData(layoutId, width, height, labels);
     const items = smartArtDataToItems(smartArtData);
-    const lower = layoutId.toLowerCase();
-    const layout = lower.includes('hier') || lower.includes('org')
-      ? 'hierarchy'
-      : lower.includes('cycle')
-        ? 'cycle'
-        : lower.includes('matrix')
-          ? 'matrix'
-          : lower.includes('pyramid')
-            ? 'pyramid'
-            : lower.includes('funnel')
-              ? 'funnel'
-              : lower.includes('timeline')
-                ? 'timeline'
-                : 'process';
+    const { internalLayout: layout } = resolveSmartArtCategoryAndLayout(layoutId);
 
     const id = `el-${generateRandomId(6)}`;
     const ok = this._commandService.syncExecuteCommand(AddSlideElementCommand.id, {
@@ -861,8 +892,12 @@ export class FSlidePage extends FBase {
         height,
         rotation,
         layout,
+        smartArtType: layout,
+        layoutId: smartArtData.layout.id,
         items,
         smartArtData,
+        presentationShapes: smartArtData.presentationShapes,
+        presentationShapeOrder: smartArtData.presentationShapeOrder,
         shapeData: {
           shapeType: ShapeTypeEnum.SmartArt,
           smartArt: smartArtData,
@@ -870,7 +905,7 @@ export class FSlidePage extends FBase {
       } as Partial<ISlideSmartArtElement>,
     });
     if (!ok) return null;
-    return new FShape(this._model, this._commandService, this._slideId, id);
+    return new FShape(this._model, this._commandService, this._slideId, id, undefined, this._injector);
   }
 
   // =========================================================================
@@ -917,7 +952,7 @@ export class FSlidePage extends FBase {
       } as Partial<ISlideImageElement>,
     });
     if (!ok) return null;
-    return new FImage(this._model, this._commandService, this._slideId, elementId);
+    return new FImage(this._model, this._commandService, this._slideId, elementId, this._injector);
   }
 
   async insertImageAsync(
@@ -956,13 +991,13 @@ export class FSlidePage extends FBase {
     return this._model
       .getSlideElementsOrdered(this._slideId)
       .filter((el): el is ISlideImageElement => el.type === 'image')
-      .map((el) => new FImage(this._model, this._commandService, this._slideId, el.id));
+      .map((el) => new FImage(this._model, this._commandService, this._slideId, el.id, this._injector));
   }
 
   getImageById(id: string): FImage | null {
     const el = this._model.getElement(this._slideId, id);
     if (!el || el.type !== 'image') return null;
-    return new FImage(this._model, this._commandService, this._slideId, id);
+    return new FImage(this._model, this._commandService, this._slideId, id, this._injector);
   }
 
   updateImage(imageInfo: ISlideImageBuilderInfo | FImageBuilder): FImage | null {
@@ -1060,26 +1095,26 @@ export class FSlidePage extends FBase {
       } as Partial<ISlideChartElement>,
     });
     if (!ok) return null;
-    return new FSlideChart(this._model, this._commandService, this._slideId, elementId, false);
+    return new FSlideChart(this._model, this._commandService, this._slideId, elementId, false, this._injector);
   }
 
   getChart(id: string): FSlideChart | null {
     const direct = this._model.getElement(this._slideId, id);
     if (direct && direct.type === 'chart') {
-      return new FSlideChart(this._model, this._commandService, this._slideId, direct.id, false);
+      return new FSlideChart(this._model, this._commandService, this._slideId, direct.id, false, this._injector);
     }
     const byChartId = this._model
       .getSlideElementsOrdered(this._slideId)
       .find((el): el is ISlideChartElement => el.type === 'chart' && el.chartId === id);
     if (!byChartId) return null;
-    return new FSlideChart(this._model, this._commandService, this._slideId, byChartId.id, false);
+    return new FSlideChart(this._model, this._commandService, this._slideId, byChartId.id, false, this._injector);
   }
 
   getCharts(): FSlideChart[] {
     return this._model
       .getSlideElementsOrdered(this._slideId)
       .filter((el): el is ISlideChartElement => el.type === 'chart')
-      .map((el) => new FSlideChart(this._model, this._commandService, this._slideId, el.id, false));
+      .map((el) => new FSlideChart(this._model, this._commandService, this._slideId, el.id, false, this._injector));
   }
 
   // =========================================================================
@@ -1145,7 +1180,7 @@ export class FSlidePage extends FBase {
       .getSlideElementsOrdered(this._slideId)
       .find((el): el is ISlideGroupElement => el.type === 'group' && !beforeSet.has(el.id));
     if (!created) return null;
-    return new FGroup(this._model, this._commandService, this._slideId, created.id);
+    return new FGroup(this._model, this._commandService, this._slideId, created.id, undefined, this._injector);
   }
 
   group(elementsOrIds: Array<string | FPageElement>, name?: string): FGroup | null {
@@ -1154,7 +1189,7 @@ export class FSlidePage extends FBase {
   }
 
   ungroupElement(groupId: string): FPageElement[] {
-    const grp = new FGroup(this._model, this._commandService, this._slideId, groupId);
+    const grp = new FGroup(this._model, this._commandService, this._slideId, groupId, undefined, this._injector);
     return grp.ungroup();
   }
 
@@ -1166,14 +1201,14 @@ export class FSlidePage extends FBase {
   getGroup(groupId: string): FGroup | null {
     const el = this._model.getElement(this._slideId, groupId);
     if (!el || el.type !== 'group') return null;
-    return new FGroup(this._model, this._commandService, this._slideId, groupId);
+    return new FGroup(this._model, this._commandService, this._slideId, groupId, undefined, this._injector);
   }
 
   getGroups(): FGroup[] {
     return this._model
       .getSlideElementsOrdered(this._slideId)
       .filter((el): el is ISlideGroupElement => el.type === 'group')
-      .map((el) => new FGroup(this._model, this._commandService, this._slideId, el.id));
+      .map((el) => new FGroup(this._model, this._commandService, this._slideId, el.id, undefined, this._injector));
   }
 
   mergeShapes(elementIds: string[], mode: SlideShapeBooleanMode): ISlideShapeElement[] {
@@ -1336,6 +1371,10 @@ export class FSlideDeck extends FBase {
     super.ensureNotDisposed();
   }
 
+  get id(): string {
+    return this.getId();
+  }
+
   getId(): string {
     return this._slideModel.getUnitId();
   }
@@ -1372,12 +1411,12 @@ export class FSlideDeck extends FBase {
   getSlides(): FSlidePage[] {
     return this._slideModel
       .getSlideOrder()
-      .map((slideId) => new FSlidePage(this._slideModel, this._commandService, slideId));
+      .map((slideId) => new FSlidePage(this._slideModel, this._commandService, slideId, this._injector));
   }
 
   getSlideById(slideId: string): FSlidePage | null {
     if (!this._slideModel.getSlide(slideId)) return null;
-    return new FSlidePage(this._slideModel, this._commandService, slideId);
+    return new FSlidePage(this._slideModel, this._commandService, slideId, this._injector);
   }
 
   getSlideByIndex(index: number): FSlidePage | null {
@@ -1389,7 +1428,7 @@ export class FSlideDeck extends FBase {
   getActiveSlide(): FSlidePage | null {
     const active = this._slideModel.getActiveSlide();
     if (!active) return null;
-    return new FSlidePage(this._slideModel, this._commandService, active.id);
+    return new FSlidePage(this._slideModel, this._commandService, active.id, this._injector);
   }
 
   setActiveSlide(slideOrId: string | FSlidePage): this {
@@ -1917,11 +1956,13 @@ export {
   FSlideChart,
   FSlideChartBuilder,
   FSlideDeck as FPresentation,
+  FSlideImageBuilder,
   FSlideMedia,
   FSlideObjectPermission,
   FSlidePage as FSlide,
   FSlideTable,
   FSlideTableBuilder,
   FSlideTableCell,
+  FSlideTableRange,
   FPresentationPermission,
 };

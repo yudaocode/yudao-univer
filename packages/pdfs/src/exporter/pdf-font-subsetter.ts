@@ -124,7 +124,10 @@ export function collectUsedCodePointsFromPdfUnit(
           }
         }
       } else if (el.type === PdfElementType.LIST) {
-        addCodePointsOfString(codePoints, '•1234567890.☑ ');
+        addCodePointsOfString(
+          codePoints,
+          '\u2022\u25E6\u25AA\u25C6\u2013\u25B8\u2713[]()ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz1234567890.\u2611 '
+        );
         for (const item of el.items) {
           addCodePointsOfString(codePoints, resolveTemplateString(item, undefined, effectiveData, pageCtx));
         }

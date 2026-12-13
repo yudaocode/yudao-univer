@@ -1,8 +1,14 @@
 import { generateRandomId } from '@univerjs/core';
+import {
+  extractHyperlinkValue,
+  isRelationalLinkField,
+  roundToPrecision,
+  toNumericValue,
+} from '../engine/base-formula-engine';
 import { queryBaseTableView } from '../engine/base-query-engine';
 import { createDefaultBaseUnitData } from '../presets/base-presets';
-import type { IBaseTable, IBaseUnitData } from '../types/base-data';
-import { buildBaseTableFromGridRows } from './csv-codec';
+import type { IBaseHyperlinkValue, IBaseTable, IBaseUnitData } from '../types/base-data';
+import { buildBaseTableFromGridRows, serializePeopleCellToken } from './csv-codec';
 
 // ============================================================================
 // Pure-TS CRC32, ZIP Reader/Writer & RFC-1951 Raw DEFLATE Decompressor
@@ -429,7 +435,15 @@ export function exportBaseToXlsxBytes(
   };
 
   const usedSheetNames = new Set<string>();
-  const sheetMetas: Array<{ sheetId: number; rId: string; name: string; fileName: string; xml: string }> = [];
+  const sheetMetas: Array<{
+    sheetId: number;
+    rId: string;
+    name: string;
+    fileName: string;
+    xml: string;
+    relsFileName?: string;
+    relsXml?: string;
+  }> = [];
 
   targetTableIds.forEach((tid, sIdx) => {
     const query = queryBaseTableView(unitData, tid);
@@ -444,6 +458,7 @@ export function exportBaseToXlsxBytes(
       .join('');
 
     const rowsXml: string[] = [];
+    const sheetHyperlinks: Array<{ ref: string; rId: string; target: string; display: string }> = [];
 
     // Row 1: Styled Header Row (s="1")
     const headerCells = fields
@@ -468,6 +483,45 @@ export function exportBaseToXlsxBytes(
             return `<c r="${ref}" t="b"><v>${rawVal ? 1 : 0}</v></c>`;
           }
 
+          if (field.type === 'progress') {
+            const num = toNumericValue(rawVal);
+            if (num !== null) {
+              const isUnitFractionScale =
+                (field.config?.end !== undefined && field.config.end <= 1) ||
+                (field.config?.end === undefined && num > 0 && num < 1);
+              const excelFrac = isUnitFractionScale
+                ? roundToPrecision(num, 6)
+                : roundToPrecision(num / 100, 6);
+              return `<c r="${ref}" s="4"><v>${excelFrac}</v></c>`;
+            }
+          }
+
+          if (field.type === 'person' || field.type === 'group') {
+            const token = serializePeopleCellToken(rawVal, field.type);
+            if (!token) return '';
+            const sstIdx = internString(token);
+            return `<c r="${ref}" t="s"><v>${sstIdx}</v></c>`;
+          }
+
+          const isHyperlinkField =
+            field.type === 'url' ||
+            (field.type === 'link' && !isRelationalLinkField(field)) ||
+            Boolean(rawVal && typeof rawVal === 'object' && !Array.isArray(rawVal) && 'url' in rawVal);
+          if (isHyperlinkField) {
+            const hl = extractHyperlinkValue(rawVal);
+            if (!hl || !hl.url) return '';
+            const cellText = hl.text || hl.url;
+            const sstIdx = internString(cellText);
+            const hlRId = `rIdHl${sheetHyperlinks.length + 1}`;
+            sheetHyperlinks.push({
+              ref,
+              rId: hlRId,
+              target: hl.url,
+              display: cellText,
+            });
+            return `<c r="${ref}" t="s"><v>${sstIdx}</v></c>`;
+          }
+
           if (
             typeof rawVal === 'number' &&
             Number.isFinite(rawVal) &&
@@ -476,6 +530,7 @@ export function exportBaseToXlsxBytes(
               field.type === 'percent' ||
               field.type === 'rating' ||
               field.type === 'autoNumber' ||
+              field.type === 'numbering' ||
               field.type === 'count' ||
               field.type === 'rollup' ||
               field.type === 'formula')
@@ -495,14 +550,39 @@ export function exportBaseToXlsxBytes(
 
     const lastCol = colIndexToLetters(Math.max(0, fields.length - 1));
     const lastRow = query.rows.length + 1;
+    const hyperlinksXml =
+      sheetHyperlinks.length > 0
+        ? `<hyperlinks>` +
+          sheetHyperlinks
+            .map(
+              (h) =>
+                `<hyperlink ref="${h.ref}" r:id="${h.rId}" display="${escapeXml(h.display)}"/>`
+            )
+            .join('') +
+          `</hyperlinks>`
+        : '';
     const sheetXml =
       `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
-      `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">` +
+      `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">` +
       `<dimension ref="A1:${lastCol}${lastRow}"/>` +
       `<sheetViews><sheetView workbookViewId="0"/></sheetViews>` +
       `<cols>${colsXml}</cols>` +
       `<sheetData>${rowsXml.join('')}</sheetData>` +
+      hyperlinksXml +
       `</worksheet>`;
+
+    const sheetRelsXml =
+      sheetHyperlinks.length > 0
+        ? `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
+          `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
+          sheetHyperlinks
+            .map(
+              (h) =>
+                `<Relationship Id="${h.rId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="${escapeXml(h.target)}" TargetMode="External"/>`
+            )
+            .join('') +
+          `</Relationships>`
+        : undefined;
 
     sheetMetas.push({
       sheetId: sIdx + 1,
@@ -510,6 +590,8 @@ export function exportBaseToXlsxBytes(
       name: sheetName,
       fileName: `worksheets/sheet${sIdx + 1}.xml`,
       xml: sheetXml,
+      relsFileName: sheetRelsXml ? `worksheets/_rels/sheet${sIdx + 1}.xml.rels` : undefined,
+      relsXml: sheetRelsXml,
     });
   });
 
@@ -582,11 +664,12 @@ export function exportBaseToXlsxBytes(
     `<border><left/><right/><top/><bottom style="thin"><color rgb="FFCBD5E1"/></bottom><diagonal/></border>` +
     `</borders>` +
     `<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>` +
-    `<cellXfs count="4">` +
+    `<cellXfs count="5">` +
     `<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>` +
     `<xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1"/>` +
     `<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>` +
     `<xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>` +
+    `<xf numFmtId="9" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>` +
     `</cellXfs>` +
     `</styleSheet>`;
 
@@ -605,10 +688,21 @@ export function exportBaseToXlsxBytes(
     { name: 'xl/_rels/workbook.xml.rels', data: UTF8_ENCODER.encode(workbookRelsXml) },
     { name: 'xl/styles.xml', data: UTF8_ENCODER.encode(stylesXml) },
     { name: 'xl/sharedStrings.xml', data: UTF8_ENCODER.encode(sstXml) },
-    ...sheetMetas.map((m) => ({
-      name: `xl/${m.fileName}`,
-      data: UTF8_ENCODER.encode(m.xml),
-    })),
+    ...sheetMetas.flatMap((m) => {
+      const items: IZipEntryInput[] = [
+        {
+          name: `xl/${m.fileName}`,
+          data: UTF8_ENCODER.encode(m.xml),
+        },
+      ];
+      if (m.relsFileName && m.relsXml) {
+        items.push({
+          name: `xl/${m.relsFileName}`,
+          data: UTF8_ENCODER.encode(m.relsXml),
+        });
+      }
+      return items;
+    }),
   ];
 
   return buildZipStoreBytes(zipInputs);
@@ -635,11 +729,16 @@ function parseSharedStringsXml(xml: string): string[] {
   return result;
 }
 
-function parseDateStyleIndices(stylesXml?: string): Set<number> {
+function parseStyleCategories(stylesXml?: string): {
+  dateStyleIds: Set<number>;
+  percentStyleIds: Set<number>;
+} {
   const dateStyleIds = new Set<number>();
-  if (!stylesXml) return dateStyleIds;
+  const percentStyleIds = new Set<number>();
+  if (!stylesXml) return { dateStyleIds, percentStyleIds };
 
   const customDateFmtIds = new Set<number>();
+  const customPercentFmtIds = new Set<number>();
   const fmtRegex = /<numFmt\b([^>]*)\/?>/g;
   let m: RegExpExecArray | null;
   while ((m = fmtRegex.exec(stylesXml)) !== null) {
@@ -647,15 +746,18 @@ function parseDateStyleIndices(stylesXml?: string): Set<number> {
     const idMatch = /\bnumFmtId="(\d+)"/.exec(attrs);
     const codeMatch = /\bformatCode="([^"]*)"/.exec(attrs);
     if (idMatch && codeMatch) {
+      const fmtId = Number(idMatch[1]);
       const code = unescapeXml(codeMatch[1]).toLowerCase();
-      if (/[ymd]/.test(code) && !/[#0]/.test(code)) {
-        customDateFmtIds.add(Number(idMatch[1]));
+      if (code.includes('%')) {
+        customPercentFmtIds.add(fmtId);
+      } else if (/[ymd]/.test(code) && !/[#0]/.test(code)) {
+        customDateFmtIds.add(fmtId);
       }
     }
   }
 
   const cellXfsMatch = /<cellXfs\b[^>]*>([\s\S]*?)<\/cellXfs>/.exec(stylesXml);
-  if (!cellXfsMatch) return dateStyleIds;
+  if (!cellXfsMatch) return { dateStyleIds, percentStyleIds };
 
   const xfRegex = /<xf\b([^>]*)(?:\/>|>[\s\S]*?<\/xf>)/g;
   let xfIdx = 0;
@@ -664,13 +766,16 @@ function parseDateStyleIndices(stylesXml?: string): Set<number> {
     if (numFmtMatch) {
       const fmtId = Number(numFmtMatch[1]);
       const isBuiltinDate = (fmtId >= 14 && fmtId <= 22) || (fmtId >= 45 && fmtId <= 47);
-      if (isBuiltinDate || customDateFmtIds.has(fmtId)) {
+      const isBuiltinPercent = fmtId === 9 || fmtId === 10;
+      if (isBuiltinPercent || customPercentFmtIds.has(fmtId)) {
+        percentStyleIds.add(xfIdx);
+      } else if (isBuiltinDate || customDateFmtIds.has(fmtId)) {
         dateStyleIds.add(xfIdx);
       }
     }
     xfIdx++;
   }
-  return dateStyleIds;
+  return { dateStyleIds, percentStyleIds };
 }
 
 function excelSerialToIsoDate(serial: number): string {
@@ -680,11 +785,58 @@ function excelSerialToIsoDate(serial: number): string {
   return new Date(ms).toISOString().slice(0, 10);
 }
 
+function parseWorksheetHyperlinks(
+  sheetXml: string,
+  sheetRelsXml?: string
+): Map<string, { url: string; display?: string }> {
+  const relsById = new Map<string, string>();
+  if (sheetRelsXml) {
+    const relRegex = /<Relationship\b([^>]*)\/?>/g;
+    let rm: RegExpExecArray | null;
+    while ((rm = relRegex.exec(sheetRelsXml)) !== null) {
+      const idM = /\bId="([^"]+)"/.exec(rm[1]);
+      const targetM = /\bTarget="([^"]+)"/.exec(rm[1]);
+      const typeM = /\bType="([^"]+)"/.exec(rm[1]);
+      if (idM && targetM && (!typeM || typeM[1].toLowerCase().includes('hyperlink'))) {
+        relsById.set(idM[1], unescapeXml(targetM[1]));
+      }
+    }
+  }
+
+  const out = new Map<string, { url: string; display?: string }>();
+  const hlBlockMatch = /<hyperlinks\b[^>]*>([\s\S]*?)<\/hyperlinks>/.exec(sheetXml);
+  if (!hlBlockMatch) return out;
+
+  const hlRegex = /<hyperlink\b([^>]*)\/?>/g;
+  let hm: RegExpExecArray | null;
+  while ((hm = hlRegex.exec(hlBlockMatch[1])) !== null) {
+    const attrs = hm[1];
+    const refM = /\bref="([A-Za-z]+)(\d+)"/.exec(attrs);
+    if (!refM) continue;
+    const colIdx = lettersToColIndex(refM[1]);
+    const rowIdx = Math.max(0, Number(refM[2]) - 1);
+    const ridM = /\br:id="([^"]+)"/.exec(attrs);
+    const locM = /\blocation="([^"]+)"/.exec(attrs);
+    const dispM = /\bdisplay="([^"]*)"/.exec(attrs);
+    const url = (ridM ? relsById.get(ridM[1]) : undefined) ?? (locM ? unescapeXml(locM[1]) : '');
+    if (!url) continue;
+    out.set(`${rowIdx}:${colIdx}`, {
+      url,
+      display: dispM ? unescapeXml(dispM[1]) : undefined,
+    });
+  }
+  return out;
+}
+
 function parseWorksheetGrid(
   sheetXml: string,
   sharedStrings: string[],
-  dateStyleIds: Set<number>
-): string[][] {
+  dateStyleIds: Set<number>,
+  percentStyleIds: Set<number>,
+  sheetRelsXml?: string
+): { grid: string[][]; hyperlinksByCoord: Map<string, IBaseHyperlinkValue> } {
+  const rawHyperlinks = parseWorksheetHyperlinks(sheetXml, sheetRelsXml);
+  const hyperlinksByCoord = new Map<string, IBaseHyperlinkValue>();
   const grid: string[][] = [];
   const rowRegex = /<row\b([^>]*)>([\s\S]*?)<\/row>/g;
   let rowMatch: RegExpExecArray | null;
@@ -730,7 +882,14 @@ function parseWorksheetGrid(
           strVal = rawV;
         } else if (rawV !== '') {
           const num = Number(rawV);
-          if (dateStyleIds.has(styleIdx) && Number.isFinite(num) && num > 20000 && num < 80000) {
+          if (percentStyleIds.has(styleIdx) && Number.isFinite(num)) {
+            strVal = `${roundToPrecision(num * 100, 4)}%`;
+          } else if (
+            dateStyleIds.has(styleIdx) &&
+            Number.isFinite(num) &&
+            num > 20000 &&
+            num < 80000
+          ) {
             strVal = excelSerialToIsoDate(num);
           } else {
             strVal = rawV;
@@ -738,12 +897,25 @@ function parseWorksheetGrid(
         }
       }
 
+      const coordKey = `${rowIndex}:${colIdx}`;
+      const hl = rawHyperlinks.get(coordKey);
+      if (hl && hl.url) {
+        const displayText = strVal || hl.display || hl.url;
+        hyperlinksByCoord.set(
+          coordKey,
+          displayText && displayText !== hl.url
+            ? { text: displayText, url: hl.url }
+            : { url: hl.url }
+        );
+        strVal = displayText && displayText !== hl.url ? `[${displayText}](${hl.url})` : hl.url;
+      }
+
       while (rowArr.length <= colIdx) rowArr.push('');
       rowArr[colIdx] = strVal;
     }
   }
 
-  return grid;
+  return { grid, hyperlinksByCoord };
 }
 
 export interface IImportXlsxToBaseOptions {
@@ -769,7 +941,7 @@ export function importXlsxBytesToBase(
 
   const sharedStringsXml = getText('xl/sharedStrings.xml');
   const sharedStrings = sharedStringsXml ? parseSharedStringsXml(sharedStringsXml) : [];
-  const dateStyleIds = parseDateStyleIndices(getText('xl/styles.xml'));
+  const { dateStyleIds, percentStyleIds } = parseStyleCategories(getText('xl/styles.xml'));
 
   // Map rId -> Target worksheet path from xl/_rels/workbook.xml.rels
   const relsMap = new Map<string, string>();
@@ -809,11 +981,24 @@ export function importXlsxBytesToBase(
       continue;
     }
 
-    const grid = parseWorksheetGrid(wsXml, sharedStrings, dateStyleIds);
+    const slashIdx = targetPath.lastIndexOf('/');
+    const wsDir = slashIdx >= 0 ? targetPath.slice(0, slashIdx) : '';
+    const wsBase = slashIdx >= 0 ? targetPath.slice(slashIdx + 1) : targetPath;
+    const wsRelsPath = wsDir ? `${wsDir}/_rels/${wsBase}.rels` : `_rels/${wsBase}.rels`;
+    const wsRelsXml = getText(wsRelsPath);
+
+    const { grid, hyperlinksByCoord } = parseWorksheetGrid(
+      wsXml,
+      sharedStrings,
+      dateStyleIds,
+      percentStyleIds,
+      wsRelsXml
+    );
     const tid = `tbl_${sheetIdx + 1}_${generateRandomId(4)}`;
     const table = buildBaseTableFromGridRows(grid.length ? grid : [['标题']], {
       tableId: tid,
       tableName: sheetName,
+      hyperlinksByCoord,
     });
     tables[tid] = table;
     tableOrder.push(tid);

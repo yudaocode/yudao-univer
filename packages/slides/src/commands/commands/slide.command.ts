@@ -23,6 +23,8 @@ import {
 import { mergeSlideShapes } from '../../renderers/slide-shape-boolean';
 import { ISlideSelectionService } from '../../services/slide-selection.service';
 import {
+  getDefaultSmartArtUrnForLayout,
+  getSlideElementPermissionObjectId,
   type ISlideAccessibilityInspectionResult,
   type ISlideAccessibilityIssue,
   type ISlideAnimation,
@@ -62,7 +64,9 @@ import {
   type ISlideTransition,
   type ISlideUnitData,
   mapInternalSizeToPageSize,
+  resolveSmartArtCategoryAndLayout,
   SLIDE_SIZE_PRESETS,
+  smartArtItemsToData,
   type SlideElementType,
   type SlideLayoutType,
   type SlideShapeBooleanMode,
@@ -363,6 +367,30 @@ export function createDefaultSlideElement(
     }
     case 'smartArt': {
       const p = (partial ?? {}) as Partial<ISlideSmartArtElement>;
+      const w = p.width ?? 760;
+      const h = p.height ?? 240;
+      const rawUrn =
+        p.layoutId ||
+        p.smartArtData?.layout?.id ||
+        getDefaultSmartArtUrnForLayout(p.layout ?? p.smartArtType ?? 'process');
+      const resolvedLayout = resolveSmartArtCategoryAndLayout(rawUrn).internalLayout;
+      const items = p.items
+        ? Tools.deepClone(p.items)
+        : [
+            { id: `sa-${generateRandomId(4)}`, title: '需求洞察', subtitle: '业务痛点梳理' },
+            { id: `sa-${generateRandomId(4)}`, title: '架构设计', subtitle: '模型与指标定义' },
+            { id: `sa-${generateRandomId(4)}`, title: '敏捷交付', subtitle: '自动化验证上线' },
+          ];
+      const smartArtData = p.smartArtData
+        ? Tools.deepClone(p.smartArtData)
+        : smartArtItemsToData({
+            layout: resolvedLayout,
+            layoutId: rawUrn,
+            items,
+            width: w,
+            height: h,
+            rebuildFromItems: true,
+          });
       return {
         ...baseExtras,
         id,
@@ -370,19 +398,21 @@ export function createDefaultSlideElement(
         name: p.name ?? '智能图示',
         x: p.x ?? 100,
         y: p.y ?? 130,
-        width: p.width ?? 760,
-        height: p.height ?? 240,
-        layout: p.layout ?? 'process',
+        width: w,
+        height: h,
+        layout: resolvedLayout,
+        smartArtType: resolvedLayout,
+        layoutId: smartArtData.layout.id,
         title: p.title ?? '核心实施流程',
-        items: p.items
-          ? Tools.deepClone(p.items)
-          : [
-              { id: `sa-${generateRandomId(4)}`, title: '需求洞察', subtitle: '业务痛点梳理' },
-              { id: `sa-${generateRandomId(4)}`, title: '架构设计', subtitle: '模型与指标定义' },
-              { id: `sa-${generateRandomId(4)}`, title: '敏捷交付', subtitle: '自动化验证上线' },
-            ],
+        items,
+        smartArtData,
+        presentationShapes: p.presentationShapes
+          ? Tools.deepClone(p.presentationShapes)
+          : smartArtData.presentationShapes,
+        presentationShapeOrder: p.presentationShapeOrder
+          ? [...p.presentationShapeOrder]
+          : smartArtData.presentationShapeOrder,
         ...(p.rotation !== undefined ? { rotation: p.rotation } : {}),
-        ...(p.smartArtData ? { smartArtData: Tools.deepClone(p.smartArtData) } : {}),
         ...(p.accentColor ? { accentColor: p.accentColor } : {}),
       };
     }
@@ -1022,7 +1052,16 @@ export const UpdateSlideElementsCommand: ICommand<IUpdateSlideElementsCommandPar
     let changed = false;
     for (const upd of params.updates) {
       const existing = slide.elements[upd.id];
-      if (!existing || !canEditSlideObject(prev, slideId, upd.id)) continue;
+      const elemPermPolicy =
+        prev.permissions?.objectPolicies?.[getSlideElementPermissionObjectId(slideId, upd.id)];
+      const isCanvasUnlockPatch =
+        Boolean(upd.patch) &&
+        (upd.patch?.locked === false || upd.patch?.selectable === true) &&
+        !prev.permissions?.lockedElementIds?.includes(upd.id) &&
+        (!elemPermPolicy || elemPermPolicy.edit === 'all');
+      if (!existing || (!isCanvasUnlockPatch && !canEditSlideObject(prev, slideId, upd.id))) {
+        continue;
+      }
       let merged: ISlideElement = upd.element
         ? Tools.deepClone(upd.element)
         : ({ ...existing, ...Tools.deepClone(upd.patch ?? {}), id: existing.id } as ISlideElement);

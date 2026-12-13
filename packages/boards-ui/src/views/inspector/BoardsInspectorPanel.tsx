@@ -1,4 +1,10 @@
-import { ICommandService, IUniverInstanceService, UniverInstanceType } from '@univerjs/core';
+import {
+  generateRandomId,
+  ICommandService,
+  IUniverInstanceService,
+  Tools,
+  UniverInstanceType,
+} from '@univerjs/core';
 import { useDependency, useObservable } from '@univerjs/ui';
 import {
   AddMindmapChildCommand,
@@ -14,14 +20,19 @@ import {
   type BoardRouteType,
   type BoardShapeType,
   type BoardStickyColor,
+  BoardSwimlaneOrientation,
   type BoardUnitModel,
   DeleteBoardElementsCommand,
   GroupBoardElementsInFrameCommand,
+  type IBoardContainerElement,
   type IBoardElement,
   type IBoardEntityField,
   type IBoardFrameElement,
   IBoardSelectionService,
+  type IBoardSwimlaneLane,
   LayoutBoardMindmapCommand,
+  ShapeFillEnum,
+  ShapeLineTypeEnum,
   UpdateBoardElementsCommand,
   UpdateBoardPropsCommand,
 } from '@yudaocode/univer-boards';
@@ -599,7 +610,283 @@ export const BoardsInspectorPanel: React.FC = () => {
         </div>
       )}
 
-      {/* Frame / Swimlane Inspector */}
+      {/* Pro Container & Multi-Lane Swimlane Inspector */}
+      {primary?.type === 'container' && (() => {
+        const containerEl = primary as IBoardContainerElement;
+        const cd = containerEl.containerData;
+        const isSwimlane = cd?.kind === 'swimlane' || Boolean(cd?.swimlane);
+        const sw = cd?.swimlane;
+        const sortedLanes: IBoardSwimlaneLane[] = sw
+          ? [...sw.lanes].sort((a, b) => a.order - b.order)
+          : [];
+        const containerTitle = cd?.title ?? containerEl.title ?? '';
+        const bgFill = cd?.shapeData?.fill?.color ?? containerEl.backgroundColor ?? '#FFFFFF';
+        const headerFill =
+          cd?.headerFillColor ?? cd?.style?.headerFillColor ?? '#F8FAFC';
+        const borderStroke =
+          cd?.shapeData?.stroke?.color ?? containerEl.borderColor ?? '#CBD5E1';
+        const headerH = sw?.headerSize ?? cd?.headerSize ?? (isSwimlane ? 40 : 36);
+        const isCollapsed = Boolean(cd?.collapsed);
+
+        const commitContainerPatch = (
+          mutator: (nextContainer: IBoardContainerElement) => void
+        ) => {
+          const next = Tools.deepClone(containerEl);
+          mutator(next);
+          commandService.syncExecuteCommand(UpdateBoardElementsCommand.id, {
+            unitId,
+            updates: [{ id: containerEl.id, element: next }],
+          });
+        };
+
+        return (
+          <div
+            className="yudao-boards-inspector-group"
+            data-testid="boards-container-inspector"
+            data-container-kind={cd?.kind ?? 'generic'}
+          >
+            <div className="yudao-boards-inspector-heading">
+              {isSwimlane ? '多泳道流程容器配置' : '分组容器属性配置'}
+            </div>
+
+            <label className="yudao-boards-field-row">
+              <span>容器标题</span>
+              <input
+                type="text"
+                data-testid="boards-container-title-input"
+                value={containerTitle}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  commitContainerPatch((next) => {
+                    next.title = val;
+                    next.containerData.title = val;
+                  });
+                }}
+              />
+            </label>
+
+            <label className="yudao-boards-checkbox-label">
+              <input
+                type="checkbox"
+                data-testid="boards-container-collapse-toggle"
+                checked={isCollapsed}
+                onChange={(e) => {
+                  const nextCollapsed = e.target.checked;
+                  commitContainerPatch((next) => {
+                    next.containerData.collapsed = nextCollapsed;
+                    if (nextCollapsed) {
+                      next.containerData.expandedHeight = Math.max(
+                        headerH + 80,
+                        containerEl.height
+                      );
+                      next.height = headerH;
+                      next.transform = {
+                        ...(next.transform ?? {}),
+                        height: headerH,
+                      };
+                    } else {
+                      const restored = next.containerData.expandedHeight ?? 360;
+                      next.height = restored;
+                      next.transform = {
+                        ...(next.transform ?? {}),
+                        height: restored,
+                      };
+                    }
+                  });
+                }}
+              />
+              <span>折叠容器内容</span>
+            </label>
+
+            <label className="yudao-boards-field-row">
+              <span>容器背景色</span>
+              <input
+                type="color"
+                data-testid="boards-container-bg-color"
+                value={bgFill.startsWith('#') ? bgFill : '#FFFFFF'}
+                onChange={(e) => {
+                  const color = e.target.value;
+                  commitContainerPatch((next) => {
+                    next.backgroundColor = color;
+                    next.containerData.shapeData.fill = {
+                      ...(next.containerData.shapeData.fill ?? {}),
+                      fillType: ShapeFillEnum.SolidFill,
+                      color,
+                    };
+                  });
+                }}
+              />
+            </label>
+
+            <label className="yudao-boards-field-row">
+              <span>标题栏底色</span>
+              <input
+                type="color"
+                data-testid="boards-container-header-color"
+                value={headerFill.startsWith('#') ? headerFill : '#F8FAFC'}
+                onChange={(e) => {
+                  const color = e.target.value;
+                  commitContainerPatch((next) => {
+                    next.containerData.headerFillColor = color;
+                    next.containerData.style = {
+                      ...(next.containerData.style ?? {}),
+                      headerFillColor: color,
+                    };
+                  });
+                }}
+              />
+            </label>
+
+            <label className="yudao-boards-field-row">
+              <span>边框颜色</span>
+              <input
+                type="color"
+                data-testid="boards-container-border-color"
+                value={borderStroke.startsWith('#') ? borderStroke : '#CBD5E1'}
+                onChange={(e) => {
+                  const color = e.target.value;
+                  commitContainerPatch((next) => {
+                    next.borderColor = color;
+                    next.containerData.shapeData.stroke = {
+                      ...(next.containerData.shapeData.stroke ?? {}),
+                      lineStrokeType: ShapeLineTypeEnum.SolidLine,
+                      color,
+                    };
+                  });
+                }}
+              />
+            </label>
+
+            {isSwimlane && sw && (
+              <>
+                <label className="yudao-boards-field-row">
+                  <span>泳道方向</span>
+                  <select
+                    data-testid="boards-swimlane-orientation"
+                    value={sw.orientation}
+                    onChange={(e) => {
+                      const nextOrient =
+                        e.target.value === 'horizontal'
+                          ? BoardSwimlaneOrientation.Horizontal
+                          : BoardSwimlaneOrientation.Vertical;
+                      commitContainerPatch((next) => {
+                        if (!next.containerData.swimlane) return;
+                        next.containerData.swimlane.orientation = nextOrient;
+                        next.containerData.swimlane.headerPosition =
+                          nextOrient === 'vertical' ? 'top' : 'left';
+                      });
+                    }}
+                  >
+                    <option value="vertical">纵向列泳道 (Vertical)</option>
+                    <option value="horizontal">横向行泳道 (Horizontal)</option>
+                  </select>
+                </label>
+
+                <div className="yudao-boards-entity-fields-list" data-testid="boards-swimlane-lane-list">
+                  {sortedLanes.map((lane, lIdx) => (
+                    <div key={lane.id} className="yudao-boards-entity-field-edit">
+                      <input
+                        type="text"
+                        data-testid={`boards-swimlane-lane-title-${lane.id}`}
+                        value={lane.title}
+                        placeholder={`泳道 ${lIdx + 1}`}
+                        onChange={(e) => {
+                          const nextTitle = e.target.value;
+                          commitContainerPatch((next) => {
+                            const target = next.containerData.swimlane?.lanes.find(
+                              (l) => l.id === lane.id
+                            );
+                            if (target) target.title = nextTitle;
+                          });
+                        }}
+                      />
+                      <button
+                        type="button"
+                        className="yudao-boards-icon-ghost"
+                        data-testid={`boards-swimlane-remove-lane-${lane.id}`}
+                        disabled={sortedLanes.length <= 1}
+                        title="移除泳道"
+                        onClick={() => {
+                          if (sortedLanes.length <= 1) return;
+                          commitContainerPatch((next) => {
+                            if (!next.containerData.swimlane) return;
+                            next.containerData.swimlane.lanes = next.containerData.swimlane.lanes
+                              .filter((l) => l.id !== lane.id)
+                              .map((l, idx) => ({ ...l, order: idx }));
+                          });
+                        }}
+                      >
+                        <BoardTrashIcon />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="yudao-boards-inline-actions">
+                  <button
+                    type="button"
+                    className="yudao-boards-mini-btn"
+                    data-testid="boards-swimlane-add-lane"
+                    onClick={() => {
+                      commitContainerPatch((next) => {
+                        if (!next.containerData.swimlane) return;
+                        const lanes = next.containerData.swimlane.lanes;
+                        const nextIdx = lanes.length + 1;
+                        const addedSize = 220;
+                        lanes.push({
+                          id: `lane-${generateRandomId(4)}`,
+                          title: `泳道 ${nextIdx}`,
+                          order: lanes.length,
+                          size: addedSize,
+                          minSize: 80,
+                          color: nextIdx % 2 === 1 ? '#F8FAFC' : '#FFFFFF',
+                        });
+                        if (next.containerData.swimlane.orientation === 'vertical') {
+                          next.width += addedSize;
+                          next.transform = { ...(next.transform ?? {}), width: next.width };
+                        } else {
+                          next.height += 120;
+                          next.transform = { ...(next.transform ?? {}), height: next.height };
+                        }
+                      });
+                    }}
+                  >
+                    <BoardPlusIcon /> 新增泳道
+                  </button>
+
+                  <button
+                    type="button"
+                    className="yudao-boards-mini-btn"
+                    data-testid="boards-swimlane-distribute-lanes"
+                    onClick={() => {
+                      commitContainerPatch((next) => {
+                        const nextSw = next.containerData.swimlane;
+                        if (!nextSw || nextSw.lanes.length === 0) return;
+                        const activeCount = Math.max(
+                          1,
+                          nextSw.lanes.filter((l) => !l.collapsed).length
+                        );
+                        const totalAvail =
+                          nextSw.orientation === 'vertical'
+                            ? Math.max(240, next.width)
+                            : Math.max(160, next.height - headerH);
+                        const equalSize = Math.max(80, Math.round(totalAvail / activeCount));
+                        nextSw.lanes = nextSw.lanes.map((l) =>
+                          l.collapsed ? l : { ...l, size: equalSize }
+                        );
+                      });
+                    }}
+                  >
+                    均分泳道尺寸
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        );
+      })()}
+
+      {/* Frame / Legacy Swimlane Inspector */}
       {(primary?.type === 'frame' || primary?.type === 'swimlane') && (
         <div className="yudao-boards-inspector-group">
           <div className="yudao-boards-inspector-heading">容器标题与配色</div>

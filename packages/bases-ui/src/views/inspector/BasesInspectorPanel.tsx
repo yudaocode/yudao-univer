@@ -18,12 +18,15 @@ import {
 import { useActiveBaseWorkspace } from '../hooks/useActiveBaseUnit';
 
 export const BasesInspectorPanel: React.FC = () => {
-  const { unit, snapshot, commandService, selectionService } = useActiveBaseWorkspace();
+  const { unit, snapshot, commandService, selectionService, uiState, uiStateService } =
+    useActiveBaseWorkspace();
   if (!unit || !snapshot) return null;
 
   const activeTable = unit.getActiveTable();
   if (!activeTable) return null;
   const unitId = unit.getUnitId();
+  const disableEdit = Boolean(uiState?.disableEdit);
+  const configuringFieldId = uiState?.configuringFieldId ?? null;
 
   const fields = activeTable.fieldOrder
     .map((fid) => activeTable.fields[fid])
@@ -41,8 +44,10 @@ export const BasesInspectorPanel: React.FC = () => {
           <input
             type="text"
             className="univer-bases-input"
+            disabled={disableEdit}
             value={activeTable.name}
             onChange={(e) => {
+              if (disableEdit) return;
               commandService.syncExecuteCommand(UpdateBaseTableCommand.id, {
                 unitId,
                 tableId: activeTable.id,
@@ -56,8 +61,10 @@ export const BasesInspectorPanel: React.FC = () => {
           <textarea
             className="univer-bases-textarea"
             rows={2}
+            disabled={disableEdit}
             value={activeTable.description ?? ''}
             onChange={(e) => {
+              if (disableEdit) return;
               commandService.syncExecuteCommand(UpdateBaseTableCommand.id, {
                 unitId,
                 tableId: activeTable.id,
@@ -71,15 +78,28 @@ export const BasesInspectorPanel: React.FC = () => {
       <section className="univer-bases-inspector__section">
         <h4>字段模型清单 ({fields.length})</h4>
         <div className="univer-bases-inspector__field-list">
-          {fields.map((f) => (
-            <div key={f.id} className="univer-bases-inspector__field-item">
-              <div className="univer-bases-inline-flex">
-                <BaseFieldTypeIcon type={f.type} />
-                <span>{f.name}</span>
+          {fields.map((f) => {
+            const isFocused = configuringFieldId === f.id;
+            return (
+              <div
+                key={f.id}
+                className={`univer-bases-inspector__field-item ${isFocused ? 'is-active' : ''}`}
+                data-testid={`bases-inspector-field-${f.id}`}
+                data-configuring={isFocused || undefined}
+                onClick={() => {
+                  if (!disableEdit) {
+                    uiStateService?.setConfiguringFieldId(isFocused ? null : f.id);
+                  }
+                }}
+              >
+                <div className="univer-bases-inline-flex">
+                  <BaseFieldTypeIcon type={f.type} />
+                  <span>{f.name}</span>
+                </div>
+                <span className="univer-bases-pill univer-bases-pill--neutral">{f.type}</span>
               </div>
-              <span className="univer-bases-pill univer-bases-pill--neutral">{f.type}</span>
-            </div>
-          ))}
+            );
+          })}
         </div>
       </section>
 

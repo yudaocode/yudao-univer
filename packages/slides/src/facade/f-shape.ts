@@ -4,6 +4,7 @@ import {
   HorizontalAlign,
   type ICommandService,
   type IDocumentData,
+  type Injector,
   type ITextStyle,
   Tools,
   VerticalAlign,
@@ -59,6 +60,7 @@ import {
   type SmartArtDirectionEnum,
   SmartArtInsertPositionEnum,
   SmartArtNodeRoleEnum,
+  SmartArtPresentationShapeRoleEnum,
   SmartArtTextFontSizeModeEnum,
   smartArtDataToItems,
   smartArtItemsToData,
@@ -247,13 +249,17 @@ export class FShapeText extends FBase {
 
   setImageFill(
     imageUrl: string | IShapeImageFill,
-    _fillMode = ShapeImageFillModeEnum.Stretch
+    fillMode = ShapeImageFillModeEnum.Stretch
   ): this {
     const td = this._readTextData();
     const src = typeof imageUrl === 'string' ? imageUrl : imageUrl.imageUrl;
+    const resolvedMode =
+      typeof imageUrl === 'string' ? fillMode : (imageUrl.fillMode ?? fillMode);
     td.textFill = {
       fillType: ShapeFillEnum.PictureFill,
       fillImageSource: src,
+      fillMode: resolvedMode,
+      imageFillMode: resolvedMode,
     };
     return this._commitTextData(td);
   }
@@ -325,52 +331,53 @@ export class FShape extends FPageElement {
     commandService: ICommandService,
     slideId: string,
     elementId: string,
-    detachedSnapshot?: ISlideElement
+    detachedSnapshot?: ISlideElement,
+    injector?: Injector
   ) {
-    super(model, commandService, slideId, elementId, detachedSnapshot);
+    super(model, commandService, slideId, elementId, detachedSnapshot, injector);
   }
 
   getHostType(): 'slide' {
     return 'slide';
   }
 
-  getName(): string {
+  override getName(): string {
     return this.getData()?.name ?? '';
   }
 
-  setName(name: string): this {
+  override setName(name: string): this {
     this._patchElement({ name });
     return this;
   }
 
-  getDescription(): string {
+  override getDescription(): string {
     const el = this.getData();
     return el?.description ?? el?.altText ?? '';
   }
 
-  setDescription(description: string): this {
+  override setDescription(description: string): this {
     this._patchElement({ description, altText: description });
     return this;
   }
 
-  isVisible(): boolean {
+  override isVisible(): boolean {
     const el = this.getData();
     if (!el) return false;
     return el.visible !== false && !el.hidden;
   }
 
-  setVisible(visible: boolean): this {
+  override setVisible(visible: boolean): this {
     this._patchElement({ visible, hidden: !visible });
     return this;
   }
 
-  isSelectable(): boolean {
+  override isSelectable(): boolean {
     const el = this.getData();
     if (!el) return false;
     return el.selectable !== false && !el.locked;
   }
 
-  setSelectable(selectable: boolean): this {
+  override setSelectable(selectable: boolean): this {
     this._patchElement({ selectable, locked: !selectable });
     return this;
   }
@@ -500,7 +507,7 @@ export class FShape extends FPageElement {
     return this.setTransform({ left, top });
   }
 
-  setSize(width: number, height: number): this {
+  override setSize(width: number, height: number): this {
     return this.setTransform({ width: Math.max(1, width), height: Math.max(1, height) });
   }
 
@@ -806,6 +813,7 @@ export class FShape extends FPageElement {
     const el = this.getData();
     if (!el) return this;
     const synced = rebuildSmartArtPresentationShapes(data, el.width, el.height);
+    const { internalLayout } = resolveSmartArtCategoryAndLayout(synced.layout.id);
     const sd: ISmartArtShapeData = {
       ...(this.getShapeData() as IBasicShapeData),
       shapeType: ShapeTypeEnum.SmartArt,
@@ -813,7 +821,12 @@ export class FShape extends FPageElement {
     };
     if (el.type === 'smartArt') {
       this._patchElement({
+        layout: internalLayout,
+        smartArtType: internalLayout,
+        layoutId: synced.layout.id,
         smartArtData: synced,
+        presentationShapes: synced.presentationShapes,
+        presentationShapeOrder: synced.presentationShapeOrder,
         items: smartArtDataToItems(synced),
         shapeData: sd,
       } as Partial<ISlideSmartArtElement>);
@@ -1081,7 +1094,7 @@ export class FShape extends FPageElement {
     return this;
   }
 
-  convertSmartArtToShapes(): FShape[] {
+  convertSmartArtToShapes(options?: { includeConnectors?: boolean }): FShape[] {
     const data = this.getSmartArtData();
     const el = this.getData();
     if (!data || !el) return [];
@@ -1094,6 +1107,9 @@ export class FShape extends FPageElement {
     for (const psId of order) {
       const ps = synced.presentationShapes[psId];
       if (!ps) continue;
+      if (!options?.includeConnectors && ps.role !== SmartArtPresentationShapeRoleEnum.Node) {
+        continue;
+      }
       const newId = `el-${generateRandomId(6)}`;
       const fillColor = ps.shapeData.fill?.color ?? '#2563eb';
       const strokeColor = ps.shapeData.stroke?.color ?? '#1d4ed8';
@@ -1120,7 +1136,9 @@ export class FShape extends FPageElement {
         } as Partial<ISlideShapeElement>,
       });
       if (ok) {
-        createdShapes.push(new FShape(this._model, this._commandService, this._slideId, newId));
+        createdShapes.push(
+          new FShape(this._model, this._commandService, this._slideId, newId, undefined, this._injector)
+        );
       }
     }
 
@@ -1444,15 +1462,16 @@ export function wrapShapeFacade(
   model: SlideUnitModel,
   commandService: ICommandService,
   slideId: string,
-  el: ISlideElement
+  el: ISlideElement,
+  injector?: Injector
 ): FShape {
   if (
     el.type === 'connector' ||
     String(el.shapeData?.shapeType ?? '').toLowerCase().includes('connector')
   ) {
-    return new FConnectorShape(model, commandService, slideId, el.id);
+    return new FConnectorShape(model, commandService, slideId, el.id, undefined, injector);
   }
-  return new FShape(model, commandService, slideId, el.id);
+  return new FShape(model, commandService, slideId, el.id, undefined, injector);
 }
 
 export function normalizeShapeTransformInput(

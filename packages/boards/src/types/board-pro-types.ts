@@ -254,12 +254,16 @@ export interface IBoardContainerData {
   titlePosition?: BoardContainerTitlePosition;
   titleOffsetX?: number;
   headerSize?: number;
+  headerFillColor?: string;
+  collapsed?: boolean;
+  expandedHeight?: number;
   padding: IBoardContainerPadding;
   shapeData: IBoardShapeData;
   behavior: IBoardContainerBehavior;
   capturePolicy: IBoardContainerCapturePolicy;
   style?: {
     titleStyle?: IBoardTextStyle;
+    headerFillColor?: string;
   };
   swimlane?: IBoardSwimlaneData;
   custom?: BoardCustomData;
@@ -709,6 +713,70 @@ export interface IBoardLayoutAnalysis {
   overlaps: Array<{ firstId: string; secondId: string; area: number }>;
   outOfContainerIds: string[];
   issues: IBoardLayoutIssue[];
+  rendered?: boolean;
+  connectorPaths?: Array<{
+    id: string;
+    points: IBoardPoint[];
+    bounds: IBoardRect;
+    labelBounds?: IBoardRect[];
+  }>;
+}
+
+export interface IBoardViewportPoint {
+  x: number;
+  y: number;
+}
+
+export interface IBoardElementFindResult {
+  id: string;
+  elementId: string;
+  pageId: string;
+  type: BoardElementType;
+  text: string;
+  matchedText: string;
+  matchIndex: number;
+  name?: string;
+  bounds: IBoardRect;
+  element: unknown;
+}
+
+export interface IBoardScreenshotOptions {
+  bounds?: {
+    left?: number;
+    top?: number;
+    x?: number;
+    y?: number;
+    width: number;
+    height: number;
+  };
+  elementIds?: readonly string[];
+  frameId?: string;
+  padding?: number;
+  scale?: number;
+  backgroundColor?: string;
+  includeBackground?: boolean;
+  includeGrid?: boolean;
+}
+
+export interface IBoardScreenshotResult {
+  dataUrl: string;
+  width: number;
+  height: number;
+  bounds: {
+    left: number;
+    top: number;
+    width: number;
+    height: number;
+    right: number;
+    bottom: number;
+  };
+}
+
+export interface IBoardRenderedLayoutInspectionOptions {
+  elementIds?: readonly string[];
+  includeConnectors?: boolean;
+  includeLabels?: boolean;
+  [key: string]: unknown;
 }
 
 export interface IBoardLayoutPlanAction {
@@ -821,6 +889,9 @@ export interface IBoardSettings {
   gridVisible?: boolean;
   gridSize?: number;
   gridStyle?: 'dots' | 'lines' | 'none';
+  darkCanvas?: boolean;
+  minimapVisible?: boolean;
+  rulerVisible?: boolean;
   interactionMode?: BoardInteractionMode;
   objectListPanelOpen?: boolean;
   autoCaptureContainers?: boolean;

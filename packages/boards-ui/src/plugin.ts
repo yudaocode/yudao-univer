@@ -15,6 +15,10 @@ import {
 } from './controllers/boards-ui.controller';
 import enUS from './locale/en-US';
 import zhCN from './locale/zh-CN';
+import {
+  BoardUIRuntimeRegistry,
+  IBoardUIRuntimeRegistry,
+} from './services/board-ui-runtime.service';
 
 export const UNIVER_BOARDS_UI_PLUGIN_NAME = 'UNIVER_BOARDS_UI_PLUGIN';
 
@@ -37,6 +41,10 @@ export class UniverBoardsUIPlugin extends Plugin {
         [LocaleType.ZH_CN]: zhCN,
         [LocaleType.EN_US]: enUS,
       });
+    }
+
+    if (!this._injector.has(IBoardUIRuntimeRegistry)) {
+      this._injector.add([IBoardUIRuntimeRegistry, { useClass: BoardUIRuntimeRegistry }]);
     }
 
     this._injector.add([

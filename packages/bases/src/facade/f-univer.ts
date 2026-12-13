@@ -339,7 +339,7 @@ export class FUniverBasesMixin extends FUniver implements IFUniverBasesMixin {
           const rawTable = model.getTable(tableId);
           if (!rawTable) return;
           const base = injector.createInstance(FBase, model);
-          const table = new FBaseTable(model, commandService, tableId);
+          const table = new FBaseTable(model, commandService, tableId, base);
           const eventParams: IBeforeBaseTableFieldCreateEventParams = {
             base,
             table,
@@ -394,7 +394,7 @@ export class FUniverBasesMixin extends FUniver implements IFUniverBasesMixin {
             const createdId = rawTable.fieldOrder.find((fid) => !prevSet.has(fid));
             if (!createdId || !rawTable.fields[createdId]) return;
             const base = injector.createInstance(FBase, model);
-            const table = new FBaseTable(model, commandService, tableId);
+            const table = new FBaseTable(model, commandService, tableId, base);
             this.fireEvent(this.Event.BaseTableFieldCreated, {
               base,
               table,
@@ -452,9 +452,10 @@ export class FUniverBasesMixin extends FUniver implements IFUniverBasesMixin {
                   values: Tools.deepClone(r.cells ?? {}),
                 }));
 
+          const base = injector.createInstance(FBase, model);
           const eventParams: IBeforeBaseTableRecordCreateEventParams = {
-            base: injector.createInstance(FBase, model),
-            table: new FBaseTable(model, commandService, tableId),
+            base,
+            table: new FBaseTable(model, commandService, tableId, base),
             records: previewRecords,
           };
           this.fireEvent(this.Event.BeforeBaseTableRecordCreate, eventParams);
@@ -502,9 +503,10 @@ export class FUniverBasesMixin extends FUniver implements IFUniverBasesMixin {
             const prevSet = new Set(preRecordOrderMap.get(commandInfo) ?? []);
             const newIds = rawTable.recordOrder.filter((rid) => !prevSet.has(rid));
             if (newIds.length === 0) return;
+            const base = injector.createInstance(FBase, model);
             this.fireEvent(this.Event.BaseTableRecordCreated, {
-              base: injector.createInstance(FBase, model),
-              table: new FBaseTable(model, commandService, tableId),
+              base,
+              table: new FBaseTable(model, commandService, tableId, base),
               records: newIds
                 .map((rid) => rawTable.records[rid])
                 .filter(Boolean)
@@ -538,9 +540,10 @@ export class FUniverBasesMixin extends FUniver implements IFUniverBasesMixin {
           const tableId = params.tableId || model.getActiveTableId();
           const rawTable = model.getTable(tableId);
           if (!rawTable) return;
+          const base = injector.createInstance(FBase, model);
           const eventParams: IBeforeBaseTableViewCreateEventParams = {
-            base: injector.createInstance(FBase, model),
-            table: new FBaseTable(model, commandService, tableId),
+            base,
+            table: new FBaseTable(model, commandService, tableId, base),
             view: {
               ...(params.view ? Tools.deepClone(params.view) : {}),
               id: params.viewId ?? params.view?.id ?? '',
@@ -586,9 +589,10 @@ export class FUniverBasesMixin extends FUniver implements IFUniverBasesMixin {
             const prevSet = new Set(preViewOrderMap.get(commandInfo) ?? []);
             const createdId = rawTable.viewOrder.find((vid) => !prevSet.has(vid));
             if (!createdId || !rawTable.views[createdId]) return;
+            const base = injector.createInstance(FBase, model);
             this.fireEvent(this.Event.BaseTableViewCreated, {
-              base: injector.createInstance(FBase, model),
-              table: new FBaseTable(model, commandService, tableId),
+              base,
+              table: new FBaseTable(model, commandService, tableId, base),
               view: Tools.deepClone(rawTable.views[createdId]),
               index: rawTable.viewOrder.indexOf(createdId),
             });
@@ -611,8 +615,15 @@ export class FUniverBasesMixin extends FUniver implements IFUniverBasesMixin {
           const rawTable = model.getTable(tableId);
           if (!rawTable?.records[params.recordId]) return;
           const base = injector.createInstance(FBase, model);
-          const table = new FBaseTable(model, commandService, tableId);
-          const record = new FBaseTableRecord(model, commandService, tableId, params.recordId);
+          const table = new FBaseTable(model, commandService, tableId, base);
+          const record = new FBaseTableRecord(
+            model,
+            commandService,
+            tableId,
+            params.recordId,
+            table,
+            base
+          );
 
           for (const [fid, val] of Object.entries(params.cells)) {
             if (!rawTable.fields[fid]) continue;
@@ -645,8 +656,15 @@ export class FUniverBasesMixin extends FUniver implements IFUniverBasesMixin {
           const rawTable = model.getTable(tableId);
           if (!rawTable?.records[params.recordId]) return;
           const base = injector.createInstance(FBase, model);
-          const table = new FBaseTable(model, commandService, tableId);
-          const record = new FBaseTableRecord(model, commandService, tableId, params.recordId);
+          const table = new FBaseTable(model, commandService, tableId, base);
+          const record = new FBaseTableRecord(
+            model,
+            commandService,
+            tableId,
+            params.recordId,
+            table,
+            base
+          );
 
           for (const fid of Object.keys(params.cells)) {
             if (!rawTable.fields[fid]) continue;
@@ -783,9 +801,10 @@ export class FUniverBasesMixin extends FUniver implements IFUniverBasesMixin {
         commandService.beforeCommandExecuted((commandInfo) => {
           const preview = computePreviewHierarchyChanges(commandInfo);
           if (!preview) return;
+          const base = injector.createInstance(FBase, preview.model);
           const eventParams: IBeforeBaseHierarchyChangeEventParams = {
-            base: injector.createInstance(FBase, preview.model),
-            table: new FBaseTable(preview.model, commandService, preview.tableId),
+            base,
+            table: new FBaseTable(preview.model, commandService, preview.tableId, base),
             changes: preview.changes,
             source: preview.source,
           };
@@ -878,9 +897,10 @@ export class FUniverBasesMixin extends FUniver implements IFUniverBasesMixin {
               }
             }
             if (changes.length === 0) return;
+            const base = injector.createInstance(FBase, model);
             this.fireEvent(this.Event.BaseHierarchyChanged, {
-              base: injector.createInstance(FBase, model),
-              table: new FBaseTable(model, commandService, pre.tableId),
+              base,
+              table: new FBaseTable(model, commandService, pre.tableId, base),
               changes,
               source: pre.source,
             });

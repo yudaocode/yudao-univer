@@ -108,6 +108,7 @@ export interface IFEventNameBasesMixin {
   readonly BeforeBaseTableCellValueChange: 'BeforeBaseTableCellValueChange';
   readonly BaseHierarchyChanged: 'BaseHierarchyChanged';
   readonly BeforeBaseHierarchyChange: 'BeforeBaseHierarchyChange';
+  readonly FormulaShapeResultChanged: 'FormulaShapeResultChanged';
 }
 
 export class FEventNameBasesMixin extends FEventName implements IFEventNameBasesMixin {
@@ -157,6 +158,10 @@ export class FEventNameBasesMixin extends FEventName implements IFEventNameBases
 
   override get BeforeBaseHierarchyChange(): 'BeforeBaseHierarchyChange' {
     return 'BeforeBaseHierarchyChange';
+  }
+
+  override get FormulaShapeResultChanged(): 'FormulaShapeResultChanged' {
+    return 'FormulaShapeResultChanged';
   }
 }
 

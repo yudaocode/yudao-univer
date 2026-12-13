@@ -774,6 +774,200 @@ export function isSpatialParentLink(
   return isContainerLikeElement(parent);
 }
 
+export function resolveElementWorldPosition(
+  el: IBoardElement,
+  elements: Record<string, IBoardElement>,
+  visited: Set<string> = new Set()
+): { x: number; y: number } {
+  if (!isSpatialParentLink(el, elements) || !el.parentId || visited.has(el.id)) {
+    const baseX = typeof el.x === 'number' ? el.x : (el.transform?.left ?? 0);
+    const baseY = typeof el.y === 'number' ? el.y : (el.transform?.top ?? 0);
+    return { x: baseX, y: baseY };
+  }
+  const parent = elements[el.parentId];
+  if (!parent) {
+    return { x: el.x, y: el.y };
+  }
+  const nextVisited = new Set(visited);
+  nextVisited.add(el.id);
+  const parentWorld = resolveElementWorldPosition(parent, elements, nextVisited);
+  const localLeft = typeof el.transform?.left === 'number' ? el.transform.left : el.x;
+  const localTop = typeof el.transform?.top === 'number' ? el.transform.top : el.y;
+  return {
+    x: parentWorld.x + localLeft,
+    y: parentWorld.y + localTop,
+  };
+}
+
+export function normalizeBoardSearchText(raw: string): string {
+  return String(raw ?? '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function collectContainerDescendantIdsInMap(
+  containerId: string,
+  elements: Record<string, IBoardElement>
+): string[] {
+  const result: string[] = [];
+  const visited = new Set<string>([containerId]);
+  const walk = (pid: string): void => {
+    for (const el of Object.values(elements)) {
+      if (el && el.parentId === pid && isSpatialParentLink(el, elements) && !visited.has(el.id)) {
+        visited.add(el.id);
+        result.push(el.id);
+        if (isContainerLikeElement(el)) {
+          walk(el.id);
+        }
+      }
+    }
+  };
+  walk(containerId);
+  return result;
+}
+
+export function resolveContainerAtPoint(
+  snapshotOrElements: Pick<IBoardUnitData, 'elements' | 'elementOrder'> | Record<string, IBoardElement>,
+  point: { x: number; y: number },
+  options?: {
+    excludeIds?: readonly string[];
+    elementOrder?: readonly string[];
+    onlySpatialContainers?: boolean;
+  }
+): IBoardElement | null {
+  const isSnap =
+    'elements' in snapshotOrElements &&
+    typeof snapshotOrElements.elements === 'object' &&
+    snapshotOrElements.elements !== null &&
+    !('type' in snapshotOrElements);
+  const elements = isSnap
+    ? (snapshotOrElements as Pick<IBoardUnitData, 'elements' | 'elementOrder'>).elements
+    : (snapshotOrElements as Record<string, IBoardElement>);
+  const order =
+    options?.elementOrder ??
+    (isSnap
+      ? (snapshotOrElements as Pick<IBoardUnitData, 'elements' | 'elementOrder'>).elementOrder
+      : undefined) ??
+    Object.keys(elements);
+
+  const ordered: IBoardElement[] = [];
+  const seen = new Set<string>();
+  for (const id of order) {
+    const el = elements[id];
+    if (el && !seen.has(id)) {
+      seen.add(id);
+      ordered.push(el);
+    }
+  }
+  for (const [id, el] of Object.entries(elements)) {
+    if (el && !seen.has(id)) {
+      seen.add(id);
+      ordered.push(el);
+    }
+  }
+
+  const exclude = new Set(options?.excludeIds ?? []);
+  for (let i = ordered.length - 1; i >= 0; i -= 1) {
+    const el = ordered[i];
+    if (!isContainerLikeElement(el) || el.hidden || exclude.has(el.id)) continue;
+    if (options?.onlySpatialContainers && el.type !== 'container' && el.type !== 'swimlane') {
+      continue;
+    }
+    if (
+      el.type === 'container' &&
+      (el.containerData?.collapsed ||
+        el.containerData?.behavior?.acceptsChildren === false ||
+        el.containerData?.behavior?.membershipLocked ||
+        el.containerData?.capturePolicy?.enabled === false)
+    ) {
+      continue;
+    }
+    const world = resolveElementWorldPosition(el, elements);
+    if (
+      point.x >= world.x &&
+      point.x <= world.x + el.width &&
+      point.y >= world.y &&
+      point.y <= world.y + el.height
+    ) {
+      return el;
+    }
+  }
+  return null;
+}
+
+export function resolveDropTargetAtPoint(
+  snapshotOrElements: Pick<IBoardUnitData, 'elements' | 'elementOrder'> | Record<string, IBoardElement>,
+  point: { x: number; y: number },
+  options?: {
+    draggedElementIds?: readonly string[];
+    elementOrder?: readonly string[];
+    onlySpatialContainers?: boolean;
+  }
+): { containerId: string; laneId?: string } | null {
+  const isSnap =
+    'elements' in snapshotOrElements &&
+    typeof snapshotOrElements.elements === 'object' &&
+    snapshotOrElements.elements !== null &&
+    !('type' in snapshotOrElements);
+  const elements = isSnap
+    ? (snapshotOrElements as Pick<IBoardUnitData, 'elements' | 'elementOrder'>).elements
+    : (snapshotOrElements as Record<string, IBoardElement>);
+
+  const exclude = new Set<string>();
+  for (const did of options?.draggedElementIds ?? []) {
+    exclude.add(did);
+    for (const desc of collectContainerDescendantIdsInMap(did, elements)) {
+      exclude.add(desc);
+    }
+  }
+
+  const container = resolveContainerAtPoint(snapshotOrElements, point, {
+    excludeIds: Array.from(exclude),
+    elementOrder: options?.elementOrder,
+    onlySpatialContainers: options?.onlySpatialContainers,
+  });
+  if (!container) return null;
+
+  const containerWorld = resolveElementWorldPosition(container, elements);
+
+  if (
+    container.type === 'container' &&
+    container.containerData?.kind === BoardContainerKind.Swimlane &&
+    container.containerData.swimlane
+  ) {
+    const sw = container.containerData.swimlane;
+    const headerH = sw.headerSize ?? container.containerData.headerSize ?? 40;
+    const collapsedSize = sw.collapsedLaneSize ?? 36;
+    const lanes = [...sw.lanes].sort((a, b) => a.order - b.order);
+    const totalSpan = Math.max(
+      1,
+      lanes.reduce((s, l) => s + (l.collapsed ? collapsedSize : l.size), 0)
+    );
+    if (sw.orientation === 'vertical') {
+      let cursorX = containerWorld.x;
+      for (const lane of lanes) {
+        const w = ((lane.collapsed ? collapsedSize : lane.size) / totalSpan) * container.width;
+        if (point.x >= cursorX && point.x <= cursorX + w) {
+          return { containerId: container.id, laneId: lane.id };
+        }
+        cursorX += w;
+      }
+    } else {
+      const bodyH = Math.max(1, container.height - headerH);
+      let cursorY = containerWorld.y + headerH;
+      for (const lane of lanes) {
+        const h = ((lane.collapsed ? collapsedSize : lane.size) / totalSpan) * bodyH;
+        if (point.y >= cursorY && point.y <= cursorY + h) {
+          return { containerId: container.id, laneId: lane.id };
+        }
+        cursorY += h;
+      }
+    }
+  }
+
+  return { containerId: container.id };
+}
+
 export function extractElementPlainText(el: IBoardElement): string {
   switch (el.type) {
     case 'shape':

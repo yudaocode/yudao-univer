@@ -15,17 +15,25 @@ import {
   SetActiveBaseViewCommand,
 } from '@yudaocode/univer-bases';
 import {
+  type BaseSelection,
+  DEFAULT_BASE_GUTTER_WIDTH,
+  DEFAULT_BASE_HEADER_HEIGHT,
+  DEFAULT_BASE_VIEWPORT_HEIGHT,
+  DEFAULT_BASE_VIEWPORT_WIDTH,
+  hitTestBaseViewLayout,
+  type IBaseUIStateService,
+  type IBaseViewLayoutMetrics,
+  type IBaseViewport,
+  type IScrollToRecordOptions,
+  type IStartEditingCellInput,
+  resolveBaseGridRowHeight,
+} from '@yudaocode/univer-bases-ui';
+import { FBaseRenderedView } from './f-base-rendered-view';
+import {
   BASE_INSPECTOR_SIDEBAR_ID,
   openBaseInspectorSidebar,
-   renderOrEnsureUIStateService,
+  renderOrEnsureUIStateService,
 } from './ui-facade-bridge';
-import type {
-  BaseSelection,
-  IBaseUIStateService,
-  IScrollToRecordOptions,
-  IStartEditingCellInput,
-} from '../services/base-ui-state.service';
-import type { FBaseRenderedView } from './f-base-rendered-view';
 
 export class FBaseUI extends FCoreBase {
   private readonly _uiStateService: IBaseUIStateService;
@@ -44,6 +52,97 @@ export class FBaseUI extends FCoreBase {
       this._instanceService.getCurrentUnitOfType<BaseUnitModel>(UniverInstanceType.UNIVER_BASE) ??
       null
     );
+  }
+
+  private _resolveOwnerForView(viewId: string): { model: BaseUnitModel; tableId: string } | null {
+    const active = this._getActiveBaseModel();
+    if (active) {
+      const snap = active.getSnapshot();
+      const activeTid = active.getActiveTableId();
+      if (snap.tables[activeTid]?.views[viewId]) {
+        return { model: active, tableId: activeTid };
+      }
+      const otherTbl = Object.values(snap.tables).find((t) => Boolean(t.views[viewId]));
+      if (otherTbl) {
+        return { model: active, tableId: otherTbl.id };
+      }
+    }
+
+    const units = this._instanceService.getAllUnitsForType<BaseUnitModel>(
+      UniverInstanceType.UNIVER_BASE
+    );
+    for (const unit of units) {
+      const snap = unit.getSnapshot();
+      const found = Object.values(snap.tables).find((t) => Boolean(t.views[viewId]));
+      if (found) {
+        return { model: unit, tableId: found.id };
+      }
+    }
+    return null;
+  }
+
+  private _resolveLayoutForView(viewId: string): IBaseViewLayoutMetrics | null {
+    const registered = this._uiStateService.getViewLayout(viewId);
+    const owner = this._resolveOwnerForView(viewId);
+    if (!owner) {
+      return registered;
+    }
+
+    const selectionSearch = this._injector.has(IBaseSelectionService)
+      ? this._injector.get(IBaseSelectionService).getState().searchQuery
+      : '';
+    const query = owner.model.queryView(
+      owner.tableId,
+      viewId,
+      selectionSearch ? { searchQuery: selectionSearch } : undefined
+    );
+    const viewRowHeightMode = (
+      query.view.config as { rowHeight?: string } | undefined
+    )?.rowHeight;
+
+    const fieldIds = query.visibleFields.map((f) => f.id);
+    const fieldWidths = query.visibleFields.map(
+      (f, idx) =>
+        query.view.fieldSettings?.[f.id]?.width ??
+        f.width ??
+        (registered && registered.fieldIds[idx] === f.id ? registered.fieldWidths[idx] : undefined) ??
+        150
+    );
+    const recordIds = query.rows.map((r) => r.recordId);
+
+    const resolved: IBaseViewLayoutMetrics = {
+      viewId,
+      viewType: query.view.type,
+      gutterWidth: registered?.gutterWidth ?? DEFAULT_BASE_GUTTER_WIDTH,
+      headerHeight: registered?.headerHeight ?? DEFAULT_BASE_HEADER_HEIGHT,
+      rowHeight: registered?.rowHeight ?? resolveBaseGridRowHeight(viewRowHeightMode),
+      fieldIds,
+      fieldWidths,
+      recordIds,
+      viewportWidth:
+        registered && registered.viewportWidth > 0
+          ? registered.viewportWidth
+          : DEFAULT_BASE_VIEWPORT_WIDTH,
+      viewportHeight:
+        registered && registered.viewportHeight > 0
+          ? registered.viewportHeight
+          : DEFAULT_BASE_VIEWPORT_HEIGHT,
+    };
+    this._uiStateService.setViewLayout(viewId, resolved);
+    return resolved;
+  }
+
+  private _resolveViewportForView(viewId: string): IBaseViewport {
+    const layout = this._resolveLayoutForView(viewId);
+    const offset = this._uiStateService.getScrollOffset(viewId);
+    return {
+      x: offset.x,
+      y: offset.y,
+      width:
+        layout && layout.viewportWidth > 0 ? layout.viewportWidth : DEFAULT_BASE_VIEWPORT_WIDTH,
+      height:
+        layout && layout.viewportHeight > 0 ? layout.viewportHeight : DEFAULT_BASE_VIEWPORT_HEIGHT,
+    };
   }
 
   async activateTable(tableId: string): Promise<void> {
@@ -152,20 +251,77 @@ export class FBaseUI extends FCoreBase {
     this._uiStateService.setConfiguringViewId(viewId);
   }
 
-  scrollToField(_fieldId: string, options: IScrollToRecordOptions = {}): void {
+  scrollToField(fieldId: string, options: IScrollToRecordOptions = {}): void {
     const viewId = options.viewId ?? this.getActiveViewId() ?? '__default__';
-    this._uiStateService.setScrollOffset(viewId, {
-      x: options.x ?? 0,
-      y: options.y ?? 0,
-    });
+    const current = this._uiStateService.getScrollOffset(viewId);
+    let targetX = current.x;
+
+    if (typeof options.x === 'number' && Number.isFinite(options.x)) {
+      targetX = Math.max(0, options.x);
+    } else if (fieldId) {
+      const layout = this._resolveLayoutForView(viewId);
+      if (layout) {
+        const colIdx = layout.fieldIds.indexOf(fieldId);
+        if (colIdx >= 0) {
+          let colStart = 0;
+          for (let i = 0; i < colIdx; i++) {
+            colStart += Math.max(1, layout.fieldWidths[i] ?? 150);
+          }
+          const colWidth = Math.max(1, layout.fieldWidths[colIdx] ?? 150);
+          const visibleGridWidth = Math.max(0, layout.viewportWidth - layout.gutterWidth);
+          if (options.align === 'center') {
+            targetX = Math.max(0, colStart - Math.max(0, (visibleGridWidth - colWidth) / 2));
+          } else if (options.align === 'end') {
+            targetX = Math.max(0, colStart - Math.max(0, visibleGridWidth - colWidth));
+          } else {
+            targetX = colStart;
+          }
+        }
+      }
+    }
+
+    const targetY =
+      typeof options.y === 'number' && Number.isFinite(options.y)
+        ? Math.max(0, options.y)
+        : current.y;
+
+    this._uiStateService.setScrollOffset(viewId, { x: targetX, y: targetY });
   }
 
-  scrollToRecord(_recordId: string, options: IScrollToRecordOptions = {}): void {
+  scrollToRecord(recordId: string, options: IScrollToRecordOptions = {}): void {
     const viewId = options.viewId ?? this.getActiveViewId() ?? '__default__';
-    this._uiStateService.setScrollOffset(viewId, {
-      x: options.x ?? 0,
-      y: options.y ?? 0,
-    });
+    const current = this._uiStateService.getScrollOffset(viewId);
+    let targetY = current.y;
+
+    if (typeof options.y === 'number' && Number.isFinite(options.y)) {
+      targetY = Math.max(0, options.y);
+    } else if (recordId) {
+      const layout = this._resolveLayoutForView(viewId);
+      if (layout) {
+        const rowIdx = layout.recordIds.indexOf(recordId);
+        if (rowIdx >= 0) {
+          const rowStart = rowIdx * Math.max(1, layout.rowHeight);
+          const visibleGridHeight = Math.max(0, layout.viewportHeight - layout.headerHeight);
+          if (options.align === 'center') {
+            targetY = Math.max(
+              0,
+              rowStart - Math.max(0, (visibleGridHeight - layout.rowHeight) / 2)
+            );
+          } else if (options.align === 'end') {
+            targetY = Math.max(0, rowStart - Math.max(0, visibleGridHeight - layout.rowHeight));
+          } else {
+            targetY = rowStart;
+          }
+        }
+      }
+    }
+
+    const targetX =
+      typeof options.x === 'number' && Number.isFinite(options.x)
+        ? Math.max(0, options.x)
+        : current.x;
+
+    this._uiStateService.setScrollOffset(viewId, { x: targetX, y: targetY });
   }
 
   getSelection(): BaseSelection | null {
@@ -187,6 +343,9 @@ export class FBaseUI extends FCoreBase {
   }
 
   startEditingCell(input: IStartEditingCellInput): void {
+    if (this._uiStateService.getState().disableEdit) {
+      return;
+    }
     const currentSel = this._uiStateService.getSelection();
     if (
       !currentSel ||
@@ -222,7 +381,27 @@ export class FBaseUI extends FCoreBase {
   }
 
   getRenderedView(): FBaseRenderedView | null {
-    return null;
+    const model = this._getActiveBaseModel();
+    if (!model) return null;
+    const activeTable = model.getActiveTable();
+    const activeView = model.getActiveView();
+    if (!activeTable || !activeView) return null;
+
+    const viewId = activeView.id;
+    const viewType = activeView.type;
+    this._resolveLayoutForView(viewId);
+
+    return new FBaseRenderedView(
+      viewId,
+      viewType,
+      this._uiStateService,
+      (x, y) => {
+        const layout = this._resolveLayoutForView(viewId);
+        if (!layout) return null;
+        return hitTestBaseViewLayout(layout, this._resolveViewportForView(viewId), x, y);
+      },
+      () => this._resolveViewportForView(viewId)
+    );
   }
 
   getPersonOptions(): IBasePeopleOption[] {

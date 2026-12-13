@@ -1,5 +1,6 @@
 import { generateRandomId, Tools } from '@univerjs/core';
 import {
+  decodePDFRawStream,
   PDFArray,
   PDFDict,
   PDFDocument,
@@ -7,16 +8,24 @@ import {
   PDFName,
   PDFNumber,
   type PDFObject,
+  PDFRawStream,
   PDFRef,
   PDFString,
 } from 'pdf-lib';
 import type {
   IPdfBookmarkItem,
   IPdfLayer,
+  IPdfListElement,
+  IPdfPageElement,
+  IPdfTableElement,
   IPdfTextElement,
   IPdfUnitData,
 } from '../types/pdf-data';
-import { PdfElementType } from '../types/pdf-data';
+import {
+  extractPdfTableThemeFromElement,
+  PdfElementType,
+  resolvePdfTableThemePreset,
+} from '../types/pdf-data';
 import { importAcroFormPdfToUnit } from './pdf-advanced-tools';
 import {
   decryptPdfBytes,
@@ -249,6 +258,96 @@ export async function importPdfBytesToUnit(
     const parsedLayers = extractLayersFromDoc(doc);
     if (parsedLayers.length > 0) {
       unit.layers = Tools.deepClone(parsedLayers);
+    }
+
+    // Recover native TABLE (`themeId`, `themeOptions`) & LIST (`listPreset`, `startNumber`, `itemLevels`)
+    // structured elements from ISO 32000-1 `/PieceInfo -> /UniverPdf -> /Private` when present
+    const pieceInfo = doc.context.lookupMaybe(doc.catalog.get(PDFName.of('PieceInfo')), PDFDict);
+    const univerPiece = pieceInfo
+      ? doc.context.lookupMaybe(pieceInfo.get(PDFName.of('UniverPdf')), PDFDict)
+      : undefined;
+    const privateStreamObj = univerPiece
+      ? doc.context.lookup(univerPiece.get(PDFName.of('Private')))
+      : undefined;
+    if (privateStreamObj instanceof PDFRawStream) {
+      const decodedBytes = decodePDFRawStream(privateStreamObj).decode();
+      const parsedPayload = JSON.parse(new TextDecoder('utf-8').decode(decodedBytes)) as {
+        version?: number;
+        elementsByPageIndex?: Record<string, IPdfPageElement[]>;
+      };
+      const byPageIndex = parsedPayload?.elementsByPageIndex ?? {};
+      for (const [rawIdx, list] of Object.entries(byPageIndex)) {
+        const pIdx = Number(rawIdx);
+        if (!Number.isInteger(pIdx) || pIdx < 0 || pIdx >= unit.document.pageOrder.length) continue;
+        if (!Array.isArray(list) || list.length === 0) continue;
+        const pid = unit.document.pageOrder[pIdx];
+        if (!unit.editState.elementsByPage[pid]) unit.editState.elementsByPage[pid] = {};
+        if (!unit.editState.elementOrderByPage[pid]) unit.editState.elementOrderByPage[pid] = [];
+        const pageSpans = unit.editState.nativeTextSpansByPage?.[pid] ?? [];
+
+        for (const rawEl of list) {
+          if (!rawEl || (rawEl.type !== PdfElementType.TABLE && rawEl.type !== PdfElementType.LIST)) {
+            continue;
+          }
+          const restored = Tools.deepClone(rawEl);
+          const elId =
+            restored.id && !unit.editState.elementsByPage[pid][restored.id]
+              ? restored.id
+              : `el-${generateRandomId(6)}`;
+          restored.id = elId;
+
+          if (restored.type === PdfElementType.TABLE) {
+            const tbl = restored as IPdfTableElement;
+            const extracted = extractPdfTableThemeFromElement(tbl);
+            if (extracted.themeId !== null) {
+              tbl.themeId = extracted.themeId;
+            }
+            if (extracted.hasExplicitTheme) {
+              tbl.themeOptions = { ...extracted.themeOptions };
+              const preset = extracted.themeId
+                ? resolvePdfTableThemePreset(extracted.themeId)
+                : undefined;
+              tbl.metadata = {
+                ...(tbl.metadata ?? {}),
+                ...(extracted.themeId ? { themePresetId: extracted.themeId } : {}),
+                tableTheme: {
+                  styleId: extracted.themeId,
+                  options: { ...extracted.themeOptions },
+                },
+                ...(preset ? { tableThemePreset: Tools.deepClone(preset) } : {}),
+              };
+            }
+          } else if (restored.type === PdfElementType.LIST) {
+            const lst = restored as IPdfListElement;
+            const preset = lst.listPreset ?? lst.presetId;
+            if (preset) {
+              lst.listPreset = preset;
+              lst.presetId = preset;
+            }
+          }
+
+          unit.editState.elementsByPage[pid][elId] = restored;
+          if (!unit.editState.elementOrderByPage[pid].includes(elId)) {
+            unit.editState.elementOrderByPage[pid].push(elId);
+          }
+
+          // Suppress overlapping native text spans inside the recovered structured element box
+          const bLeft = restored.transform.left - 2;
+          const bTop = restored.transform.top - 2;
+          const bRight = restored.transform.left + restored.transform.width + 2;
+          const bBottom = restored.transform.top + restored.transform.height + 2;
+          for (const sp of pageSpans) {
+            const cx = sp.left + sp.width / 2;
+            const cy = sp.top + sp.height / 2;
+            if (cx >= bLeft && cx <= bRight && cy >= bTop && cy <= bBottom) {
+              sp.suppressed = true;
+            }
+          }
+        }
+      }
+      if (unit.metadata?.nativeTextSpansByPage && unit.editState.nativeTextSpansByPage) {
+        unit.metadata.nativeTextSpansByPage = Tools.deepClone(unit.editState.nativeTextSpansByPage);
+      }
     }
 
     if (unitTitle === undefined) {

@@ -65,24 +65,469 @@ export const PdfListPresetId = {
   UNORDERED_DIAMOND: 'unordered-diamond',
   UNORDERED_CHECK: 'unordered-check',
   UNORDERED_ARROW: 'unordered-arrow',
+  UNORDERED_DASH: 'unordered-dash',
   ORDERED_DECIMAL_DOT: 'ordered-decimal-dot',
   ORDERED_DECIMAL_PAREN: 'ordered-decimal-paren',
   ORDERED_MULTILEVEL: 'ordered-multilevel',
   ORDERED_ALPHA: 'ordered-alpha',
   ORDERED_NUMBER_ALPHA: 'ordered-number-alpha',
   ORDERED_DECIMAL_ZERO: 'ordered-decimal-zero',
+  ORDERED_UPPER_ALPHA: 'ordered-upper-alpha',
+  ORDERED_LOWER_ALPHA: 'ordered-lower-alpha',
+  ORDERED_UPPER_ROMAN: 'ordered-upper-roman',
+  ORDERED_LOWER_ROMAN: 'ordered-lower-roman',
   BULLET_DISC: 'bullet-disc',
   BULLET_CIRCLE: 'bullet-circle',
   BULLET_SQUARE: 'bullet-square',
+  BULLET_DASH: 'bullet-dash',
+  BULLET_ARROW: 'bullet-arrow',
+  BULLET_CHECK: 'bullet-check',
   DECIMAL: 'decimal',
   UPPER_ALPHA: 'upper-alpha',
   LOWER_ALPHA: 'lower-alpha',
   UPPER_ROMAN: 'upper-roman',
   LOWER_ROMAN: 'lower-roman',
   CHECKLIST: 'checklist',
+  bulletDisc: 'bulletDisc',
+  bulletCircle: 'bulletCircle',
+  bulletSquare: 'bulletSquare',
+  bulletDash: 'bulletDash',
+  bulletArrow: 'bulletArrow',
+  bulletCheck: 'bulletCheck',
+  numberedDecimal: 'numberedDecimal',
+  numberedDecimalParen: 'numberedDecimalParen',
+  numberedUpperAlpha: 'numberedUpperAlpha',
+  numberedLowerAlpha: 'numberedLowerAlpha',
+  numberedUpperRoman: 'numberedUpperRoman',
+  numberedLowerRoman: 'numberedLowerRoman',
 } as const;
 
 export type PdfListPresetId = (typeof PdfListPresetId)[keyof typeof PdfListPresetId];
+
+export interface IPdfListPresetSpec {
+  id: PdfListPresetId;
+  category: 'bullet' | 'ordered';
+  sampleMarker: string;
+  labelZh: string;
+  labelEn: string;
+  aliases: readonly string[];
+}
+
+export const PDF_LIST_PRESET_SPECS: readonly IPdfListPresetSpec[] = [
+  {
+    id: PdfListPresetId.bulletDisc,
+    category: 'bullet',
+    sampleMarker: '\u2022',
+    labelZh: '\u2022 实心圆点 (bulletDisc)',
+    labelEn: '\u2022 Disc Bullet',
+    aliases: ['unordered-disc', 'bullet-disc', 'bulletDisc'],
+  },
+  {
+    id: PdfListPresetId.bulletCircle,
+    category: 'bullet',
+    sampleMarker: '\u25E6',
+    labelZh: '\u25E6 空心圆圈 (bulletCircle)',
+    labelEn: '\u25E6 Circle Bullet',
+    aliases: ['unordered-circle', 'bullet-circle', 'bulletCircle'],
+  },
+  {
+    id: PdfListPresetId.bulletSquare,
+    category: 'bullet',
+    sampleMarker: '\u25AA',
+    labelZh: '\u25AA 实心方点 (bulletSquare)',
+    labelEn: '\u25AA Square Bullet',
+    aliases: ['unordered-square', 'bullet-square', 'bulletSquare'],
+  },
+  {
+    id: PdfListPresetId.bulletDash,
+    category: 'bullet',
+    sampleMarker: '\u2013',
+    labelZh: '\u2013 短横线符号 (bulletDash)',
+    labelEn: '\u2013 Dash Bullet',
+    aliases: ['unordered-dash', 'bullet-dash', 'bulletDash'],
+  },
+  {
+    id: PdfListPresetId.bulletArrow,
+    category: 'bullet',
+    sampleMarker: '\u25B8',
+    labelZh: '\u25B8 三角箭头 (bulletArrow)',
+    labelEn: '\u25B8 Arrow Bullet',
+    aliases: ['unordered-arrow', 'bullet-arrow', 'bulletArrow'],
+  },
+  {
+    id: PdfListPresetId.bulletCheck,
+    category: 'bullet',
+    sampleMarker: '\u2713',
+    labelZh: '\u2713 对勾标记 (bulletCheck)',
+    labelEn: '\u2713 Check Mark',
+    aliases: ['unordered-check', 'bullet-check', 'bulletCheck'],
+  },
+  {
+    id: PdfListPresetId.numberedDecimal,
+    category: 'ordered',
+    sampleMarker: '1.',
+    labelZh: '1. 阿拉伯数字点号 (numberedDecimal)',
+    labelEn: '1. Decimal Numbering',
+    aliases: ['ordered-decimal-dot', 'decimal', 'numberedDecimal'],
+  },
+  {
+    id: PdfListPresetId.numberedDecimalParen,
+    category: 'ordered',
+    sampleMarker: '1)',
+    labelZh: '1) 阿拉伯数字右括号 (numberedDecimalParen)',
+    labelEn: '1) Decimal Parenthesis',
+    aliases: ['ordered-decimal-paren', 'numberedDecimalParen'],
+  },
+  {
+    id: PdfListPresetId.numberedUpperAlpha,
+    category: 'ordered',
+    sampleMarker: 'A.',
+    labelZh: 'A. 大写英文字母 (numberedUpperAlpha)',
+    labelEn: 'A. Uppercase Alpha',
+    aliases: ['upper-alpha', 'ordered-upper-alpha', 'numberedUpperAlpha'],
+  },
+  {
+    id: PdfListPresetId.numberedLowerAlpha,
+    category: 'ordered',
+    sampleMarker: 'a.',
+    labelZh: 'a. 小写英文字母 (numberedLowerAlpha)',
+    labelEn: 'a. Lowercase Alpha',
+    aliases: ['lower-alpha', 'ordered-alpha', 'ordered-lower-alpha', 'numberedLowerAlpha'],
+  },
+  {
+    id: PdfListPresetId.numberedUpperRoman,
+    category: 'ordered',
+    sampleMarker: 'I.',
+    labelZh: 'I. 大写罗马数字 (numberedUpperRoman)',
+    labelEn: 'I. Uppercase Roman',
+    aliases: ['upper-roman', 'ordered-upper-roman', 'numberedUpperRoman'],
+  },
+  {
+    id: PdfListPresetId.numberedLowerRoman,
+    category: 'ordered',
+    sampleMarker: 'i.',
+    labelZh: 'i. 小写罗马数字 (numberedLowerRoman)',
+    labelEn: 'i. Lowercase Roman',
+    aliases: ['lower-roman', 'ordered-lower-roman', 'numberedLowerRoman'],
+  },
+] as const;
+
+export function isPdfListPresetOrdered(preset?: string | null): boolean {
+  if (!preset) return false;
+  return (
+    preset.startsWith('ordered-') ||
+    preset.startsWith('numbered') ||
+    preset === 'decimal' ||
+    preset === 'upper-alpha' ||
+    preset === 'lower-alpha' ||
+    preset === 'upper-roman' ||
+    preset === 'lower-roman'
+  );
+}
+
+export function isPdfListPresetChecklist(preset?: string | null): boolean {
+  return preset === 'checklist';
+}
+
+export function resolveCanonicalPdfListPresetId(
+  preset?: string | null,
+  listType?: 'bullet' | 'ordered' | 'check' | 'unordered'
+): PdfListPresetId {
+  if (preset) {
+    for (const spec of PDF_LIST_PRESET_SPECS) {
+      if (spec.id === preset || spec.aliases.includes(preset)) {
+        return spec.id;
+      }
+    }
+    if (
+      preset === 'checklist' ||
+      preset === 'unordered-diamond' ||
+      preset === 'ordered-decimal-zero' ||
+      preset === 'ordered-number-alpha' ||
+      preset === 'ordered-multilevel'
+    ) {
+      return preset as PdfListPresetId;
+    }
+  }
+  if (listType === 'ordered') return PdfListPresetId.numberedDecimal;
+  if (listType === 'check') return PdfListPresetId.CHECKLIST;
+  return PdfListPresetId.bulletDisc;
+}
+
+function toListAlphaLabel(n: number, upper: boolean): string {
+  let rem = Math.max(1, Math.floor(n));
+  let out = '';
+  while (rem > 0) {
+    const mod = (rem - 1) % 26;
+    out = String.fromCharCode((upper ? 65 : 97) + mod) + out;
+    rem = Math.floor((rem - 1) / 26);
+  }
+  return out;
+}
+
+function toListRomanLabel(n: number, upper: boolean): string {
+  const table: ReadonlyArray<readonly [number, string]> = [
+    [1000, 'M'],
+    [900, 'CM'],
+    [500, 'D'],
+    [400, 'CD'],
+    [100, 'C'],
+    [90, 'XC'],
+    [50, 'L'],
+    [40, 'XL'],
+    [10, 'X'],
+    [9, 'IX'],
+    [5, 'V'],
+    [4, 'IV'],
+    [1, 'I'],
+  ];
+  let rem = Math.max(1, Math.min(3999, Math.floor(n)));
+  let res = '';
+  for (const [val, sym] of table) {
+    while (rem >= val) {
+      res += sym;
+      rem -= val;
+    }
+  }
+  return upper ? res : res.toLowerCase();
+}
+
+export interface IPdfFormattedListItemRow {
+  index: number;
+  level: number;
+  ordinal: number;
+  marker: string;
+  indentSpaces: string;
+  text: string;
+  checked?: boolean;
+  formattedLine: string;
+}
+
+/**
+ * Formats all list items into marker + indent level descriptors so live canvas preview (`ListElementView`)
+ * and `%PDF-` vector export (`pdf-exporter.ts`) match 1:1 across all 12+ `PdfListPresetId` presets.
+ */
+export function formatPdfListItemRows(
+  list: {
+    items: readonly string[];
+    listType?: 'bullet' | 'ordered' | 'check' | 'unordered';
+    presetId?: PdfListPresetId | string;
+    listPreset?: PdfListPresetId | string;
+    startNumber?: number;
+    itemLevels?: readonly number[];
+    itemChecked?: readonly boolean[];
+  },
+  options?: {
+    startIndexOffset?: number;
+    itemsOverride?: readonly string[];
+  }
+): IPdfFormattedListItemRow[] {
+  const startOffset = Math.max(0, Math.floor(options?.startIndexOffset ?? 0));
+  const chunkItems = options?.itemsOverride ?? list.items ?? [];
+  const baseStartNum = Math.max(1, Math.floor(list.startNumber ?? 1));
+  const itemLevels = list.itemLevels ?? [];
+  const itemChecked = list.itemChecked ?? [];
+  const rawPreset = (list.listPreset ?? list.presetId) as string | undefined;
+
+  const levelCounters = new Array<number>(9).fill(0);
+  for (let preIdx = 0; preIdx < startOffset; preIdx++) {
+    const preLvl = Math.max(0, Math.min(8, Math.floor(itemLevels[preIdx] ?? 0)));
+    if (preLvl === 0 && levelCounters[0] === 0) {
+      levelCounters[0] = baseStartNum;
+    } else {
+      levelCounters[preLvl] += 1;
+    }
+    for (let deeper = preLvl + 1; deeper < 9; deeper++) {
+      levelCounters[deeper] = 0;
+    }
+  }
+
+  return chunkItems.map((rawItem, localIdx) => {
+    const globalIdx = startOffset + localIdx;
+    const lvl = Math.max(0, Math.min(8, Math.floor(itemLevels[globalIdx] ?? 0)));
+    if (lvl === 0 && levelCounters[0] === 0) {
+      levelCounters[0] = baseStartNum;
+    } else {
+      levelCounters[lvl] = (levelCounters[lvl] || 0) + 1;
+    }
+    for (let deeper = lvl + 1; deeper < 9; deeper++) {
+      levelCounters[deeper] = 0;
+    }
+    const ord = lvl === 0 ? levelCounters[0] : Math.max(1, levelCounters[lvl]);
+    const indentSpaces = lvl > 0 ? '   '.repeat(lvl) : '';
+
+    let itemText = String(rawItem ?? '');
+    let taskChecked: boolean | undefined =
+      typeof itemChecked[globalIdx] === 'boolean' ? itemChecked[globalIdx] : undefined;
+    if (itemText.startsWith('[x] ') || itemText.startsWith('[X] ')) {
+      if (taskChecked === undefined) taskChecked = true;
+      itemText = itemText.slice(4);
+    } else if (itemText.startsWith('[ ] ')) {
+      if (taskChecked === undefined) taskChecked = false;
+      itemText = itemText.slice(4);
+    }
+
+    const isExplicitChecklist =
+      rawPreset === 'checklist' || (list.listType === 'check' && !rawPreset);
+    const isOrdered =
+      !isExplicitChecklist &&
+      (isPdfListPresetOrdered(rawPreset) || (!rawPreset && list.listType === 'ordered'));
+
+    let marker: string;
+    if (isOrdered) {
+      switch (rawPreset) {
+        case 'ordered-decimal-paren':
+        case 'numberedDecimalParen':
+          marker = `${ord})`;
+          break;
+        case 'ordered-decimal-zero':
+          marker = `${String(ord).padStart(2, '0')}.`;
+          break;
+        case 'upper-alpha':
+        case 'ordered-upper-alpha':
+        case 'numberedUpperAlpha':
+          marker = `${toListAlphaLabel(ord, true)}.`;
+          break;
+        case 'ordered-alpha':
+        case 'lower-alpha':
+        case 'ordered-lower-alpha':
+        case 'numberedLowerAlpha':
+          marker = `${toListAlphaLabel(ord, false)}.`;
+          break;
+        case 'upper-roman':
+        case 'ordered-upper-roman':
+        case 'numberedUpperRoman':
+          marker = `${toListRomanLabel(ord, true)}.`;
+          break;
+        case 'lower-roman':
+        case 'ordered-lower-roman':
+        case 'numberedLowerRoman':
+          marker = `${toListRomanLabel(ord, false)}.`;
+          break;
+        case 'ordered-number-alpha':
+          marker = lvl % 2 === 1 ? `${toListAlphaLabel(ord, false)}.` : `${ord}.`;
+          break;
+        case 'ordered-multilevel': {
+          const chain: number[] = [];
+          for (let k = 0; k <= lvl; k++) {
+            chain.push(Math.max(1, levelCounters[k] || (k === 0 ? baseStartNum : 1)));
+          }
+          marker = `${chain.join('.')}.`;
+          break;
+        }
+        case 'ordered-decimal-dot':
+        case 'decimal':
+        case 'numberedDecimal':
+        default:
+          marker = `${ord}.`;
+          break;
+      }
+    } else if (isExplicitChecklist) {
+      const checked = taskChecked !== false;
+      taskChecked = checked;
+      marker = checked ? '[x]' : '[ ]';
+    } else {
+      switch (rawPreset) {
+        case 'unordered-circle':
+        case 'bullet-circle':
+        case 'bulletCircle':
+          marker = '\u25E6';
+          break;
+        case 'unordered-square':
+        case 'bullet-square':
+        case 'bulletSquare':
+          marker = '\u25AA';
+          break;
+        case 'unordered-dash':
+        case 'bullet-dash':
+        case 'bulletDash':
+          marker = '\u2013';
+          break;
+        case 'unordered-arrow':
+        case 'bullet-arrow':
+        case 'bulletArrow':
+          marker = '\u25B8';
+          break;
+        case 'unordered-check':
+        case 'bullet-check':
+        case 'bulletCheck':
+          marker = taskChecked === false ? '[ ]' : '\u2713';
+          break;
+        case 'unordered-diamond':
+          marker = '\u25C6';
+          break;
+        case 'unordered-disc':
+        case 'bullet-disc':
+        case 'bulletDisc':
+          marker = '\u2022';
+          break;
+        default:
+          marker = lvl % 2 === 1 ? '\u25E6' : '\u2022';
+          break;
+      }
+    }
+
+    return {
+      index: globalIdx,
+      level: lvl,
+      ordinal: ord,
+      marker,
+      indentSpaces,
+      text: itemText,
+      ...(taskChecked !== undefined ? { checked: taskChecked } : {}),
+      formattedLine: `${indentSpaces}${marker} ${itemText}`,
+    };
+  });
+}
+
+export function formatPdfListItemMarker(
+  presetId: PdfListPresetId | string | undefined,
+  ordinal = 1,
+  options?: { level?: number; checked?: boolean; listType?: 'bullet' | 'ordered' | 'check' | 'unordered' }
+): string {
+  const lvl = Math.max(0, Math.min(8, Math.floor(options?.level ?? 0)));
+  const rows = formatPdfListItemRows({
+    items: Array.from({ length: Math.max(1, lvl + 1) }, () => ''),
+    listType: options?.listType,
+    listPreset: presetId as PdfListPresetId | undefined,
+    startNumber: Math.max(1, Math.floor(ordinal)),
+    itemLevels: Array.from({ length: Math.max(1, lvl + 1) }, (_, idx) => (idx === lvl ? lvl : 0)),
+    ...(options?.checked !== undefined
+      ? { itemChecked: Array.from({ length: Math.max(1, lvl + 1) }, () => Boolean(options.checked)) }
+      : {}),
+  });
+  // When level > 0 for non-multilevel ordered presets, compute directly at `ordinal`
+  if (lvl > 0 && presetId !== 'ordered-multilevel') {
+    const single = formatPdfListItemRows({
+      items: [''],
+      listType: options?.listType,
+      listPreset: presetId as PdfListPresetId | undefined,
+      startNumber: Math.max(1, Math.floor(ordinal)),
+      itemLevels: [0],
+      ...(options?.checked !== undefined ? { itemChecked: [options.checked] } : {}),
+    });
+    if (presetId === 'ordered-number-alpha' && lvl % 2 === 1) {
+      return `${toListAlphaLabel(ordinal, false)}.`;
+    }
+    if (!presetId && options?.listType !== 'ordered' && options?.listType !== 'check') {
+      return lvl % 2 === 1 ? '\u25E6' : '\u2022';
+    }
+    return single[0]?.marker ?? '\u2022';
+  }
+  return rows[rows.length - 1]?.marker ?? '\u2022';
+}
+
+export function formatPdfListLines(list: {
+  items: readonly string[];
+  listType?: 'bullet' | 'ordered' | 'check' | 'unordered';
+  presetId?: PdfListPresetId | string;
+  listPreset?: PdfListPresetId | string;
+  startNumber?: number;
+  itemLevels?: readonly number[];
+  itemChecked?: readonly boolean[];
+}): string[] {
+  return formatPdfListItemRows(list).map((r) => r.formattedLine);
+}
 
 export const PdfTextAnchor = {
   START: 'start',
@@ -314,6 +759,45 @@ const EXTRA_PDF_THEME_PALETTES: readonly IPdfThemePaletteSpec[] = [
     bodyText: '#1E293B',
     bandBg: '#FEF7FB',
   },
+  {
+    key: 'Red',
+    group: 'red',
+    label: 'Red',
+    border: '#FCA5A5',
+    softBorder: '#FECACA',
+    headerBg: '#DC2626',
+    softHeaderBg: '#FEF2F2',
+    darkHeaderBg: '#7F1D1D',
+    accentText: '#991B1B',
+    bodyText: '#1E293B',
+    bandBg: '#FFF5F5',
+  },
+  {
+    key: 'Rose',
+    group: 'rose',
+    label: 'Rose',
+    border: '#FDA4AF',
+    softBorder: '#FECDD3',
+    headerBg: '#E11D48',
+    softHeaderBg: '#FFF1F2',
+    darkHeaderBg: '#881337',
+    accentText: '#9F1239',
+    bodyText: '#1E293B',
+    bandBg: '#FFF8F9',
+  },
+  {
+    key: 'Classic',
+    group: 'classic',
+    label: 'Classic',
+    border: '#93C5FD',
+    softBorder: '#DBEAFE',
+    headerBg: '#1E40AF',
+    softHeaderBg: '#EFF6FF',
+    darkHeaderBg: '#172554',
+    accentText: '#1E3A8A',
+    bodyText: '#1E293B',
+    bandBg: '#F8FAFF',
+  },
 ] as const;
 
 function buildUniverPalettePresets(p: IPdfThemePaletteSpec): IPdfTableThemePreset[] {
@@ -516,6 +1000,319 @@ const ALL_PALETTE_PRESET_LOOKUP: ReadonlyMap<string, IPdfTableThemePreset> = (()
 
 export function resolvePdfTableThemePreset(styleId: string): IPdfTableThemePreset | undefined {
   return ALL_PALETTE_PRESET_LOOKUP.get(styleId);
+}
+
+export interface IPdfTableThemeFamilyGroup {
+  group: string;
+  labelZh: string;
+  labelEn: string;
+  accentColor: string;
+  presets: IPdfTableThemePreset[];
+}
+
+export const PDF_TABLE_THEME_FAMILY_LABELS: Record<
+  string,
+  { labelZh: string; labelEn: string; accentColor: string }
+> = {
+  neutral: { labelZh: '中性灰系 (Neutral)', labelEn: 'Neutral', accentColor: '#64748B' },
+  slate: { labelZh: '岩板冷灰 (Slate)', labelEn: 'Slate', accentColor: '#334155' },
+  blue: { labelZh: '经典商务蓝 (Blue)', labelEn: 'Classic Blue', accentColor: '#1D4ED8' },
+  cyan: { labelZh: '科技青蓝 (Cyan)', labelEn: 'Cyan', accentColor: '#0E7490' },
+  teal: { labelZh: '翡翠青绿 (Teal)', labelEn: 'Teal', accentColor: '#0F766E' },
+  green: { labelZh: '森林生机绿 (Green)', labelEn: 'Green', accentColor: '#15803D' },
+  amber: { labelZh: '琥珀暖金 (Amber)', labelEn: 'Amber', accentColor: '#B45309' },
+  purple: { labelZh: '典雅紫罗兰 (Purple)', labelEn: 'Purple', accentColor: '#6D28D9' },
+};
+
+export function groupPdfTableThemePresets(
+  includeLegacy = true
+): IPdfTableThemeFamilyGroup[] {
+  const order = ['neutral', 'slate', 'blue', 'cyan', 'teal', 'green', 'amber', 'purple'];
+  const source = includeLegacy
+    ? PDF_TABLE_THEME_PRESETS
+    : PDF_TABLE_THEME_PRESETS.filter((p) => p.id.startsWith('univer'));
+  const byGroup = new Map<string, IPdfTableThemePreset[]>();
+  for (const g of order) byGroup.set(g, []);
+  for (const preset of source) {
+    const bucket = byGroup.get(preset.group) ?? [];
+    bucket.push(preset);
+    byGroup.set(preset.group, bucket);
+  }
+  return Array.from(byGroup.entries())
+    .filter(([, list]) => list.length > 0)
+    .map(([group, presets]) => {
+      const meta = PDF_TABLE_THEME_FAMILY_LABELS[group] ?? {
+        labelZh: group,
+        labelEn: group,
+        accentColor: presets[0]?.headerBackgroundColor ?? '#64748B',
+      };
+      return {
+        group,
+        labelZh: meta.labelZh,
+        labelEn: meta.labelEn,
+        accentColor: meta.accentColor,
+        presets,
+      };
+    });
+}
+
+export interface IPdfResolvedTableThemeStyle {
+  themeId: string | null;
+  preset?: IPdfTableThemePreset;
+  options: Required<IPdfTableThemeOptions>;
+  borderColor: string;
+  borderWidth: number;
+  borderWidths: IPdfTableBorderWidths;
+  horizontalLinesOnly: boolean;
+  headBgColor: string;
+  headTextColor: string;
+  headFontWeight: 'normal' | 'bold';
+  bodyBgColor: string;
+  bodyTextColor: string;
+  stripeBgColor?: string;
+  bandedColumnBgColor?: string;
+  firstColumnBgColor?: string;
+  firstColumnFontWeight: 'normal' | 'bold';
+  lastColumnBgColor?: string;
+  lastColumnFontWeight: 'normal' | 'bold';
+  lastRowBgColor?: string;
+  lastRowFontWeight: 'normal' | 'bold';
+  lastRowTopBorderWidth: number;
+}
+
+function isDarkHexColor(hex: string): boolean {
+  const clean = hex.replace('#', '').trim();
+  if (clean.length !== 6) return false;
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  if (Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b)) return false;
+  const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+  return lum < 140;
+}
+
+/**
+ * Resolves a table theme preset ID (`univer*` or legacy ID) + 6 `IPdfTableThemeOptions`
+ * (`firstRow`, `lastRow`, `bandedRows`, `bandedColumns`, `firstColumn`, `lastColumn`)
+ * into concrete header, body, zebra band, emphasis column/row, and border rules.
+ */
+export function resolvePdfTableThemeStyle(
+  themeId?: string | null,
+  themeOptions?: IPdfTableThemeOptions
+): IPdfResolvedTableThemeStyle {
+  const preset = themeId ? resolvePdfTableThemePreset(themeId) : undefined;
+  const options: Required<IPdfTableThemeOptions> = {
+    firstRow: themeOptions?.firstRow ?? true,
+    lastRow: themeOptions?.lastRow ?? false,
+    bandedRows: themeOptions?.bandedRows ?? Boolean(preset?.zebraStripeColor),
+    bandedColumns: themeOptions?.bandedColumns ?? false,
+    firstColumn: themeOptions?.firstColumn ?? Boolean(preset?.firstColumnBackgroundColor),
+    lastColumn: themeOptions?.lastColumn ?? false,
+  };
+
+  const borderColor = preset?.borderColor ?? '#E3E5EA';
+  const borderWidth = preset?.borderWidth ?? 0.75;
+  const borderWidths: IPdfTableBorderWidths = preset?.borderWidths
+    ? { ...preset.borderWidths }
+    : {
+        top: borderWidth,
+        right: borderWidth,
+        bottom: borderWidth,
+        left: borderWidth,
+      };
+  const horizontalLinesOnly = borderWidths.left === 0 && borderWidths.right === 0;
+
+  const bodyBgColor = preset?.bodyBackgroundColor ?? '#FFFFFF';
+  const bodyTextColor = preset?.bodyTextColor ?? '#1E293B';
+  const headBgColor = options.firstRow
+    ? (preset?.headerBackgroundColor ?? '#F9FAFB')
+    : bodyBgColor;
+  const headTextColor = options.firstRow
+    ? (preset?.headerTextColor ?? '#1B1C1F')
+    : bodyTextColor;
+  const headFontWeight: 'normal' | 'bold' = options.firstRow ? 'bold' : 'normal';
+
+  const softBandFallback =
+    preset?.zebraStripeColor ??
+    preset?.firstColumnBackgroundColor ??
+    (preset &&
+    preset.headerBackgroundColor.toUpperCase() !== '#FFFFFF' &&
+    !isDarkHexColor(preset.headerBackgroundColor)
+      ? preset.headerBackgroundColor
+      : '#F1F5F9');
+
+  const stripeBgColor = options.bandedRows
+    ? (preset?.zebraStripeColor ?? softBandFallback)
+    : undefined;
+  const bandedColumnBgColor = options.bandedColumns ? softBandFallback : undefined;
+  const firstColumnBgColor = options.firstColumn
+    ? (preset?.firstColumnBackgroundColor ?? softBandFallback)
+    : undefined;
+  const lastColumnBgColor = options.lastColumn
+    ? (preset?.firstColumnBackgroundColor ?? softBandFallback)
+    : undefined;
+  const lastRowBgColor = options.lastRow
+    ? (preset?.lastRowBackgroundColor ?? softBandFallback)
+    : undefined;
+
+  return {
+    themeId: themeId ?? null,
+    ...(preset ? { preset } : {}),
+    options,
+    borderColor,
+    borderWidth,
+    borderWidths,
+    horizontalLinesOnly,
+    headBgColor,
+    headTextColor,
+    headFontWeight,
+    bodyBgColor,
+    bodyTextColor,
+    ...(stripeBgColor ? { stripeBgColor } : {}),
+    ...(bandedColumnBgColor ? { bandedColumnBgColor } : {}),
+    ...(firstColumnBgColor ? { firstColumnBgColor } : {}),
+    firstColumnFontWeight: options.firstColumn ? 'bold' : 'normal',
+    ...(lastColumnBgColor ? { lastColumnBgColor } : {}),
+    lastColumnFontWeight: options.lastColumn ? 'bold' : 'normal',
+    ...(lastRowBgColor ? { lastRowBgColor } : {}),
+    lastRowFontWeight: options.lastRow ? 'bold' : 'normal',
+    lastRowTopBorderWidth: options.lastRow ? Math.max(1.1, borderWidth * 1.4) : borderWidth,
+  };
+}
+
+/**
+ * Extracts normalized `{ themeId, themeOptions, preset }` from an `IPdfTableElement`,
+ * reading both top-level `themeId`/`themeOptions` and `metadata.tableTheme`/`metadata.themePresetId`.
+ */
+export function extractPdfTableThemeFromElement(el: {
+  themeId?: string | null;
+  themeOptions?: IPdfTableThemeOptions;
+  showHead?: boolean;
+  zebraStripeColor?: string;
+  stripedColor?: string;
+  metadata?: Record<string, unknown>;
+}): {
+  themeId: string | null;
+  themeOptions: Required<IPdfTableThemeOptions>;
+  hasExplicitTheme: boolean;
+  preset?: IPdfTableThemePreset;
+} {
+  const metaTheme = el.metadata?.tableTheme as IPdfTableTheme | undefined;
+  const metaPresetId = el.metadata?.themePresetId as string | undefined;
+  const rawThemeId =
+    el.themeId !== undefined
+      ? el.themeId
+      : (metaTheme?.styleId ?? metaPresetId ?? null);
+  const preset =
+    (rawThemeId ? resolvePdfTableThemePreset(rawThemeId) : undefined) ??
+    (el.metadata?.tableThemePreset as IPdfTableThemePreset | undefined);
+  const mergedOpts = el.themeOptions ?? metaTheme?.options;
+  const hasExplicitTheme = Boolean(
+    rawThemeId || el.themeOptions || metaTheme || metaPresetId
+  );
+
+  const defaultFirstRow =
+    mergedOpts?.firstRow !== undefined
+      ? mergedOpts.firstRow
+      : el.showHead === false
+        ? false
+        : true;
+  const defaultBandedRows =
+    mergedOpts?.bandedRows !== undefined
+      ? mergedOpts.bandedRows
+      : Boolean(el.zebraStripeColor || el.stripedColor || preset?.zebraStripeColor);
+
+  return {
+    themeId: rawThemeId ?? null,
+    hasExplicitTheme,
+    ...(preset ? { preset } : {}),
+    themeOptions: {
+      firstRow: defaultFirstRow,
+      lastRow: mergedOpts?.lastRow ?? false,
+      bandedRows: defaultBandedRows,
+      bandedColumns: mergedOpts?.bandedColumns ?? false,
+      firstColumn: mergedOpts?.firstColumn ?? false,
+      lastColumn: mergedOpts?.lastColumn ?? false,
+    },
+  };
+}
+
+/**
+ * Builds a synchronized `Partial<IPdfTableElement>` patch for `UpdatePdfElementsCommand`
+ * when selecting a `themeId` or toggling any `themeOptions` flag in the UI or Facade.
+ */
+export function buildPdfTableThemePatch(
+  current: IPdfTableElement,
+  nextThemeId: string | null,
+  nextOptions?: IPdfTableThemeOptions
+): Partial<IPdfTableElement> {
+  const extracted = extractPdfTableThemeFromElement(current);
+  const preset = nextThemeId ? resolvePdfTableThemePreset(nextThemeId) : undefined;
+  const isThemeSwitch = nextThemeId !== extracted.themeId && nextOptions === undefined;
+
+  const mergedOptions: Required<IPdfTableThemeOptions> = {
+    firstRow: nextOptions?.firstRow ?? extracted.themeOptions.firstRow,
+    lastRow: nextOptions?.lastRow ?? extracted.themeOptions.lastRow,
+    bandedRows:
+      nextOptions?.bandedRows !== undefined
+        ? nextOptions.bandedRows
+        : isThemeSwitch && preset
+          ? Boolean(preset.zebraStripeColor)
+          : extracted.themeOptions.bandedRows,
+    bandedColumns: nextOptions?.bandedColumns ?? extracted.themeOptions.bandedColumns,
+    firstColumn:
+      nextOptions?.firstColumn !== undefined
+        ? nextOptions.firstColumn
+        : isThemeSwitch && preset?.firstColumnBackgroundColor
+          ? true
+          : extracted.themeOptions.firstColumn,
+    lastColumn: nextOptions?.lastColumn ?? extracted.themeOptions.lastColumn,
+  };
+
+  const resolved = resolvePdfTableThemeStyle(nextThemeId, mergedOptions);
+  const normalizedTheme: IPdfTableTheme = {
+    styleId: nextThemeId,
+    options: mergedOptions,
+  };
+
+  return {
+    themeId: nextThemeId,
+    themeOptions: mergedOptions,
+    ...(preset
+      ? {
+          borderColor: resolved.borderColor,
+          borderWidth: resolved.borderWidth,
+          borderWidths: preset.borderWidths ? { ...preset.borderWidths } : undefined,
+          zebraStripeColor: resolved.stripeBgColor ?? '',
+          stripedColor: resolved.stripeBgColor ?? '',
+          headerStyle: {
+            ...(current.headerStyle ?? {}),
+            backgroundColor: resolved.headBgColor,
+            color: resolved.headTextColor,
+            fontWeight: resolved.headFontWeight,
+          },
+          bodyStyle: {
+            ...(current.bodyStyle ?? {}),
+            backgroundColor: resolved.bodyBgColor,
+            color: resolved.bodyTextColor,
+          },
+        }
+      : {
+          zebraStripeColor: mergedOptions.bandedRows
+            ? (current.zebraStripeColor || current.stripedColor || '#F8FAFC')
+            : '',
+          stripedColor: mergedOptions.bandedRows
+            ? (current.zebraStripeColor || current.stripedColor || '#F8FAFC')
+            : '',
+        }),
+    metadata: {
+      ...(current.metadata ?? {}),
+      themePresetId: nextThemeId ?? undefined,
+      themeMode: 'object',
+      tableTheme: normalizedTheme,
+      ...(preset ? { tableThemePreset: { ...preset } } : {}),
+    },
+  };
 }
 
 export interface IPdfPageSize {
@@ -1065,6 +1862,10 @@ export interface IPdfTableElement extends IPdfPageElementBase {
   columns: IPdfTableColumn[];
   /** Sample/static rows when no dynamic dataset rows are supplied */
   rows?: string[][];
+  /** Official `univer*` or built-in table theme preset identifier */
+  themeId?: string | null;
+  /** Official 6-flag table theme region options (`firstRow`, `lastRow`, `bandedRows`, `bandedColumns`, `firstColumn`, `lastColumn`) */
+  themeOptions?: IPdfTableThemeOptions;
   /** Whether to display and reserve space for the table header row (`true` by default) */
   showHead?: boolean;
   headerHeight?: number;
@@ -1263,11 +2064,15 @@ export interface IPdfListElement extends IPdfPageElementBase {
   type: PdfElementType.LIST;
   listType: 'bullet' | 'ordered' | 'check' | 'unordered';
   presetId?: PdfListPresetId;
+  /** Synchronized alias for `presetId` (`PdfListPresetId`) */
+  listPreset?: PdfListPresetId;
   overflow?: 'clip' | 'expand';
   /** Starting sequence number for `'ordered'` lists (`1` by default) */
   startNumber?: number;
   /** Per-item nesting indentation level (`0..8`) */
   itemLevels?: number[];
+  /** Optional per-item checklist task completion state */
+  itemChecked?: boolean[];
   items: string[];
   style?: IPdfTextStyle;
 }

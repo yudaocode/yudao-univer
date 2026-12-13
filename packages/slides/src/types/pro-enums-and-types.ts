@@ -612,6 +612,15 @@ export enum SmartArtPresentationTextSourceEnum {
   Presentation = 'presentation',
 }
 
+export enum FormulaShapeResultStatus {
+  EMPTY = 'EMPTY',
+  PENDING = 'PENDING',
+  SUCCESS = 'SUCCESS',
+  ERROR = 'ERROR',
+  INVALID_REF = 'INVALID_REF',
+  CYCLE = 'CYCLE',
+}
+
 // ============================================================================
 // 4. Engine Chart & Print Enums
 // ============================================================================
@@ -906,6 +915,8 @@ export interface IShapeText {
     gradientAngle?: number;
     fillImageSource?: string;
     fillImageSourceType?: string | number;
+    fillMode?: ImageFillModeEnum;
+    imageFillMode?: ImageFillModeEnum;
   };
 }
 
@@ -1143,6 +1154,8 @@ export interface ISlideTableCellRange {
   endRow: number;
   startColumn: number;
   endColumn: number;
+  rowSpan?: number;
+  colSpan?: number;
 }
 export type ISlideTableRange = ISlideTableCellRange;
 export type ISlideTableRow = { height: number };
@@ -1392,9 +1405,9 @@ export interface ISlideImageBuilderInfo {
   imageSourceType?: string | number;
   transform: ISlideDrawingTransform;
   crop?: { left?: number; top?: number; right?: number; bottom?: number };
-  prstGeom?: ShapeTypeEnum;
+  prstGeom?: ShapeTypeEnum | string;
   adjustValues?: Record<string, number>;
-  shapeData?: Pick<IBasicShapeData, 'fill' | 'stroke' | 'outerShadow' | 'glow'>;
+  shapeData?: Partial<IBasicShapeData> & Record<string, unknown>;
 }
 
 export interface ISlideImageInsertOptions {
@@ -1696,79 +1709,919 @@ export function documentDataToPlainText(doc?: IDocumentData | null): string {
   return doc.body.dataStream.replace(/\r\n$/, '').replace(/\r/g, '\n');
 }
 
+export interface ISmartArtOfficeArtLayoutItem {
+  urn: string;
+  shortId: string;
+  category: SmartArtCategoryEnum;
+  internalLayout: SlideSmartArtLayout;
+  groupKey: string;
+  groupZh: string;
+  groupEn: string;
+  labelZh: string;
+  labelEn: string;
+}
+
+export const SMARTART_OFFICEART_LAYOUT_CATALOG: readonly ISmartArtOfficeArtLayoutItem[] = [
+  // 1. List (5)
+  {
+    urn: 'urn:microsoft.com/office/officeart/2005/8/layout/vList2',
+    shortId: 'vList2',
+    category: SmartArtCategoryEnum.List,
+    internalLayout: 'list',
+    groupKey: 'list',
+    groupZh: '列表 (List)',
+    groupEn: 'List',
+    labelZh: '垂直块列表 (Vertical Block List)',
+    labelEn: 'Vertical Block List',
+  },
+  {
+    urn: 'urn:microsoft.com/office/officeart/2005/8/layout/hList1',
+    shortId: 'hList1',
+    category: SmartArtCategoryEnum.List,
+    internalLayout: 'list',
+    groupKey: 'list',
+    groupZh: '列表 (List)',
+    groupEn: 'List',
+    labelZh: '水平项目列表 (Horizontal Bullet List)',
+    labelEn: 'Horizontal Bullet List',
+  },
+  {
+    urn: 'urn:microsoft.com/office/officeart/2005/8/layout/bList2',
+    shortId: 'bList2',
+    category: SmartArtCategoryEnum.List,
+    internalLayout: 'list',
+    groupKey: 'list',
+    groupZh: '列表 (List)',
+    groupEn: 'List',
+    labelZh: '分组块列表 (Grouped Block List)',
+    labelEn: 'Grouped Block List',
+  },
+  {
+    urn: 'urn:microsoft.com/office/officeart/2005/8/layout/pList1',
+    shortId: 'pList1',
+    category: SmartArtCategoryEnum.List,
+    internalLayout: 'list',
+    groupKey: 'list',
+    groupZh: '列表 (List)',
+    groupEn: 'List',
+    labelZh: '梯形递进列表 (Trapezoid List)',
+    labelEn: 'Trapezoid List',
+  },
+  {
+    urn: 'urn:microsoft.com/office/officeart/2005/8/layout/pictureAccentList',
+    shortId: 'pictureAccentList',
+    category: SmartArtCategoryEnum.Picture,
+    internalLayout: 'list',
+    groupKey: 'list',
+    groupZh: '列表 (List)',
+    groupEn: 'List',
+    labelZh: '图片强调列表 (Picture Accent List)',
+    labelEn: 'Picture Accent List',
+  },
+  // 2. Process (6)
+  {
+    urn: 'urn:microsoft.com/office/officeart/2005/8/layout/process1',
+    shortId: 'process1',
+    category: SmartArtCategoryEnum.Process,
+    internalLayout: 'process',
+    groupKey: 'process',
+    groupZh: '流程 (Process)',
+    groupEn: 'Process',
+    labelZh: '基础块流程 (Basic Process)',
+    labelEn: 'Basic Process',
+  },
+  {
+    urn: 'urn:microsoft.com/office/officeart/2005/8/layout/default',
+    shortId: 'default',
+    category: SmartArtCategoryEnum.Process,
+    internalLayout: 'process',
+    groupKey: 'process',
+    groupZh: '流程 (Process)',
+    groupEn: 'Process',
+    labelZh: '燕尾递进流程 (Chevron Process)',
+    labelEn: 'Chevron Process',
+  },
+  {
+    urn: 'urn:microsoft.com/office/officeart/2005/8/layout/accentProcess',
+    shortId: 'accentProcess',
+    category: SmartArtCategoryEnum.Process,
+    internalLayout: 'process',
+    groupKey: 'process',
+    groupZh: '流程 (Process)',
+    groupEn: 'Process',
+    labelZh: '强调卡片流程 (Accent Process)',
+    labelEn: 'Accent Process',
+  },
+  {
+    urn: 'urn:microsoft.com/office/officeart/2005/8/layout/stepDownProcess',
+    shortId: 'stepDownProcess',
+    category: SmartArtCategoryEnum.Process,
+    internalLayout: 'process',
+    groupKey: 'process',
+    groupZh: '流程 (Process)',
+    groupEn: 'Process',
+    labelZh: '阶梯下行流程 (Step-Down Process)',
+    labelEn: 'Step-Down Process',
+  },
+  {
+    urn: 'urn:microsoft.com/office/officeart/2005/8/layout/alternatingFlow',
+    shortId: 'alternatingFlow',
+    category: SmartArtCategoryEnum.Process,
+    internalLayout: 'process',
+    groupKey: 'process',
+    groupZh: '流程 (Process)',
+    groupEn: 'Process',
+    labelZh: '交替流向流程 (Alternating Flow)',
+    labelEn: 'Alternating Flow',
+  },
+  {
+    urn: 'urn:microsoft.com/office/officeart/2005/8/layout/continuousBlockProcess',
+    shortId: 'continuousBlockProcess',
+    category: SmartArtCategoryEnum.Process,
+    internalLayout: 'process',
+    groupKey: 'process',
+    groupZh: '流程 (Process)',
+    groupEn: 'Process',
+    labelZh: '连续箭头块流程 (Continuous Block Process)',
+    labelEn: 'Continuous Block Process',
+  },
+  // 3. Cycle (3)
+  {
+    urn: 'urn:microsoft.com/office/officeart/2005/8/layout/cycle1',
+    shortId: 'cycle1',
+    category: SmartArtCategoryEnum.Cycle,
+    internalLayout: 'cycle',
+    groupKey: 'cycle',
+    groupZh: '循环 (Cycle)',
+    groupEn: 'Cycle',
+    labelZh: '基础闭环循环 (Basic Cycle)',
+    labelEn: 'Basic Cycle',
+  },
+  {
+    urn: 'urn:microsoft.com/office/officeart/2005/8/layout/blockCycle',
+    shortId: 'blockCycle',
+    category: SmartArtCategoryEnum.Cycle,
+    internalLayout: 'cycle',
+    groupKey: 'cycle',
+    groupZh: '循环 (Cycle)',
+    groupEn: 'Cycle',
+    labelZh: '区块循环 (Block Cycle)',
+    labelEn: 'Block Cycle',
+  },
+  {
+    urn: 'urn:microsoft.com/office/officeart/2005/8/layout/textCycle',
+    shortId: 'textCycle',
+    category: SmartArtCategoryEnum.Cycle,
+    internalLayout: 'cycle',
+    groupKey: 'cycle',
+    groupZh: '循环 (Cycle)',
+    groupEn: 'Cycle',
+    labelZh: '文本箭头循环 (Text Cycle)',
+    labelEn: 'Text Cycle',
+  },
+  // 4. Hierarchy (3)
+  {
+    urn: 'urn:microsoft.com/office/officeart/2005/8/layout/orgChart1',
+    shortId: 'orgChart1',
+    category: SmartArtCategoryEnum.Hierarchy,
+    internalLayout: 'hierarchy',
+    groupKey: 'hierarchy',
+    groupZh: '层次结构 (Hierarchy)',
+    groupEn: 'Hierarchy',
+    labelZh: '组织结构图 (Organization Chart)',
+    labelEn: 'Organization Chart',
+  },
+  {
+    urn: 'urn:microsoft.com/office/officeart/2005/8/layout/hierarchy1',
+    shortId: 'hierarchy1',
+    category: SmartArtCategoryEnum.Hierarchy,
+    internalLayout: 'hierarchy',
+    groupKey: 'hierarchy',
+    groupZh: '层次结构 (Hierarchy)',
+    groupEn: 'Hierarchy',
+    labelZh: '多级垂直层次 (Vertical Hierarchy)',
+    labelEn: 'Vertical Hierarchy',
+  },
+  {
+    urn: 'urn:microsoft.com/office/officeart/2005/8/layout/horizontalHierarchy',
+    shortId: 'horizontalHierarchy',
+    category: SmartArtCategoryEnum.Hierarchy,
+    internalLayout: 'hierarchy',
+    groupKey: 'hierarchy',
+    groupZh: '层次结构 (Hierarchy)',
+    groupEn: 'Hierarchy',
+    labelZh: '水平分支层次 (Horizontal Hierarchy)',
+    labelEn: 'Horizontal Hierarchy',
+  },
+  // 5. Relationship & Funnel (5)
+  {
+    urn: 'urn:microsoft.com/office/officeart/2005/8/layout/venn1',
+    shortId: 'venn1',
+    category: SmartArtCategoryEnum.Relationship,
+    internalLayout: 'cycle',
+    groupKey: 'relationship',
+    groupZh: '关系与漏斗 (Relationship)',
+    groupEn: 'Relationship',
+    labelZh: '维恩交集图 (Basic Venn)',
+    labelEn: 'Basic Venn',
+  },
+  {
+    urn: 'urn:microsoft.com/office/officeart/2005/8/layout/radial1',
+    shortId: 'radial1',
+    category: SmartArtCategoryEnum.Relationship,
+    internalLayout: 'cycle',
+    groupKey: 'relationship',
+    groupZh: '关系与漏斗 (Relationship)',
+    groupEn: 'Relationship',
+    labelZh: '辐射发散图 (Basic Radial)',
+    labelEn: 'Basic Radial',
+  },
+  {
+    urn: 'urn:microsoft.com/office/officeart/2005/8/layout/target1',
+    shortId: 'target1',
+    category: SmartArtCategoryEnum.Relationship,
+    internalLayout: 'cycle',
+    groupKey: 'relationship',
+    groupZh: '关系与漏斗 (Relationship)',
+    groupEn: 'Relationship',
+    labelZh: '同心靶心图 (Nested Target)',
+    labelEn: 'Nested Target',
+  },
+  {
+    urn: 'urn:microsoft.com/office/officeart/2005/8/layout/funnel1',
+    shortId: 'funnel1',
+    category: SmartArtCategoryEnum.Relationship,
+    internalLayout: 'funnel',
+    groupKey: 'relationship',
+    groupZh: '关系与漏斗 (Relationship)',
+    groupEn: 'Relationship',
+    labelZh: '转化漏斗图 (Funnel)',
+    labelEn: 'Funnel',
+  },
+  {
+    urn: 'urn:microsoft.com/office/officeart/2005/8/layout/gear1',
+    shortId: 'gear1',
+    category: SmartArtCategoryEnum.Relationship,
+    internalLayout: 'cycle',
+    groupKey: 'relationship',
+    groupZh: '关系与漏斗 (Relationship)',
+    groupEn: 'Relationship',
+    labelZh: '咬合齿轮图 (Interlocking Gears)',
+    labelEn: 'Interlocking Gears',
+  },
+  // 6. Matrix (3)
+  {
+    urn: 'urn:microsoft.com/office/officeart/2005/8/layout/matrix1',
+    shortId: 'matrix1',
+    category: SmartArtCategoryEnum.Matrix,
+    internalLayout: 'matrix',
+    groupKey: 'matrix',
+    groupZh: '矩阵 (Matrix)',
+    groupEn: 'Matrix',
+    labelZh: '基础四象限矩阵 (Basic Matrix)',
+    labelEn: 'Basic Matrix',
+  },
+  {
+    urn: 'urn:microsoft.com/office/officeart/2005/8/layout/gridMatrix',
+    shortId: 'gridMatrix',
+    category: SmartArtCategoryEnum.Matrix,
+    internalLayout: 'matrix',
+    groupKey: 'matrix',
+    groupZh: '矩阵 (Matrix)',
+    groupEn: 'Matrix',
+    labelZh: '网格标题矩阵 (Grid Matrix)',
+    labelEn: 'Grid Matrix',
+  },
+  {
+    urn: 'urn:microsoft.com/office/officeart/2005/8/layout/cycleMatrix',
+    shortId: 'cycleMatrix',
+    category: SmartArtCategoryEnum.Matrix,
+    internalLayout: 'matrix',
+    groupKey: 'matrix',
+    groupZh: '矩阵 (Matrix)',
+    groupEn: 'Matrix',
+    labelZh: '循环四象限矩阵 (Cycle Matrix)',
+    labelEn: 'Cycle Matrix',
+  },
+  // 7. Pyramid (2)
+  {
+    urn: 'urn:microsoft.com/office/officeart/2005/8/layout/pyramid1',
+    shortId: 'pyramid1',
+    category: SmartArtCategoryEnum.Pyramid,
+    internalLayout: 'pyramid',
+    groupKey: 'pyramid',
+    groupZh: '棱锥图 (Pyramid)',
+    groupEn: 'Pyramid',
+    labelZh: '基础正金字塔 (Basic Pyramid)',
+    labelEn: 'Basic Pyramid',
+  },
+  {
+    urn: 'urn:microsoft.com/office/officeart/2005/8/layout/invertedPyramid',
+    shortId: 'invertedPyramid',
+    category: SmartArtCategoryEnum.Pyramid,
+    internalLayout: 'pyramid',
+    groupKey: 'pyramid',
+    groupZh: '棱锥图 (Pyramid)',
+    groupEn: 'Pyramid',
+    labelZh: '倒置金字塔 (Inverted Pyramid)',
+    labelEn: 'Inverted Pyramid',
+  },
+  // 8. Timeline (1)
+  {
+    urn: 'urn:microsoft.com/office/officeart/2005/8/layout/timeline1',
+    shortId: 'timeline1',
+    category: SmartArtCategoryEnum.Timeline,
+    internalLayout: 'timeline',
+    groupKey: 'timeline',
+    groupZh: '时间轴 (Timeline)',
+    groupEn: 'Timeline',
+    labelZh: '里程碑时间轴 (Basic Timeline)',
+    labelEn: 'Basic Timeline',
+  },
+] as const;
+
+export function getDefaultSmartArtUrnForLayout(layout: SlideSmartArtLayout | string): string {
+  if (typeof layout === 'string' && layout.startsWith('urn:')) {
+    return layout;
+  }
+  const urnMap: Record<SlideSmartArtLayout, string> = {
+    process: 'urn:microsoft.com/office/officeart/2005/8/layout/process1',
+    cycle: 'urn:microsoft.com/office/officeart/2005/8/layout/cycle1',
+    hierarchy: 'urn:microsoft.com/office/officeart/2005/8/layout/orgChart1',
+    list: 'urn:microsoft.com/office/officeart/2005/8/layout/vList2',
+    pyramid: 'urn:microsoft.com/office/officeart/2005/8/layout/pyramid1',
+    matrix: 'urn:microsoft.com/office/officeart/2005/8/layout/matrix1',
+    funnel: 'urn:microsoft.com/office/officeart/2005/8/layout/funnel1',
+    timeline: 'urn:microsoft.com/office/officeart/2005/8/layout/timeline1',
+  };
+  return urnMap[layout as SlideSmartArtLayout] ?? urnMap.process;
+}
+
 export function resolveSmartArtCategoryAndLayout(layoutIdOrUrn: string): {
   category: SmartArtCategoryEnum;
   internalLayout: SlideSmartArtLayout;
 } {
-  const lower = (layoutIdOrUrn || '').toLowerCase();
+  const raw = (layoutIdOrUrn || '').trim();
+  const exact = SMARTART_OFFICEART_LAYOUT_CATALOG.find(
+    (item) => item.urn.toLowerCase() === raw.toLowerCase() || item.shortId.toLowerCase() === raw.toLowerCase()
+  );
+  if (exact) {
+    return { category: exact.category, internalLayout: exact.internalLayout };
+  }
+  const lower = raw.toLowerCase();
   if (lower.includes('orgchart') || lower.includes('hier')) {
     return { category: SmartArtCategoryEnum.Hierarchy, internalLayout: 'hierarchy' };
   }
-  if (lower.includes('cycle') || lower.includes('radial')) {
+  if (lower.includes('matrix')) {
+    return { category: SmartArtCategoryEnum.Matrix, internalLayout: 'matrix' };
+  }
+  if (lower.includes('funnel')) {
+    return { category: SmartArtCategoryEnum.Relationship, internalLayout: 'funnel' };
+  }
+  if (lower.includes('timeline') || lower.endsWith('/process3')) {
+    return { category: SmartArtCategoryEnum.Timeline, internalLayout: 'timeline' };
+  }
+  if (lower.includes('venn') || lower.includes('radial') || lower.includes('target') || lower.includes('gear')) {
+    return { category: SmartArtCategoryEnum.Relationship, internalLayout: 'cycle' };
+  }
+  if (lower.includes('cycle')) {
     return { category: SmartArtCategoryEnum.Cycle, internalLayout: 'cycle' };
   }
   if (lower.includes('pyramid')) {
     return { category: SmartArtCategoryEnum.Pyramid, internalLayout: 'pyramid' };
   }
-  if (lower.includes('list') || lower.includes('vlist') || lower.includes('hlist')) {
+  if (lower.includes('picture')) {
+    return { category: SmartArtCategoryEnum.Picture, internalLayout: 'list' };
+  }
+  if (lower.includes('list') || lower.includes('vlist') || lower.includes('hlist') || lower.includes('blist') || lower.includes('plist')) {
     return { category: SmartArtCategoryEnum.List, internalLayout: 'list' };
   }
   return { category: SmartArtCategoryEnum.Process, internalLayout: 'process' };
 }
 
+const DEFAULT_SMARTART_PALETTE = [
+  '#2563eb',
+  '#0ea5e9',
+  '#10b981',
+  '#f59e0b',
+  '#8b5cf6',
+  '#ec4899',
+  '#0d9488',
+  '#ea580c',
+];
+
 export function rebuildSmartArtPresentationShapes(
   data: ISmartArtData,
   width = 720,
-  height = 240
+  height = 240,
+  palette: string[] = DEFAULT_SMARTART_PALETTE
 ): ISmartArtData {
   const next = Tools.deepClone(data);
-  next.viewport = { width, height };
-  const orderedNodeIds: string[] = [];
-  const visit = (nodeId: string) => {
-    const n = next.nodes[nodeId];
-    if (!n) return;
-    orderedNodeIds.push(nodeId);
-    for (const cid of n.childIds ?? []) visit(cid);
-  };
-  for (const rid of next.rootNodeIds) visit(rid);
-  for (const nid of Object.keys(next.nodes)) {
-    if (!orderedNodeIds.includes(nid)) orderedNodeIds.push(nid);
-  }
+  const w = Math.max(120, width);
+  const h = Math.max(80, height);
+  next.viewport = { width: w, height: h };
 
-  const count = Math.max(1, orderedNodeIds.length);
-  const gap = 16;
-  const itemW = Math.max(48, (width - gap * (count - 1)) / count);
+  const layoutUrn = next.layout?.id || 'urn:microsoft.com/office/officeart/2005/8/layout/process1';
+  const lowerUrn = layoutUrn.toLowerCase();
+  const { category, internalLayout } = resolveSmartArtCategoryAndLayout(layoutUrn);
+  next.layout = {
+    ...next.layout,
+    id: layoutUrn,
+    category,
+  };
+
+  const colors = palette.length > 0 ? palette : DEFAULT_SMARTART_PALETTE;
+  const isRtl = next.direction === SmartArtDirectionEnum.RightToLeft;
+
+  const validRoots = next.rootNodeIds.filter((id) => Boolean(next.nodes[id]));
+  const seenInTree = new Set<string>();
+  const markSeen = (id: string) => {
+    if (seenInTree.has(id) || !next.nodes[id]) return;
+    seenInTree.add(id);
+    for (const cid of next.nodes[id].childIds ?? []) markSeen(cid);
+  };
+  for (const rid of validRoots) markSeen(rid);
+  for (const nid of Object.keys(next.nodes)) {
+    if (!seenInTree.has(nid)) {
+      validRoots.push(nid);
+      markSeen(nid);
+    }
+  }
+  const orderedRoots = isRtl ? [...validRoots].reverse() : validRoots;
+
   const shapes: Record<string, ISmartArtPresentationShape> = {};
   const shapeOrder: string[] = [];
-  const orderedIds =
-    next.direction === SmartArtDirectionEnum.RightToLeft
-      ? [...orderedNodeIds].reverse()
-      : orderedNodeIds;
+  let nodeCounter = 0;
+  let connCounter = 0;
 
-  orderedIds.forEach((nid, index) => {
+  const pushNodeShape = (
+    nid: string,
+    left: number,
+    top: number,
+    sw: number,
+    sh: number,
+    shapeType: ShapeTypeEnum,
+    colorIdx: number,
+    fillOpacity = 1
+  ) => {
     const node = next.nodes[nid];
+    if (!node) return;
+    nodeCounter += 1;
     const presId = `pres-${nid}`;
-    shapeOrder.push(presId);
+    const fillColor = colors[colorIdx % colors.length];
+    if (!shapeOrder.includes(presId)) shapeOrder.push(presId);
     shapes[presId] = {
       id: presId,
-      name: `Node ${index + 1}`,
+      name: `Node ${nodeCounter}`,
       role: SmartArtPresentationShapeRoleEnum.Node,
       dataNodeIds: [nid],
       transform: {
-        left: Number((index * (itemW + gap)).toFixed(2)),
-        top: 12,
-        width: Number(itemW.toFixed(2)),
-        height: Math.max(36, height - 24),
+        left: Number(Math.max(0, left).toFixed(2)),
+        top: Number(Math.max(0, top).toFixed(2)),
+        width: Number(Math.max(18, sw).toFixed(2)),
+        height: Number(Math.max(16, sh).toFixed(2)),
         rotation: 0,
       },
       shapeData: {
-        shapeType: ShapeTypeEnum.RoundRect,
-        fill: { fillType: ShapeFillEnum.SolidFill, color: '#2563eb' },
-        stroke: { lineStrokeType: ShapeLineTypeEnum.SolidLine, color: '#1d4ed8', width: 1 },
+        shapeType,
+        fill: { fillType: ShapeFillEnum.SolidFill, color: fillColor, opacity: fillOpacity },
+        stroke: { lineStrokeType: ShapeLineTypeEnum.SolidLine, color: '#ffffff', width: 1.2 },
         shapeText: Tools.deepClone(node.text),
       },
     };
-  });
+  };
+
+  const pushConnectorShape = (
+    dataNodeIds: string[],
+    x1: number,
+    y1: number,
+    x2: number,
+    y2: number,
+    shapeType: ShapeTypeEnum = ShapeTypeEnum.StraightConnector1,
+    color = '#64748b'
+  ) => {
+    connCounter += 1;
+    const cid = `pres-conn-${connCounter}`;
+    shapeOrder.push(cid);
+    const left = Math.min(x1, x2);
+    const top = Math.min(y1, y2);
+    const cw = Math.max(2, Math.abs(x2 - x1));
+    const ch = Math.max(2, Math.abs(y2 - y1));
+    shapes[cid] = {
+      id: cid,
+      name: `Connector ${connCounter}`,
+      role: SmartArtPresentationShapeRoleEnum.Connector,
+      dataNodeIds,
+      transform: {
+        left: Number(left.toFixed(2)),
+        top: Number(top.toFixed(2)),
+        width: Number(cw.toFixed(2)),
+        height: Number(ch.toFixed(2)),
+        rotation: 0,
+        flipX: x2 < x1,
+        flipY: y2 < y1,
+      },
+      shapeData: {
+        shapeType,
+        fill: { fillType: ShapeFillEnum.NoFill },
+        stroke: { lineStrokeType: ShapeLineTypeEnum.SolidLine, color, width: 1.6 },
+      },
+    };
+  };
+
+  const collectSubtreeFlat = (rootId: string, startDepth = 1): Array<{ id: string; depth: number }> => {
+    const out: Array<{ id: string; depth: number }> = [];
+    const walk = (nid: string, d: number) => {
+      const n = next.nodes[nid];
+      if (!n) return;
+      for (const cid of n.childIds ?? []) {
+        if (next.nodes[cid]) {
+          out.push({ id: cid, depth: d });
+          walk(cid, d + 1);
+        }
+      }
+    };
+    walk(rootId, startDepth);
+    return out;
+  };
+
+  // 1. Hierarchy layouts (`orgChart1`, `hierarchy1`, `horizontalHierarchy`)
+  if (internalLayout === 'hierarchy') {
+    const isHorizontal = lowerUrn.includes('horizontal');
+    const getMaxDepth = (nid: string, d: number): number => {
+      const children = (next.nodes[nid]?.childIds ?? []).filter((cid) => Boolean(next.nodes[cid]));
+      if (children.length === 0) return d;
+      return Math.max(...children.map((cid) => getMaxDepth(cid, d + 1)));
+    };
+    const countLeaves = (nid: string): number => {
+      const children = (next.nodes[nid]?.childIds ?? []).filter((cid) => Boolean(next.nodes[cid]));
+      if (children.length === 0) return 1;
+      return children.reduce((sum, cid) => sum + countLeaves(cid), 0);
+    };
+
+    const maxDepth = orderedRoots.length > 0 ? Math.max(...orderedRoots.map((r) => getMaxDepth(r, 0))) : 0;
+    const totalLeaves = Math.max(1, orderedRoots.reduce((s, r) => s + countLeaves(r), 0));
+    const levelCount = maxDepth + 1;
+    const pad = 10;
+
+    if (isHorizontal) {
+      const colGap = levelCount > 1 ? Math.min(28, (w - pad * 2) * 0.12 / (levelCount - 1)) : 0;
+      const colW = Math.max(48, (w - pad * 2 - colGap * (levelCount - 1)) / levelCount);
+      const slotH = (h - pad * 2) / totalLeaves;
+      const boxH = Math.max(20, Math.min(48, slotH - 6));
+
+      const placeHoriz = (nid: string, depth: number, leafStart: number, colorIdx: number): { cx: number; cy: number; right: number; left: number } => {
+        const span = countLeaves(nid);
+        const cy = pad + (leafStart + span / 2) * slotH;
+        const left = pad + depth * (colW + colGap);
+        const top = cy - boxH / 2;
+        pushNodeShape(nid, left, top, colW, boxH, ShapeTypeEnum.RoundRect, colorIdx);
+        let curLeaf = leafStart;
+        const children = (next.nodes[nid]?.childIds ?? []).filter((cid) => Boolean(next.nodes[cid]));
+        children.forEach((cid, idx) => {
+          const childPos = placeHoriz(cid, depth + 1, curLeaf, colorIdx + idx + 1);
+          pushConnectorShape([nid, cid], left + colW, cy, childPos.left, childPos.cy, ShapeTypeEnum.BentConnector3);
+          curLeaf += countLeaves(cid);
+        });
+        return { cx: left + colW / 2, cy, right: left + colW, left };
+      };
+
+      let curLeaf = 0;
+      orderedRoots.forEach((rid, idx) => {
+        placeHoriz(rid, 0, curLeaf, idx);
+        curLeaf += countLeaves(rid);
+      });
+    } else {
+      const rowGap = levelCount > 1 ? Math.min(26, (h - pad * 2) * 0.22 / (levelCount - 1)) : 0;
+      const boxH = Math.max(22, Math.min(54, (h - pad * 2 - rowGap * (levelCount - 1)) / levelCount));
+      const slotW = (w - pad * 2) / totalLeaves;
+      const boxW = Math.max(44, Math.min(168, slotW - 8));
+
+      const placeVert = (nid: string, depth: number, leafStart: number, colorIdx: number): { cx: number; top: number; bottom: number } => {
+        const span = countLeaves(nid);
+        const cx = pad + (leafStart + span / 2) * slotW;
+        const left = cx - boxW / 2;
+        const top = pad + depth * (boxH + rowGap);
+        pushNodeShape(nid, left, top, boxW, boxH, ShapeTypeEnum.RoundRect, colorIdx);
+        let curLeaf = leafStart;
+        const children = (next.nodes[nid]?.childIds ?? []).filter((cid) => Boolean(next.nodes[cid]));
+        children.forEach((cid, idx) => {
+          const childPos = placeVert(cid, depth + 1, curLeaf, depth === 0 ? idx + 1 : colorIdx);
+          pushConnectorShape([nid, cid], cx, top + boxH, childPos.cx, childPos.top, ShapeTypeEnum.BentConnector3);
+          curLeaf += countLeaves(cid);
+        });
+        return { cx, top, bottom: top + boxH };
+      };
+
+      let curLeaf = 0;
+      orderedRoots.forEach((rid, idx) => {
+        placeVert(rid, 0, curLeaf, idx);
+        curLeaf += countLeaves(rid);
+      });
+    }
+  } else if (lowerUrn.includes('venn')) {
+    // Venn overlapping circles
+    const n = Math.max(1, orderedRoots.length);
+    const r = Math.max(28, Math.min(w / (n + 0.8), (h - 24) * 0.44));
+    const stepX = n > 1 ? Math.min(r * 1.18, (w - r * 2 - 20) / (n - 1)) : 0;
+    const totalW = r * 2 + stepX * (n - 1);
+    const startX = (w - totalW) / 2;
+    const cy = h * 0.46;
+    orderedRoots.forEach((rid, idx) => {
+      const left = startX + idx * stepX;
+      pushNodeShape(rid, left, cy - r, r * 2, r * 2, ShapeTypeEnum.Ellipse, idx, 0.78);
+      const subs = collectSubtreeFlat(rid);
+      subs.forEach((sub, sIdx) => {
+        pushNodeShape(
+          sub.id,
+          left + 8 + (sub.depth - 1) * 10,
+          Math.min(h - 24, cy + r * 0.45 + sIdx * 22),
+          Math.max(40, r * 2 - 16),
+          20,
+          ShapeTypeEnum.RoundRect,
+          idx
+        );
+      });
+    });
+  } else if (lowerUrn.includes('radial')) {
+    // Central hub + radial satellites
+    const cx = w / 2;
+    const cy = h / 2;
+    const hubId = orderedRoots[0];
+    const satellites: string[] = [
+      ...orderedRoots.slice(1),
+      ...(hubId ? collectSubtreeFlat(hubId).map((s) => s.id) : []),
+    ];
+    for (const rid of orderedRoots.slice(1)) {
+      for (const s of collectSubtreeFlat(rid)) {
+        if (!satellites.includes(s.id)) satellites.push(s.id);
+      }
+    }
+    const hubR = Math.max(24, Math.min(w, h) * 0.18);
+    if (hubId) {
+      pushNodeShape(hubId, cx - hubR, cy - hubR, hubR * 2, hubR * 2, ShapeTypeEnum.Ellipse, 0);
+    }
+    const orbitR = Math.max(hubR + 28, Math.min(w * 0.36, h * 0.35));
+    const satR = Math.max(18, Math.min(36, orbitR * 0.38));
+    satellites.forEach((sid, idx) => {
+      const ang = -Math.PI / 2 + (idx * Math.PI * 2) / Math.max(1, satellites.length);
+      const sx = cx + orbitR * Math.cos(ang);
+      const sy = cy + orbitR * Math.sin(ang);
+      if (hubId) {
+        pushConnectorShape([hubId, sid], cx + hubR * Math.cos(ang), cy + hubR * Math.sin(ang), sx - satR * Math.cos(ang), sy - satR * Math.sin(ang));
+      }
+      pushNodeShape(sid, sx - satR * 1.25, sy - satR, satR * 2.5, satR * 2, ShapeTypeEnum.Ellipse, idx + 1);
+    });
+  } else if (lowerUrn.includes('target')) {
+    // Nested concentric target rings + side labels
+    const allIds: string[] = [];
+    orderedRoots.forEach((rid) => {
+      allIds.push(rid);
+      collectSubtreeFlat(rid).forEach((s) => allIds.push(s.id));
+    });
+    const n = Math.max(1, allIds.length);
+    const maxR = Math.max(30, Math.min(w * 0.28, (h - 20) / 2));
+    const cx = Math.max(maxR + 14, w * 0.32);
+    const cy = h / 2;
+    allIds.forEach((nid, idx) => {
+      const r = maxR * ((n - idx) / n);
+      pushNodeShape(nid, cx - r, cy - r, r * 2, r * 2, ShapeTypeEnum.Ellipse, idx, 0.88);
+      const labelY = 12 + (idx * (h - 24)) / n;
+      pushConnectorShape([nid], cx + r * 0.7, cy - r * 0.3, w * 0.62, labelY + 12);
+    });
+  } else if (lowerUrn.includes('gear')) {
+    // Interlocking gears
+    const allIds: string[] = [];
+    orderedRoots.forEach((rid) => {
+      allIds.push(rid);
+      collectSubtreeFlat(rid).forEach((s) => allIds.push(s.id));
+    });
+    const n = Math.max(1, allIds.length);
+    const gearD = Math.max(44, Math.min((w - 24) / n, h * 0.56));
+    const startX = (w - gearD * n) / 2;
+    allIds.forEach((nid, idx) => {
+      const gx = startX + idx * gearD;
+      const gy = idx % 2 === 0 ? h * 0.16 : h * 0.32;
+      pushNodeShape(nid, gx, gy, gearD * 0.94, gearD * 0.94, ShapeTypeEnum.Gear6, idx);
+    });
+  } else if (internalLayout === 'cycle') {
+    // Circular cycle (`cycle1`, `blockCycle`, `textCycle`)
+    const cx = w / 2;
+    const cy = h / 2;
+    const ringR = Math.max(32, Math.min(w, h) * 0.32);
+    const nodeW = Math.max(48, Math.min(110, ringR * 0.92));
+    const nodeH = Math.max(32, Math.min(58, ringR * 0.62));
+    const shapeType = lowerUrn.includes('block') ? ShapeTypeEnum.RoundRect : ShapeTypeEnum.Ellipse;
+    const centers: Array<{ x: number; y: number; id: string }> = [];
+    orderedRoots.forEach((rid, idx) => {
+      const ang = -Math.PI / 2 + (idx * Math.PI * 2) / Math.max(1, orderedRoots.length);
+      const nx = cx + ringR * Math.cos(ang);
+      const ny = cy + ringR * Math.sin(ang);
+      centers.push({ x: nx, y: ny, id: rid });
+      pushNodeShape(rid, nx - nodeW / 2, ny - nodeH / 2, nodeW, nodeH, shapeType, idx);
+      const subs = collectSubtreeFlat(rid);
+      subs.forEach((sub, sIdx) => {
+        const subR = ringR + nodeH * 0.72 + sIdx * 22;
+        const sx = cx + subR * Math.cos(ang);
+        const sy = cy + subR * Math.sin(ang);
+        pushNodeShape(sub.id, sx - nodeW * 0.42, sy - 11, nodeW * 0.84, 22, ShapeTypeEnum.RoundRect, idx);
+      });
+    });
+    if (centers.length > 1) {
+      for (let i = 0; i < centers.length; i++) {
+        const a = centers[i];
+        const b = centers[(i + 1) % centers.length];
+        pushConnectorShape([a.id, b.id], a.x, a.y, b.x, b.y, ShapeTypeEnum.CurvedConnector3);
+      }
+    }
+  } else if (internalLayout === 'matrix') {
+    // Matrix quadrants (`matrix1`, `gridMatrix`, `cycleMatrix`)
+    const n = Math.max(1, orderedRoots.length);
+    const cols = Math.max(2, Math.ceil(Math.sqrt(n)));
+    const rows = Math.max(1, Math.ceil(n / cols));
+    const pad = 12;
+    const gap = 14;
+    const cellW = Math.max(54, (w - pad * 2 - gap * (cols - 1)) / cols);
+    const cellH = Math.max(36, (h - pad * 2 - gap * (rows - 1)) / rows);
+    const qShape = lowerUrn.includes('cycle') ? ShapeTypeEnum.Round2DiagRect : ShapeTypeEnum.RoundRect;
+    orderedRoots.forEach((rid, idx) => {
+      const r = Math.floor(idx / cols);
+      const c = idx % cols;
+      const left = pad + c * (cellW + gap);
+      const top = pad + r * (cellH + gap);
+      const subs = collectSubtreeFlat(rid);
+      const mainH = subs.length > 0 ? Math.max(24, cellH * 0.48) : cellH;
+      pushNodeShape(rid, left, top, cellW, mainH, qShape, idx);
+      subs.forEach((sub, sIdx) => {
+        const subH = Math.max(16, (cellH - mainH - 4) / subs.length - 2);
+        pushNodeShape(
+          sub.id,
+          left + Math.min(20, sub.depth * 8),
+          top + mainH + 3 + sIdx * (subH + 2),
+          Math.max(32, cellW - Math.min(24, sub.depth * 8) - 4),
+          subH,
+          ShapeTypeEnum.RoundRect,
+          idx
+        );
+      });
+    });
+  } else if (internalLayout === 'pyramid' || internalLayout === 'funnel') {
+    // Pyramid (`pyramid1`, `invertedPyramid`) & Funnel (`funnel1`)
+    const inverted = internalLayout === 'funnel' || lowerUrn.includes('inverted');
+    const n = Math.max(1, orderedRoots.length);
+    const pad = 10;
+    const gap = 4;
+    const tierH = Math.max(20, (h - pad * 2 - gap * (n - 1)) / n);
+    const hasAnySubs = orderedRoots.some((rid) => collectSubtreeFlat(rid).length > 0);
+    const maxW = hasAnySubs ? (w - pad * 2) * 0.62 : w - pad * 2;
+    const minW = maxW * 0.3;
+    const centerAxisX = hasAnySubs ? pad + maxW / 2 : w / 2;
+
+    orderedRoots.forEach((rid, idx) => {
+      const frac = n === 1 ? 1 : inverted ? (n - idx) / n : (idx + 1) / n;
+      const tierW = minW + (maxW - minW) * frac;
+      const left = centerAxisX - tierW / 2;
+      const top = pad + idx * (tierH + gap);
+      pushNodeShape(
+        rid,
+        left,
+        top,
+        tierW,
+        tierH,
+        inverted ? ShapeTypeEnum.NonIsoscelesTrapezoid : ShapeTypeEnum.Trapezoid,
+        idx
+      );
+      const subs = collectSubtreeFlat(rid);
+      subs.forEach((sub, sIdx) => {
+        const subW = Math.max(48, w - (centerAxisX + maxW / 2) - 18 - (sub.depth - 1) * 10);
+        const subH = Math.max(16, tierH / Math.max(1, subs.length) - 2);
+        const subLeft = centerAxisX + maxW / 2 + 10 + (sub.depth - 1) * 10;
+        const subTop = top + sIdx * (subH + 2);
+        pushConnectorShape([rid, sub.id], left + tierW, top + tierH / 2, subLeft, subTop + subH / 2);
+        pushNodeShape(sub.id, subLeft, subTop, subW, subH, ShapeTypeEnum.RoundRect, idx);
+      });
+    });
+  } else if (internalLayout === 'timeline') {
+    // Horizontal timeline spine + alternating milestone cards
+    const n = Math.max(1, orderedRoots.length);
+    const pad = 16;
+    const spineY = h / 2;
+    pushConnectorShape(orderedRoots, pad, spineY, w - pad, spineY, ShapeTypeEnum.RightArrow, '#475569');
+    const slotW = (w - pad * 2) / n;
+    const cardW = Math.max(48, Math.min(150, slotW - 10));
+    const cardH = Math.max(28, Math.min(56, h * 0.3));
+
+    orderedRoots.forEach((rid, idx) => {
+      const cx = pad + (idx + 0.5) * slotW;
+      const above = idx % 2 === 0;
+      const cardTop = above ? Math.max(6, spineY - cardH - 18) : Math.min(h - cardH - 6, spineY + 18);
+      pushConnectorShape([rid], cx, spineY, cx, above ? cardTop + cardH : cardTop);
+      pushNodeShape(rid, cx - cardW / 2, cardTop, cardW, cardH, ShapeTypeEnum.RoundRect, idx);
+      const subs = collectSubtreeFlat(rid);
+      subs.forEach((sub, sIdx) => {
+        const subTop = above
+          ? Math.min(h - 22, spineY + 10 + sIdx * 20)
+          : Math.max(4, spineY - 26 - sIdx * 20);
+        pushNodeShape(
+          sub.id,
+          cx - cardW * 0.45 + (sub.depth - 1) * 6,
+          subTop,
+          cardW * 0.9,
+          18,
+          ShapeTypeEnum.RoundRect,
+          idx
+        );
+      });
+    });
+  } else if (internalLayout === 'list') {
+    // List family (`vList2`, `hList1`, `bList2`, `pList1`, `pictureAccentList`)
+    const isHorizontalList = lowerUrn.includes('hlist') || lowerUrn.includes('blist');
+    if (isHorizontalList) {
+      const n = Math.max(1, orderedRoots.length);
+      const pad = 10;
+      const gap = 12;
+      const colW = Math.max(48, (w - pad * 2 - gap * (n - 1)) / n);
+      orderedRoots.forEach((rid, idx) => {
+        const left = pad + idx * (colW + gap);
+        const subs = collectSubtreeFlat(rid);
+        const headerH = subs.length > 0 ? Math.max(28, Math.min(48, (h - 24) * 0.34)) : Math.max(36, h - 24);
+        pushNodeShape(rid, left, 10, colW, headerH, ShapeTypeEnum.RoundRect, idx);
+        subs.forEach((sub, sIdx) => {
+          const availSubH = Math.max(24, h - headerH - 22);
+          const subH = Math.max(18, availSubH / subs.length - 4);
+          const indent = Math.min(20, (sub.depth - 1) * 8);
+          pushNodeShape(
+            sub.id,
+            left + indent,
+            14 + headerH + sIdx * (subH + 4),
+            Math.max(32, colW - indent),
+            subH,
+            ShapeTypeEnum.RoundRect,
+            idx
+          );
+        });
+      });
+    } else {
+      // Vertical indented multi-level list (`vList2`, `pList1`, `pictureAccentList`)
+      const flatRows: Array<{ id: string; depth: number; rootIdx: number }> = [];
+      orderedRoots.forEach((rid, rIdx) => {
+        flatRows.push({ id: rid, depth: 0, rootIdx: rIdx });
+        collectSubtreeFlat(rid).forEach((s) => flatRows.push({ id: s.id, depth: s.depth, rootIdx: rIdx }));
+      });
+      const total = Math.max(1, flatRows.length);
+      const pad = 10;
+      const gap = 6;
+      const rowH = Math.max(18, (h - pad * 2 - gap * (total - 1)) / total);
+      const rowShape = lowerUrn.includes('plist') ? ShapeTypeEnum.Parallelogram : ShapeTypeEnum.RoundRect;
+      flatRows.forEach((row, idx) => {
+        const indent = Math.min(w * 0.35, row.depth * 22);
+        const top = pad + idx * (rowH + gap);
+        pushNodeShape(row.id, pad + indent, top, Math.max(48, w - pad * 2 - indent), rowH, rowShape, row.rootIdx);
+      });
+    }
+  } else {
+    // Process family (`process1`, `default` chevron, `accentProcess`, `stepDownProcess`, `alternatingFlow`, `continuousBlockProcess`)
+    const n = Math.max(1, orderedRoots.length);
+    const pad = 10;
+    const gap = 16;
+    const itemW = Math.max(48, (w - pad * 2 - gap * (n - 1)) / n);
+    const isChevron = lowerUrn.includes('default') || lowerUrn.includes('chevron') || lowerUrn.includes('continuous');
+    const isStepDown = lowerUrn.includes('stepdown');
+    const isAlternating = lowerUrn.includes('alternating');
+    const nodeShapeType = isChevron ? ShapeTypeEnum.Chevron : ShapeTypeEnum.RoundRect;
+
+    const stepCenters: Array<{ x: number; y: number; right: number; left: number; id: string }> = [];
+    orderedRoots.forEach((rid, idx) => {
+      const subs = collectSubtreeFlat(rid);
+      const left = pad + idx * (itemW + gap);
+      let mainH = subs.length > 0 ? Math.max(30, (h - 24) * 0.45) : Math.max(36, h - 24);
+      let top = 12;
+      if (isStepDown && n > 1) {
+        mainH = Math.max(28, Math.min(64, (h - 24) * 0.45));
+        top = 10 + (idx * Math.max(0, h - mainH - 20)) / (n - 1);
+      } else if (isAlternating && n > 1) {
+        mainH = Math.max(28, Math.min(68, (h - 28) * 0.44));
+        top = idx % 2 === 0 ? 10 : Math.max(12, h - mainH - 12);
+      }
+      pushNodeShape(rid, left, top, itemW, mainH, nodeShapeType, idx);
+      stepCenters.push({ x: left + itemW / 2, y: top + mainH / 2, right: left + itemW, left, id: rid });
+
+      subs.forEach((sub, sIdx) => {
+        const subAvail = Math.max(20, h - (top + mainH) - 12);
+        const subH = Math.max(16, subAvail / subs.length - 3);
+        const indent = Math.min(18, (sub.depth - 1) * 8);
+        const subTop = top + mainH + 4 + sIdx * (subH + 3);
+        pushConnectorShape([rid, sub.id], left + 10, top + mainH, left + 10 + indent, subTop + subH / 2);
+        pushNodeShape(sub.id, left + indent, subTop, Math.max(32, itemW - indent), subH, ShapeTypeEnum.RoundRect, idx);
+      });
+    });
+
+    for (let i = 0; i < stepCenters.length - 1; i++) {
+      const a = stepCenters[i];
+      const b = stepCenters[i + 1];
+      pushConnectorShape([a.id, b.id], a.right + 2, a.y, b.left - 2, b.y, ShapeTypeEnum.RightArrow);
+    }
+  }
 
   next.presentationShapeOrder = shapeOrder;
   next.presentationShapes = shapes;
@@ -1850,24 +2703,22 @@ export function smartArtDataToItems(data: ISmartArtData): ISlideSmartArtItem[] {
 
 export function smartArtItemsToData(
   el: Pick<ISlideSmartArtElement, 'layout' | 'items' | 'width' | 'height'> & {
+    layoutId?: string;
     smartArtData?: ISmartArtData;
+    direction?: SmartArtDirectionEnum;
+    rebuildFromItems?: boolean;
   }
 ): ISmartArtData {
-  if (el.smartArtData) {
+  if (el.smartArtData && !el.rebuildFromItems) {
     return Tools.deepClone(el.smartArtData);
   }
-  const urnMap: Record<SlideSmartArtLayout, string> = {
-    process: 'urn:microsoft.com/office/officeart/2005/8/layout/process1',
-    cycle: 'urn:microsoft.com/office/officeart/2005/8/layout/cycle1',
-    hierarchy: 'urn:microsoft.com/office/officeart/2005/8/layout/orgChart1',
-    list: 'urn:microsoft.com/office/officeart/2005/8/layout/vList2',
-    pyramid: 'urn:microsoft.com/office/officeart/2005/8/layout/pyramid1',
-    matrix: 'urn:microsoft.com/office/officeart/2005/8/layout/matrix1',
-    funnel: 'urn:microsoft.com/office/officeart/2005/8/layout/funnel1',
-    timeline: 'urn:microsoft.com/office/officeart/2005/8/layout/process3',
-  };
-  const layoutId = urnMap[el.layout] ?? urnMap.process;
+  const layoutId =
+    el.layoutId ||
+    el.smartArtData?.layout?.id ||
+    getDefaultSmartArtUrnForLayout(el.layout);
   const { category } = resolveSmartArtCategoryAndLayout(layoutId);
+  const direction =
+    el.direction ?? el.smartArtData?.direction ?? SmartArtDirectionEnum.LeftToRight;
   const nodes: Record<string, ISmartArtDataNode> = {};
   const rootNodeIds: string[] = [];
 
@@ -1910,8 +2761,8 @@ export function smartArtItemsToData(
           supportsAssistant: category === SmartArtCategoryEnum.Hierarchy,
         },
       },
-      style: {},
-      direction: SmartArtDirectionEnum.LeftToRight,
+      style: el.smartArtData?.style ? Tools.deepClone(el.smartArtData.style) : {},
+      direction,
       rootNodeIds,
       nodes,
       presentationShapeOrder: [],
@@ -2183,7 +3034,8 @@ export function normalizeProSlideElement(
   // SmartArt composite shape or diagram element
   const shapeData = cloned.shapeData as (IBasicShapeData & { smartArt?: ISmartArtData }) | undefined;
   if (rawType === 'diagram' || (rawType === 'shape' && shapeData?.shapeType === ShapeTypeEnum.SmartArt && shapeData.smartArt)) {
-    const saData = shapeData?.smartArt ?? createInitialSmartArtData('urn:microsoft.com/office/officeart/2005/8/layout/process1', width, height);
+    const rawSa = shapeData?.smartArt ?? createInitialSmartArtData('urn:microsoft.com/office/officeart/2005/8/layout/process1', width, height);
+    const saData = rebuildSmartArtPresentationShapes(rawSa, width, height);
     const { internalLayout } = resolveSmartArtCategoryAndLayout(saData.layout.id);
     return {
       ...(cloned as object),
@@ -2195,8 +3047,12 @@ export function normalizeProSlideElement(
       height,
       rotation,
       layout: internalLayout,
+      smartArtType: internalLayout,
+      layoutId: saData.layout.id,
       items: smartArtDataToItems(saData),
       smartArtData: saData,
+      presentationShapes: saData.presentationShapes,
+      presentationShapeOrder: saData.presentationShapeOrder,
     } as unknown as ISlideSmartArtElement;
   }
 

@@ -4,6 +4,8 @@ import {
   Inject,
   Injector,
   IUniverInstanceService,
+  LocaleService,
+  LocaleType,
   Plugin,
   UniverInstanceType,
 } from '@univerjs/core';
@@ -64,6 +66,8 @@ import {
   IBaseAutomationService,
 } from './engine/base-automation-engine';
 import { setExternalBaseUnitResolver } from './engine/base-formula-engine';
+import enUS from './locale/en-US';
+import zhCN from './locale/zh-CN';
 import { BaseUnitModel } from './models/base-unit-model';
 import { BaseIoService, type IBaseIoAdapter, IBaseIoService } from './services/base-io.service';
 import { BaseSelectionService, IBaseSelectionService } from './services/base-selection.service';
@@ -76,6 +80,32 @@ export interface IUniverBasesConfig {
 }
 
 export const UNIVER_BASES_PLUGIN_NAME = 'UNIVER_BASES_PLUGIN';
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function buildMissingLocalePatch(
+  defaults: Record<string, unknown>,
+  existing: Record<string, unknown> | undefined
+): Record<string, unknown> {
+  if (!existing) {
+    return defaults;
+  }
+  const patch: Record<string, unknown> = {};
+  for (const [key, defaultVal] of Object.entries(defaults)) {
+    const curVal = existing[key];
+    if (curVal === undefined) {
+      patch[key] = defaultVal;
+    } else if (isPlainRecord(defaultVal) && isPlainRecord(curVal)) {
+      const childPatch = buildMissingLocalePatch(defaultVal, curVal);
+      if (Object.keys(childPatch).length > 0) {
+        patch[key] = childPatch;
+      }
+    }
+  }
+  return patch;
+}
 
 export class UniverBasesPlugin extends Plugin {
   static override pluginName = UNIVER_BASES_PLUGIN_NAME;
@@ -91,6 +121,50 @@ export class UniverBasesPlugin extends Plugin {
   }
 
   override onStarting(): void {
+    if (this._injector.has(LocaleService)) {
+      const localeService = this._injector.get(LocaleService);
+      const internalLocales = (
+        localeService as unknown as {
+          _locales?: Record<string, Record<string, unknown>> | null;
+          getCurrentLocale?: () => LocaleType;
+          getLocales?: () => Record<string, unknown> | undefined;
+        }
+      )._locales;
+      const currentLocale = (
+        localeService as unknown as { getCurrentLocale?: () => LocaleType }
+      ).getCurrentLocale?.();
+      const activePack = (
+        localeService as unknown as { getLocales?: () => Record<string, unknown> | undefined }
+      ).getLocales?.();
+
+      const existingZh =
+        internalLocales?.[LocaleType.ZH_CN] ??
+        (currentLocale === LocaleType.ZH_CN ? activePack : undefined);
+      const existingEn =
+        internalLocales?.[LocaleType.EN_US] ??
+        (currentLocale === LocaleType.EN_US ? activePack : undefined);
+
+      const zhPatch = buildMissingLocalePatch(
+        zhCN as unknown as Record<string, unknown>,
+        existingZh
+      );
+      const enPatch = buildMissingLocalePatch(
+        enUS as unknown as Record<string, unknown>,
+        existingEn
+      );
+
+      const loadPayload: Partial<Record<LocaleType, Record<string, unknown>>> = {};
+      if (Object.keys(zhPatch).length > 0) {
+        loadPayload[LocaleType.ZH_CN] = zhPatch;
+      }
+      if (Object.keys(enPatch).length > 0) {
+        loadPayload[LocaleType.EN_US] = enPatch;
+      }
+      if (Object.keys(loadPayload).length > 0) {
+        localeService.load(loadPayload as never);
+      }
+    }
+
     this.disposeWithMe(
       this._univerInstanceService.registerCtorForType(
         UniverInstanceType.UNIVER_BASE,

@@ -22,6 +22,10 @@ export {
   type IExportBoardPrintHtmlOptions,
 } from './board-print-exporter';
 export {
+  captureBoardScreenshot,
+  encodeBytesToBase64,
+  encodeRgbaToPngBytes,
+  encodeRgbaToPngDataUrl,
   exportBoardToRasterDataUrl,
   type IExportBoardRasterOptions,
 } from './board-raster-exporter';

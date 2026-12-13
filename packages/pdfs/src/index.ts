@@ -518,6 +518,7 @@ export {
   PdfSelectionService,
 } from './services/pdf-selection.service';
 export * from './types/pdf-data';
+export * from './types/pro-shared-enums';
 export {
   CIRCLE_MARK_BEZIER_KAPPA,
   cmykToRgb,

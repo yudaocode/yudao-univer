@@ -91,13 +91,19 @@ export const BasesViewToolbar: React.FC<{
   activeView: IBaseView;
   workspaceMode: 'table' | 'dashboard';
 }> = ({ table, activeView, workspaceMode }) => {
-  const { unit, commandService, selectionService, selectionState } = useActiveBaseWorkspace();
+  const { unit, commandService, selectionService, selectionState, uiState, uiStateService } =
+    useActiveBaseWorkspace();
   const [openPopover, setOpenPopover] = useState<ToolbarPopoverType>(null);
   const [newViewName, setNewViewName] = useState('');
   const [newViewType, setNewViewType] = useState<BaseViewType>('grid');
 
   if (!unit) return null;
   const unitId = unit.getUnitId();
+  const disableEdit = Boolean(uiState?.disableEdit);
+  const configuringViewId = uiState?.configuringViewId ?? null;
+  const configuringView = configuringViewId
+    ? (table.views[configuringViewId] ?? (activeView.id === configuringViewId ? activeView : null))
+    : null;
   const fields: IBaseField[] = table.fieldOrder
     .map((fid) => table.fields[fid])
     .filter((f): f is IBaseField => Boolean(f));
@@ -189,25 +195,96 @@ export const BasesViewToolbar: React.FC<{
           })}
         </div>
 
-        <div className="univer-bases-popover-anchor">
-          <button
-            type="button"
-            className="univer-bases-btn univer-bases-btn--ghost univer-bases-btn--sm"
-            data-testid="bases-new-view-btn"
-            onClick={() => togglePopover('newView')}
-          >
-            <BasePlusIcon />
-            <span>新建视图</span>
-          </button>
+        {!disableEdit && (
+          <div className="univer-bases-popover-anchor">
+            <button
+              type="button"
+              className="univer-bases-btn univer-bases-btn--ghost univer-bases-btn--sm"
+              data-testid="bases-new-view-btn"
+              onClick={() => togglePopover('newView')}
+            >
+              <BasePlusIcon />
+              <span>新建视图</span>
+            </button>
 
-          {openPopover === 'newView' && (
-            <div className="univer-bases-popover" data-testid="bases-new-view-popover">
+            {openPopover === 'newView' && (
+              <div className="univer-bases-popover" data-testid="bases-new-view-popover">
+                <div className="univer-bases-popover__header">
+                  <strong>新建多维视图</strong>
+                  <button
+                    type="button"
+                    className="univer-bases-icon-btn"
+                    onClick={() => setOpenPopover(null)}
+                  >
+                    <BaseCloseIcon />
+                  </button>
+                </div>
+                <div className="univer-bases-form-row">
+                  <label>视图名称</label>
+                  <input
+                    type="text"
+                    className="univer-bases-input"
+                    placeholder="例如：本周冲刺看板"
+                    value={newViewName}
+                    onChange={(e) => setNewViewName(e.target.value)}
+                  />
+                </div>
+                <div className="univer-bases-form-row">
+                  <label>视图类型</label>
+                  <select
+                    className="univer-bases-select"
+                    value={newViewType}
+                    onChange={(e) => setNewViewType(e.target.value as BaseViewType)}
+                  >
+                    <option value="grid">表格视图 (Grid)</option>
+                    <option value="list">列表视图 (List)</option>
+                    <option value="kanban">看板视图 (Kanban)</option>
+                    <option value="calendar">日历视图 (Calendar)</option>
+                    <option value="gallery">画廊视图 (Gallery)</option>
+                    <option value="gantt">甘特图 (Gantt)</option>
+                    <option value="timeline">时间轴 (Timeline)</option>
+                    <option value="form">表单收集 (Form)</option>
+                    <option value="pivot">透视视图 (Pivot)</option>
+                  </select>
+                </div>
+                <div className="univer-bases-popover__footer">
+                  <button
+                    type="button"
+                    className="univer-bases-btn univer-bases-btn--primary univer-bases-btn--sm"
+                    onClick={() => {
+                      commandService.syncExecuteCommand(AddBaseViewCommand.id, {
+                        unitId,
+                        tableId: table.id,
+                        name: newViewName.trim() || undefined,
+                        type: newViewType,
+                        makeActive: true,
+                      });
+                      setNewViewName('');
+                      setOpenPopover(null);
+                    }}
+                  >
+                    创建并切换
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {configuringView && (
+          <div className="univer-bases-popover-anchor">
+            <div
+              className="univer-bases-popover"
+              data-testid="bases-view-settings-panel"
+              data-view-id={configuringView.id}
+            >
               <div className="univer-bases-popover__header">
-                <strong>新建多维视图</strong>
+                <strong>视图设置 ({configuringView.name})</strong>
                 <button
                   type="button"
                   className="univer-bases-icon-btn"
-                  onClick={() => setOpenPopover(null)}
+                  data-testid="bases-view-settings-close"
+                  onClick={() => uiStateService?.setConfiguringViewId(null)}
                 >
                   <BaseCloseIcon />
                 </button>
@@ -217,73 +294,79 @@ export const BasesViewToolbar: React.FC<{
                 <input
                   type="text"
                   className="univer-bases-input"
-                  placeholder="例如：本周冲刺看板"
-                  value={newViewName}
-                  onChange={(e) => setNewViewName(e.target.value)}
+                  data-testid="bases-view-settings-name-input"
+                  disabled={disableEdit}
+                  value={configuringView.name}
+                  onChange={(e) => {
+                    if (disableEdit) return;
+                    commandService.syncExecuteCommand(UpdateBaseViewCommand.id, {
+                      unitId,
+                      tableId: table.id,
+                      viewId: configuringView.id,
+                      patch: { name: e.target.value },
+                    });
+                  }}
                 />
               </div>
               <div className="univer-bases-form-row">
-                <label>视图类型</label>
+                <label>行高密度</label>
                 <select
                   className="univer-bases-select"
-                  value={newViewType}
-                  onChange={(e) => setNewViewType(e.target.value as BaseViewType)}
-                >
-                  <option value="grid">表格视图 (Grid)</option>
-                  <option value="list">列表视图 (List)</option>
-                  <option value="kanban">看板视图 (Kanban)</option>
-                  <option value="calendar">日历视图 (Calendar)</option>
-                  <option value="gallery">画廊视图 (Gallery)</option>
-                  <option value="gantt">甘特图 (Gantt)</option>
-                  <option value="timeline">时间轴 (Timeline)</option>
-                  <option value="form">表单收集 (Form)</option>
-                  <option value="pivot">透视视图 (Pivot)</option>
-                </select>
-              </div>
-              <div className="univer-bases-popover__footer">
-                <button
-                  type="button"
-                  className="univer-bases-btn univer-bases-btn--primary univer-bases-btn--sm"
-                  onClick={() => {
-                    commandService.syncExecuteCommand(AddBaseViewCommand.id, {
+                  data-testid="bases-view-settings-row-height"
+                  disabled={disableEdit}
+                  value={
+                    ((configuringView.config as { rowHeight?: string } | undefined)?.rowHeight ??
+                      'medium')
+                  }
+                  onChange={(e) => {
+                    if (disableEdit) return;
+                    commandService.syncExecuteCommand(UpdateBaseViewCommand.id, {
                       unitId,
                       tableId: table.id,
-                      name: newViewName.trim() || undefined,
-                      type: newViewType,
-                      makeActive: true,
+                      viewId: configuringView.id,
+                      patch: {
+                        config: {
+                          ...((configuringView.config as Record<string, unknown> | undefined) ?? {}),
+                          rowHeight: e.target.value,
+                        },
+                      },
                     });
-                    setNewViewName('');
-                    setOpenPopover(null);
                   }}
                 >
-                  创建并切换
-                </button>
+                  <option value="compact">紧凑 (Compact)</option>
+                  <option value="short">偏低 (Short)</option>
+                  <option value="medium">标准 (Medium)</option>
+                  <option value="tall">加高 (Tall)</option>
+                  <option value="extraTall">超高 (Extra Tall)</option>
+                </select>
               </div>
             </div>
-          )}
-        </div>
+          </div>
+        )}
       </div>
 
       {/* Row 2: Query Controls (Filter, Sort, Group, Row Color, Search, Import/Export) */}
       {workspaceMode === 'table' && (
         <div className="univer-bases-toolbar__actions">
           <div className="univer-bases-toolbar__left">
-            <button
-              type="button"
-              className="univer-bases-btn univer-bases-btn--primary univer-bases-btn--sm"
-              data-testid="bases-toolbar-add-record"
-              onClick={() => {
-                commandService.syncExecuteCommand(AddBaseRecordCommand.id, {
-                  unitId,
-                  tableId: table.id,
-                  cells: { [table.primaryFieldId]: '新记录' },
-                  onCreated: (rid: string) => selectionService.openRecordDrawer(rid),
-                });
-              }}
-            >
-              <BasePlusIcon />
-              <span>新增记录</span>
-            </button>
+            {!disableEdit && (
+              <button
+                type="button"
+                className="univer-bases-btn univer-bases-btn--primary univer-bases-btn--sm"
+                data-testid="bases-toolbar-add-record"
+                onClick={() => {
+                  commandService.syncExecuteCommand(AddBaseRecordCommand.id, {
+                    unitId,
+                    tableId: table.id,
+                    cells: { [table.primaryFieldId]: '新记录' },
+                    onCreated: (rid: string) => selectionService.openRecordDrawer(rid),
+                  });
+                }}
+              >
+                <BasePlusIcon />
+                <span>新增记录</span>
+              </button>
+            )}
 
             {/* Filter Popover */}
             <div className="univer-bases-popover-anchor">
