@@ -10,6 +10,7 @@ import { map } from 'rxjs';
 import {
   FillSheetSampleDatasetOperation,
   ImportSheetFileOperation,
+  OpenSheetDataCleanOperation,
   OpenSheetModalOperation,
   ToggleSheetInspectorOperation,
 } from '../operations/sheets-ui.operation';
@@ -20,6 +21,7 @@ const MENU_EXPORT_SHEET = 'yudao-sheets-ui.menu.export';
 const MENU_FILL_DATASET = 'yudao-sheets-ui.menu.fill-dataset';
 const MENU_PRINT_PREVIEW = 'yudao-sheets-ui.menu.print-preview';
 const MENU_TOGGLE_INSPECTOR = 'yudao-sheets-ui.menu.inspector';
+const MENU_DATA_CLEAN = 'yudao-sheets-ui.menu.data-clean';
 
 function hideWhenDatasetDisabled(accessor: IAccessor) {
   return accessor.get(ISheetsUIFeatureService).features$.pipe(map((f) => !f.datasetBinding));
@@ -100,6 +102,19 @@ export const yudaoSheetsMenuSchema: MenuSchemaType = {
           icon: 'yudao-sheet-icon-inspector',
           title: 'yudaoSheets.ribbon.inspector',
           tooltip: 'yudaoSheets.ribbon.inspectorTooltip',
+          hidden$: hideWhenAllFeaturesDisabled(accessor),
+        }),
+      },
+      [MENU_DATA_CLEAN]: {
+        order: 15,
+        gridLayout: { row: 1, column: 7, rowSpan: 2, showLabel: true },
+        menuItemFactory: (accessor: IAccessor): IMenuButtonItem => ({
+          id: MENU_DATA_CLEAN,
+          commandId: OpenSheetDataCleanOperation.id,
+          type: MenuItemType.BUTTON,
+          icon: 'yudao-sheet-icon-clean',
+          title: 'yudaoSheets.ribbon.dataClean',
+          tooltip: 'yudaoSheets.ribbon.dataCleanTooltip',
           hidden$: hideWhenAllFeaturesDisabled(accessor),
         }),
       },

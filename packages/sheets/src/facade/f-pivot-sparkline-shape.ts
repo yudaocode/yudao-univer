@@ -13,6 +13,7 @@ import {
   type ChartTypeString,
   colIndexToLetter,
   DrillDownSheetPivotCellCommand,
+  evaluatePivotCalculatedFormula,
   GenerateSheetPivotCommand,
   getCellYudaoMeta,
   type ISheetFloatingChart,
@@ -50,6 +51,7 @@ import {
   type SheetChartSourceInput,
 } from './f-chart-builders';
 import { fireSheetsProEvent } from './f-enum-event';
+import { CustomDataFieldManager } from './f-generic-pivot';
 import {
   collectWorkbookShapesWithResourceFallback,
   FConnectorShape,
@@ -865,12 +867,16 @@ export class FSheetPivotChart extends FChart {
   }
 
   async updateValuePosition(
-    position: PivotTableValuePositionEnum,
+    position: PivotTableValuePositionEnum | number | string,
     index?: number
   ): Promise<boolean> {
     const piv = this._resolveEffectiveReportPivot();
     if (!piv) return false;
     return piv.updateValuePosition(position, index);
+  }
+
+  getCustomDataFieldManager(): CustomDataFieldManager | undefined {
+    return this._resolveEffectiveReportPivot()?.getCustomDataFieldManager();
   }
 
   async resetFields(): Promise<boolean> {
@@ -1008,6 +1014,7 @@ export class FPivotTable {
   declare private readonly _host: IFSheetFacadeHost;
   declare private readonly _pivotId: string;
   declare private readonly _facadeMode: 'enterprise' | 'pro';
+  declare private _customDataFieldManager?: CustomDataFieldManager;
 
   constructor(
     host: IFSheetFacadeHost,
@@ -1144,11 +1151,32 @@ export class FPivotTable {
           fields.find((f) => f.index === valColIdx)?.displayName ??
           'Values')
         : 'Count';
+    const calcFields = cfg.calculatedFields ?? [];
 
     writeCell(anchorRow, anchorCol, rowHeaderLabel);
     writeCell(anchorRow, anchorCol + 1, valHeaderLabel);
+    calcFields.forEach((cf, cfIdx) => {
+      writeCell(anchorRow, anchorCol + 2 + cfIdx, cf.name);
+    });
 
     const groups = new Map<string, number>();
+    const groupColSums = new Map<string, Map<string, number>>();
+    const grandColSums = new Map<string, number>();
+    const sourceColMeta: Array<{ col: number; keys: string[] }> = [];
+    if (parsed && calcFields.length > 0) {
+      for (let c = parsed.startColumn; c <= parsed.endColumn; c++) {
+        const hdr = String(srcCells[parsed.startRow]?.[c]?.v ?? '').trim().toLowerCase();
+        sourceColMeta.push({
+          col: c,
+          keys: Array.from(
+            new Set(
+              [hdr, `col_${c}`, `src_field_${c}`, colIndexToLetter(c).toLowerCase()].filter(Boolean)
+            )
+          ),
+        });
+      }
+    }
+
     if (parsed) {
       for (let r = parsed.startRow + 1; r <= parsed.endRow; r++) {
         const key =
@@ -1158,6 +1186,23 @@ export class FPivotTable {
         const rawVal = valColIdx !== undefined ? Number(srcCells[r]?.[valColIdx]?.v ?? 0) : 1;
         const num = Number.isFinite(rawVal) ? rawVal : 0;
         groups.set(key, (groups.get(key) ?? 0) + num);
+
+        if (calcFields.length > 0) {
+          let gMap = groupColSums.get(key);
+          if (!gMap) {
+            gMap = new Map<string, number>();
+            groupColSums.set(key, gMap);
+          }
+          for (const cm of sourceColMeta) {
+            const cv = Number(srcCells[r]?.[cm.col]?.v ?? 0);
+            if (Number.isFinite(cv)) {
+              for (const kName of cm.keys) {
+                gMap.set(kName, (gMap.get(kName) ?? 0) + cv);
+                grandColSums.set(kName, (grandColSums.get(kName) ?? 0) + cv);
+              }
+            }
+          }
+        }
       }
     }
     let offset = 1;
@@ -1165,11 +1210,27 @@ export class FPivotTable {
     for (const [k, sum] of groups.entries()) {
       writeCell(anchorRow + offset, anchorCol, k);
       writeCell(anchorRow + offset, anchorCol + 1, sum);
+      if (calcFields.length > 0) {
+        const gMap = new Map(groupColSums.get(k) ?? []);
+        calcFields.forEach((cf, cfIdx) => {
+          const calcVal = evaluatePivotCalculatedFormula(cf.formula, gMap);
+          gMap.set(cf.name.trim().toLowerCase(), calcVal);
+          writeCell(anchorRow + offset, anchorCol + 2 + cfIdx, calcVal);
+        });
+      }
       grandTotal += sum;
       offset++;
     }
     writeCell(anchorRow + offset, anchorCol, 'Grand Total');
     writeCell(anchorRow + offset, anchorCol + 1, grandTotal);
+    if (calcFields.length > 0) {
+      const gTotMap = new Map(grandColSums);
+      calcFields.forEach((cf, cfIdx) => {
+        const grandCalcVal = evaluatePivotCalculatedFormula(cf.formula, gTotMap);
+        gTotMap.set(cf.name.trim().toLowerCase(), grandCalcVal);
+        writeCell(anchorRow + offset, anchorCol + 2 + cfIdx, grandCalcVal);
+      });
+    }
 
     this._host.getCommandService().syncExecuteCommand(ApplyImportedSheetDataCommand.id, {
       unitId: this._host.getId(),
@@ -1264,8 +1325,12 @@ export class FPivotTable {
     dataRange: IRange;
   } {
     const target = this.getTargetCellInfo();
+    const calcCount = (this._syncFromStore().calculatedFields ?? []).length;
     const rowCount = Math.max(3, this.getRowFields().length + 4);
-    const colCount = Math.max(2, this.getColumnFields().length + Math.max(1, this.getValueFields().length) + 1);
+    const colCount = Math.max(
+      2,
+      this.getColumnFields().length + Math.max(1, this.getValueFields().length) + calcCount + 1
+    );
     const rowFieldRange: IRange = {
       startRow: target.row,
       endRow: target.row + rowCount - 1,
@@ -1662,8 +1727,35 @@ export class FPivotTable {
     return ok;
   }
 
+  getCustomDataFieldManager(): CustomDataFieldManager {
+    if (!this._customDataFieldManager) {
+      const initialCalc = this._syncFromStore().calculatedFields ?? [];
+      const mgr = new CustomDataFieldManager(initialCalc, (fields) => {
+        const cur = this._syncFromStore();
+        this._savePivotConfig(
+          {
+            ...cur,
+            calculatedFields: fields.map((f) => ({
+              name: f.name,
+              formula: f.formula,
+              ...(f.numberFormat ? { numberFormat: f.numberFormat } : {}),
+            })),
+          },
+          true
+        );
+      });
+      Object.defineProperty(this, '_customDataFieldManager', {
+        value: mgr,
+        enumerable: false,
+        writable: true,
+        configurable: true,
+      });
+    }
+    return this._customDataFieldManager!;
+  }
+
   async updateValuePosition(
-    position: PivotTableValuePositionEnum,
+    position: PivotTableValuePositionEnum | number | string,
     index = 0
   ): Promise<boolean> {
     const cur = this._syncFromStore();

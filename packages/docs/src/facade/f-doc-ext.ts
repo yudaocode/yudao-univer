@@ -328,20 +328,28 @@ import {
   UpdateDocHyperlinkCommand,
   type CitationStyle,
   getDocCitationStyleFromSnapshot,
+  type IDocAuthorityCitation,
   type IDocFormulaExternalContext,
   type IDocIndexEntry,
   type IDocInsertLiveFormulaOptions,
+  type IDocInsertTableOfAuthoritiesOptions,
+  type IDocMarkAuthorityCitationOptions,
   type IDocMarkIndexEntrySpec,
   type IDocTermIndexBlock,
   type IDocTermIndexOptions,
   InsertDocLiveFormulaCommand,
+  InsertDocTableOfAuthoritiesCommand,
   InsertDocTermIndexCommand,
+  listDocAuthorityCitations,
   listDocIndexEntries,
+  MarkDocAuthorityCitationCommand,
   MarkDocIndexEntryCommand,
   RecalculateAllDocLiveFormulasCommand,
   RefreshDocCitationsAndBibliographyCommand,
   RefreshDocTermIndexCommand,
+  RemoveDocAuthorityCitationCommand,
   SetDocCitationStyleCommand,
+  UpdateDocTableOfAuthoritiesCommand,
 } from '@yudaocode/univer-docs';
 import {
   FDocumentCallout,
@@ -2612,6 +2620,54 @@ export class FEnterpriseDoc {
     return this._commandService.syncExecuteCommand(RefreshDocTermIndexCommand.id, {
       unitId: this.getId(),
     });
+  }
+
+  // ---- Table of Authorities (`TA` / `TOA`) ----
+
+  markAuthorityCitation(options: IDocMarkAuthorityCitationOptions): IDocAuthorityCitation {
+    if (!options?.shortCitation?.trim()) {
+      throw new Error('shortCitation must not be empty.');
+    }
+    let marked: IDocAuthorityCitation | null = null;
+    const ok = this._commandService.syncExecuteCommand(MarkDocAuthorityCitationCommand.id, {
+      unitId: this.getId(),
+      options,
+      onMarked: (entry: IDocAuthorityCitation) => {
+        marked = entry;
+      },
+    });
+    if (!ok) {
+      throw new Error('Failed to mark authority citation.');
+    }
+    return marked ?? this.getAuthorityCitations().slice(-1)[0]!;
+  }
+
+  getAuthorityCitations(): IDocAuthorityCitation[] {
+    return listDocAuthorityCitations(this.save());
+  }
+
+  removeAuthorityCitation(id: string): boolean {
+    return this._commandService.syncExecuteCommand(RemoveDocAuthorityCitationCommand.id, {
+      unitId: this.getId(),
+      id,
+    });
+  }
+
+  insertTableOfAuthorities(options?: IDocInsertTableOfAuthoritiesOptions): boolean {
+    return this._commandService.syncExecuteCommand(InsertDocTableOfAuthoritiesCommand.id, {
+      unitId: this.getId(),
+      options,
+    });
+  }
+
+  updateTableOfAuthorities(): boolean {
+    return this._commandService.syncExecuteCommand(UpdateDocTableOfAuthoritiesCommand.id, {
+      unitId: this.getId(),
+    });
+  }
+
+  asEnterpriseDoc(): FEnterpriseDoc {
+    return this;
   }
 
   // ---- Structured Block, Table & Permission Facade Entities ----

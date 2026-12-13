@@ -38,7 +38,7 @@ export function canMutateWorkbookStructure(
   return source?.workbookStructureLocked !== true;
 }
 
-function evaluatePivotCalculatedFormula(
+export function evaluatePivotCalculatedFormula(
   rawFormula: string,
   fieldSums: Map<string, number>
 ): number {

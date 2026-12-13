@@ -19,12 +19,14 @@ import {
   AddOrUpdateSheetTimelineCommand,
   ApplyImportedSheetDataCommand,
   ApplyImportedWorkbookDataCommand,
+  ApplySheetFilterViewCommand,
   ApplySheetScenarioCommand,
   BindSheetCellDatasetCommand,
   buildPivotLinkedChart,
   buildWatchWindowSnapshot,
   cellCoordsToA1,
   colIndexToLetter,
+  DeduplicateSheetRowsCommand,
   DeleteSheetFillRowCommand,
   DeleteSheetMacroCommand,
   DeleteSheetScenarioCommand,
@@ -52,6 +54,8 @@ import {
   type ISheetCellYudaoMeta,
   type ISheetChartTrendlineObject,
   type ISheetDataAlertRule,
+  type ISheetFilterCriterion,
+  type ISheetFilterView,
   type ISheetFloatingChart,
   type ISheetGoalSeekResult,
   ISheetIoService,
@@ -70,12 +74,14 @@ import {
   parseA1Range,
   RefreshSheetPivotCommand,
   RemoveSheetChartCommand,
+  RemoveSheetFilterViewCommand,
   RemoveSheetSlicerCommand,
   RemoveSheetTimelineCommand,
   ReplaySheetMacroCommand,
   resolveSelectionMasterCell,
   RestoreSheetVersionCommand,
   RunSheetDataTableCommand,
+  SaveSheetFilterViewCommand,
   SaveSheetScenarioCommand,
   SaveSheetVersionCommand,
   scanWorkbookBoundCells,
@@ -103,12 +109,14 @@ import {
   type SheetSlicerSelectionMode,
   type SheetTimelineGranularity,
   type SheetValidatorPreset,
+  SplitSheetTextToColumnsCommand,
   StartSheetMacroRecordCommand,
   StopSheetMacroRecordCommand,
   ToggleSheetGroupCollapseCommand,
   ToggleSheetTreeNodeCommand,
   traceFormulaDependents,
   traceFormulaPrecedents,
+  TrimSheetRangeWhitespaceCommand,
   UngroupSheetOutlineCommand,
   UpdateSheetChartCommand,
   validateSheetFillFormAsync,
@@ -236,6 +244,21 @@ export const SheetInspectorPanel: React.FC = () => {
   const [macroNameInput, setMacroNameInput] = useState('');
   const [macroStatusMsg, setMacroStatusMsg] = useState('');
   const [previewMacro, setPreviewMacro] = useState<ISheetRecordedMacro | null>(null);
+  const [fvNameInput, setFvNameInput] = useState('');
+  const [fvRangeInput, setFvRangeInput] = useState('');
+  const [fvRenameInput, setFvRenameInput] = useState('');
+  const [fvRuleCol, setFvRuleCol] = useState(0);
+  const [fvRuleOp, setFvRuleOp] = useState<'in' | 'contains' | '>' | '>=' | '<' | '<=' | '==' | '!='>('in');
+  const [fvRuleVal, setFvRuleVal] = useState('');
+  const [fvSortOrder, setFvSortOrder] = useState<'none' | 'asc' | 'desc'>('none');
+  const [fvStatusMsg, setFvStatusMsg] = useState('');
+  const [preprocessRangeInput, setPreprocessRangeInput] = useState('');
+  const [preprocessDelimPreset, setPreprocessDelimPreset] = useState<
+    'comma' | 'tab' | 'semicolon' | 'space' | 'pipe' | 'custom'
+  >('comma');
+  const [preprocessCustomDelim, setPreprocessCustomDelim] = useState(',');
+  const [preprocessHasHeader, setPreprocessHasHeader] = useState(true);
+  const [preprocessStatusMsg, setPreprocessStatusMsg] = useState('');
 
   useEffect(() => {
     const sub = selectionService.selectionChanged$.subscribe(() => setSelTick((v) => v + 1));
@@ -306,6 +329,71 @@ export const SheetInspectorPanel: React.FC = () => {
   const protectionCfg = metadata.protection;
   const charts = metadata.charts ?? [];
   const pivots = metadata.pivots ?? [];
+  const currentSheetId = sheet.getSheetId();
+  const sheetFilterViews: ISheetFilterView[] = (metadata.filterViews ?? []).filter(
+    (v) => v.sheetId === currentSheetId
+  );
+  const activeFilterViewId: string = (() => {
+    const explicit = metadata.activeFilterViewBySheet?.[currentSheetId];
+    if (explicit !== undefined) {
+      return explicit && sheetFilterViews.some((v) => v.id === explicit) ? explicit : '';
+    }
+    return sheetFilterViews.find((v) => v.isActive)?.id ?? '';
+  })();
+  const activeFilterViewObj: ISheetFilterView | undefined =
+    sheetFilterViews.find((v) => v.id === activeFilterViewId) ?? sheetFilterViews[0];
+
+  const defaultSelectionOrSheetRangeA1 = (() => {
+    if (selections.length > 0) {
+      const selR = selections[selections.length - 1].range;
+      if (selR.endRow > selR.startRow || selR.endColumn > selR.startColumn) {
+        return `${cellCoordsToA1(selR.startRow, selR.startColumn)}:${cellCoordsToA1(selR.endRow, selR.endColumn)}`;
+      }
+    }
+    const rawCells = sheet.getConfig().cellData ?? {};
+    const popRows = Object.keys(rawCells)
+      .map(Number)
+      .filter((n) => Number.isFinite(n))
+      .sort((a, b) => a - b);
+    if (popRows.length > 0) {
+      let minC = Number.POSITIVE_INFINITY;
+      let maxC = 0;
+      for (const r of popRows) {
+        for (const ck of Object.keys(rawCells[r] ?? {})) {
+          const cn = Number(ck);
+          if (Number.isFinite(cn)) {
+            minC = Math.min(minC, cn);
+            maxC = Math.max(maxC, cn);
+          }
+        }
+      }
+      if (Number.isFinite(minC)) {
+        return `${cellCoordsToA1(popRows[0], minC)}:${cellCoordsToA1(popRows[popRows.length - 1], maxC)}`;
+      }
+    }
+    return `${activeRef}:${activeRef}`;
+  })();
+
+  const effectiveFvRangeA1 = (fvRangeInput.trim() || defaultSelectionOrSheetRangeA1).trim();
+  const effectivePreprocessRangeA1 = (
+    preprocessRangeInput.trim() || defaultSelectionOrSheetRangeA1
+  ).trim();
+  const parsedEditFvRange = parseA1Range(
+    (activeFilterViewObj?.range || effectiveFvRangeA1).replace(/^.*!/, '')
+  ) ?? { startRow: 0, endRow: 10, startColumn: 0, endColumn: 5 };
+  const fvColumns: Array<{ colIndex: number; label: string }> = [];
+  for (
+    let c = parsedEditFvRange.startColumn;
+    c <= Math.min(parsedEditFvRange.endColumn, parsedEditFvRange.startColumn + 30);
+    c++
+  ) {
+    const hVal = sheet.getCellRaw(parsedEditFvRange.startRow, c)?.v;
+    const hStr = hVal !== undefined && hVal !== null ? String(hVal).trim() : '';
+    fvColumns.push({
+      colIndex: c,
+      label: hStr ? `${hStr} (${colIndexToLetter(c)})` : `${colIndexToLetter(c)}`,
+    });
+  }
   const editingChart: ISheetFloatingChart | undefined =
     charts.find((c) => c.id === selectedChartId) ?? charts[0];
   const activePivot: ISheetPivotConfig | undefined =
@@ -5160,6 +5248,621 @@ export const SheetInspectorPanel: React.FC = () => {
           </button>
         </div>
       )}
+
+      {/* Independent Filter Views (Collaborator-Isolated customSheetViews) */}
+      <div className="yudao-sheet-section" data-testid="yudao-filter-view-card">
+        <div className="yudao-sheet-section-title">
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path
+                d="M2.2 3h11.6L9.3 8.1v4.9l-2.6-1.3V8.1L2.2 3Z"
+                stroke="#2C53F1"
+                strokeWidth="1.4"
+                strokeLinejoin="round"
+              />
+            </svg>
+            <span>{t('yudaoSheets.inspector.filterViewSectionTitle')}</span>
+          </span>
+          <span
+            data-testid="yudao-fv-count-badge"
+            style={{
+              fontSize: 10,
+              fontWeight: 500,
+              padding: '1px 6px',
+              borderRadius: 999,
+              background: activeFilterViewId ? '#ECFDF5' : '#F3F5FF',
+              color: activeFilterViewId ? '#059669' : '#2C53F1',
+            }}
+          >
+            {activeFilterViewId
+              ? `${sheetFilterViews.find((v) => v.id === activeFilterViewId)?.name ?? 'Active'}`
+              : `${sheetFilterViews.length}`}
+          </span>
+        </div>
+
+        <div style={{ display: 'flex', gap: 4 }}>
+          <select
+            data-testid="yudao-fv-active-select"
+            style={{
+              flex: 1,
+              minWidth: 0,
+              fontSize: 11.5,
+              padding: '4px 6px',
+              borderRadius: 6,
+              border: '1px solid #E3E5EA',
+              background: '#FFFFFF',
+              color: '#1B1C1F',
+            }}
+            value={activeFilterViewId}
+            onChange={(e) => {
+              const nextId = e.target.value || null;
+              commandService.syncExecuteCommand(ApplySheetFilterViewCommand.id, {
+                unitId,
+                sheetId: currentSheetId,
+                viewId: nextId,
+              });
+              const picked = nextId ? sheetFilterViews.find((v) => v.id === nextId) : undefined;
+              if (picked) {
+                setFvRenameInput(picked.name);
+                setFvStatusMsg(`已切换筛选视图「${picked.name}」(${picked.range})`);
+              } else {
+                setFvStatusMsg('已退出独立筛选视图，恢复默认视图');
+              }
+            }}
+          >
+            <option value="">{t('yudaoSheets.inspector.filterViewDefaultLabel')}</option>
+            {sheetFilterViews.map((fv) => (
+              <option key={fv.id} value={fv.id}>
+                {fv.name} ({fv.range})
+              </option>
+            ))}
+          </select>
+          {activeFilterViewId && (
+            <button
+              data-testid="yudao-fv-exit-btn"
+              type="button"
+              className="yudao-sheet-btn"
+              style={{ padding: '3px 7px', fontSize: 10.5 }}
+              onClick={() => {
+                commandService.syncExecuteCommand(ApplySheetFilterViewCommand.id, {
+                  unitId,
+                  sheetId: currentSheetId,
+                  viewId: null,
+                });
+                setFvStatusMsg('已退出独立筛选视图，恢复默认视图');
+              }}
+            >
+              {t('yudaoSheets.inspector.filterViewExitBtn')}
+            </button>
+          )}
+        </div>
+
+        <div style={{ display: 'grid', gridTemplateColumns: '1.2fr 0.9fr auto', gap: 4 }}>
+          <input
+            data-testid="yudao-fv-name-input"
+            type="text"
+            style={{
+              minWidth: 0,
+              fontSize: 11.5,
+              padding: '4px 6px',
+              borderRadius: 6,
+              border: '1px solid #E3E5EA',
+              background: '#FFFFFF',
+              color: '#1B1C1F',
+            }}
+            placeholder={t('yudaoSheets.inspector.filterViewNamePlaceholder')}
+            value={fvNameInput}
+            onChange={(e) => setFvNameInput(e.target.value)}
+          />
+          <input
+            data-testid="yudao-fv-range-input"
+            type="text"
+            style={{
+              minWidth: 0,
+              fontSize: 11.5,
+              padding: '4px 6px',
+              borderRadius: 6,
+              border: '1px solid #E3E5EA',
+              background: '#FFFFFF',
+              color: '#1B1C1F',
+            }}
+            placeholder="A1:D20"
+            value={fvRangeInput || defaultSelectionOrSheetRangeA1}
+            onChange={(e) => setFvRangeInput(e.target.value)}
+          />
+          <button
+            data-testid="yudao-fv-create-btn"
+            type="button"
+            className="yudao-sheet-btn is-soft-primary"
+            style={{ padding: '4px 7px', fontSize: 11 }}
+            onClick={() => {
+              const newId = `fv_${generateRandomId(6)}`;
+              const cleanName =
+                fvNameInput.trim() || `筛选视图 ${sheetFilterViews.length + 1}`;
+              const parsedR = parseA1Range(effectiveFvRangeA1.replace(/^.*!/, ''));
+              const normRange = parsedR
+                ? `${cellCoordsToA1(parsedR.startRow, parsedR.startColumn)}:${cellCoordsToA1(parsedR.endRow, parsedR.endColumn)}`
+                : effectiveFvRangeA1;
+              const newView: ISheetFilterView = {
+                id: newId,
+                name: cleanName,
+                sheetId: currentSheetId,
+                range: normRange,
+                criteriaByCol: {},
+                isActive: true,
+              };
+              commandService.syncExecuteCommand(SaveSheetFilterViewCommand.id, {
+                unitId,
+                view: newView,
+              });
+              commandService.syncExecuteCommand(ApplySheetFilterViewCommand.id, {
+                unitId,
+                sheetId: currentSheetId,
+                viewId: newId,
+              });
+              setFvNameInput('');
+              setFvRenameInput(cleanName);
+              setFvRuleCol(parsedR?.startColumn ?? 0);
+              setFvStatusMsg(`已创建并激活筛选视图「${cleanName}」(${normRange})`);
+            }}
+          >
+            {t('yudaoSheets.inspector.filterViewCreateBtn')}
+          </button>
+        </div>
+
+        {sheetFilterViews.length === 0 ? (
+          <div style={{ fontSize: 10.5, color: '#7D8698', lineHeight: 1.4 }}>
+            {t('yudaoSheets.inspector.filterViewEmptyHint')}
+          </div>
+        ) : (
+          activeFilterViewObj && (
+            <div
+              data-testid="yudao-fv-editor"
+              style={{
+                background: '#F9FAFB',
+                border: '1px solid #E3E5EA',
+                borderRadius: 6,
+                padding: '6px 8px',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 5,
+              }}
+            >
+              <div style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
+                <input
+                  data-testid="yudao-fv-rename-input"
+                  type="text"
+                  style={{
+                    flex: 1,
+                    minWidth: 0,
+                    fontSize: 11,
+                    padding: '3px 6px',
+                    borderRadius: 5,
+                    border: '1px solid #E3E5EA',
+                    background: '#FFFFFF',
+                    color: '#1B1C1F',
+                  }}
+                  value={fvRenameInput || activeFilterViewObj.name}
+                  onChange={(e) => setFvRenameInput(e.target.value)}
+                />
+                <button
+                  data-testid="yudao-fv-rename-btn"
+                  type="button"
+                  className="yudao-sheet-btn"
+                  style={{ padding: '2px 6px', fontSize: 10.5 }}
+                  onClick={() => {
+                    const nextName = (fvRenameInput || activeFilterViewObj.name).trim();
+                    if (!nextName) return;
+                    commandService.syncExecuteCommand(SaveSheetFilterViewCommand.id, {
+                      unitId,
+                      view: { ...activeFilterViewObj, name: nextName },
+                    });
+                    setFvStatusMsg(`已将筛选视图重命名为「${nextName}」`);
+                  }}
+                >
+                  {t('yudaoSheets.inspector.filterViewRenameBtn')}
+                </button>
+                <button
+                  data-testid="yudao-fv-delete-btn"
+                  type="button"
+                  className="yudao-sheet-btn"
+                  style={{
+                    padding: '2px 6px',
+                    fontSize: 10.5,
+                    color: '#DC2626',
+                    borderColor: '#FECACA',
+                  }}
+                  onClick={() => {
+                    const removedName = activeFilterViewObj.name;
+                    commandService.syncExecuteCommand(RemoveSheetFilterViewCommand.id, {
+                      unitId,
+                      viewId: activeFilterViewObj.id,
+                    });
+                    setFvRenameInput('');
+                    setFvStatusMsg(`已删除筛选视图「${removedName}」`);
+                  }}
+                >
+                  {t('yudaoSheets.inspector.filterViewDeleteBtn')}
+                </button>
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 0.9fr', gap: 4 }}>
+                <select
+                  data-testid="yudao-fv-col-select"
+                  style={{
+                    fontSize: 11,
+                    padding: '3px 4px',
+                    borderRadius: 5,
+                    border: '1px solid #E3E5EA',
+                    background: '#FFFFFF',
+                  }}
+                  value={
+                    fvColumns.some((c) => c.colIndex === fvRuleCol)
+                      ? fvRuleCol
+                      : (fvColumns[0]?.colIndex ?? 0)
+                  }
+                  onChange={(e) => setFvRuleCol(Number(e.target.value))}
+                >
+                  {fvColumns.map((col) => (
+                    <option key={col.colIndex} value={col.colIndex}>
+                      {col.label}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  data-testid="yudao-fv-op-select"
+                  style={{
+                    fontSize: 11,
+                    padding: '3px 4px',
+                    borderRadius: 5,
+                    border: '1px solid #E3E5EA',
+                    background: '#FFFFFF',
+                  }}
+                  value={fvRuleOp}
+                  onChange={(e) => setFvRuleOp(e.target.value as any)}
+                >
+                  <option value="in">值集合 (in)</option>
+                  <option value="contains">包含 (contains)</option>
+                  <option value="==">等于 (==)</option>
+                  <option value="!=">不等于 (!=)</option>
+                  <option value=">">大于 (&gt;)</option>
+                  <option value=">=">大于等于 (&gt;=)</option>
+                  <option value="<">小于 (&lt;)</option>
+                  <option value="<=">小于等于 (&lt;=)</option>
+                </select>
+                <select
+                  data-testid="yudao-fv-sort-select"
+                  style={{
+                    fontSize: 11,
+                    padding: '3px 4px',
+                    borderRadius: 5,
+                    border: '1px solid #E3E5EA',
+                    background: '#FFFFFF',
+                  }}
+                  value={fvSortOrder}
+                  onChange={(e) => setFvSortOrder(e.target.value as 'none' | 'asc' | 'desc')}
+                >
+                  <option value="none">不排序</option>
+                  <option value="asc">升序 A-Z</option>
+                  <option value="desc">降序 Z-A</option>
+                </select>
+              </div>
+
+              <div style={{ display: 'flex', gap: 4 }}>
+                <input
+                  data-testid="yudao-fv-val-input"
+                  type="text"
+                  style={{
+                    flex: 1,
+                    minWidth: 0,
+                    fontSize: 11,
+                    padding: '3px 6px',
+                    borderRadius: 5,
+                    border: '1px solid #E3E5EA',
+                    background: '#FFFFFF',
+                  }}
+                  placeholder={t('yudaoSheets.inspector.filterViewValuePlaceholder')}
+                  value={fvRuleVal}
+                  onChange={(e) => setFvRuleVal(e.target.value)}
+                />
+                <button
+                  data-testid="yudao-fv-apply-rule-btn"
+                  type="button"
+                  className="yudao-sheet-btn is-soft-primary"
+                  style={{ padding: '3px 7px', fontSize: 10.5 }}
+                  onClick={() => {
+                    const targetCol = fvColumns.some((c) => c.colIndex === fvRuleCol)
+                      ? fvRuleCol
+                      : (fvColumns[0]?.colIndex ?? 0);
+                    const nextCriteria: Record<
+                      number,
+                      ISheetFilterCriterion | Array<string | number>
+                    > = {
+                      ...(activeFilterViewObj.criteriaByCol ?? {}),
+                    };
+                    const trimmedVal = fvRuleVal.trim();
+                    if (trimmedVal) {
+                      if (fvRuleOp === 'in') {
+                        const vals = trimmedVal
+                          .split(',')
+                          .map((s) => s.trim())
+                          .filter(Boolean);
+                        nextCriteria[targetCol] = { values: vals };
+                      } else {
+                        const asNum = Number(trimmedVal);
+                        const parsedThreshold =
+                          Number.isFinite(asNum) && fvRuleOp !== 'contains'
+                            ? asNum
+                            : trimmedVal;
+                        nextCriteria[targetCol] = {
+                          operator: fvRuleOp,
+                          threshold: parsedThreshold,
+                          value: parsedThreshold,
+                        };
+                      }
+                    }
+                    const nextSort =
+                      fvSortOrder === 'none'
+                        ? activeFilterViewObj.sortSpec
+                        : {
+                            colIndex: targetCol,
+                            order: fvSortOrder,
+                            ascending: fvSortOrder === 'asc',
+                          };
+                    const updatedView: ISheetFilterView = {
+                      ...activeFilterViewObj,
+                      criteriaByCol: nextCriteria,
+                      ...(nextSort ? { sortSpec: nextSort } : {}),
+                    };
+                    commandService.syncExecuteCommand(SaveSheetFilterViewCommand.id, {
+                      unitId,
+                      view: updatedView,
+                    });
+                    commandService.syncExecuteCommand(ApplySheetFilterViewCommand.id, {
+                      unitId,
+                      sheetId: currentSheetId,
+                      viewId: updatedView.id,
+                    });
+                    setFvStatusMsg(
+                      `已更新视图「${updatedView.name}」列 ${colIndexToLetter(targetCol)} 筛选/排序条件`
+                    );
+                  }}
+                >
+                  {t('yudaoSheets.inspector.filterViewApplyRuleBtn')}
+                </button>
+                <button
+                  data-testid="yudao-fv-clear-rule-btn"
+                  type="button"
+                  className="yudao-sheet-btn"
+                  style={{ padding: '3px 6px', fontSize: 10.5 }}
+                  onClick={() => {
+                    const cleared: ISheetFilterView = {
+                      ...activeFilterViewObj,
+                      criteriaByCol: {},
+                    };
+                    delete cleared.sortSpec;
+                    commandService.syncExecuteCommand(SaveSheetFilterViewCommand.id, {
+                      unitId,
+                      view: cleared,
+                    });
+                    if (activeFilterViewId === cleared.id) {
+                      commandService.syncExecuteCommand(ApplySheetFilterViewCommand.id, {
+                        unitId,
+                        sheetId: currentSheetId,
+                        viewId: cleared.id,
+                      });
+                    }
+                    setFvRuleVal('');
+                    setFvSortOrder('none');
+                    setFvStatusMsg(`已清空视图「${cleared.name}」的全部筛选与排序条件`);
+                  }}
+                >
+                  {t('yudaoSheets.inspector.filterViewClearRuleBtn')}
+                </button>
+              </div>
+            </div>
+          )
+        )}
+
+        {fvStatusMsg && (
+          <div
+            data-testid="yudao-fv-status"
+            style={{ fontSize: 10.5, color: '#4E5565', lineHeight: 1.35 }}
+          >
+            {fvStatusMsg}
+          </div>
+        )}
+      </div>
+
+      {/* Data Preprocess & Text to Columns (Split / Deduplicate / Trim Whitespace) */}
+      <div className="yudao-sheet-section" data-testid="yudao-preprocess-card">
+        <div className="yudao-sheet-section-title">
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <rect
+                x="2"
+                y="2.5"
+                width="12"
+                height="11"
+                rx="1.5"
+                stroke="#2C53F1"
+                strokeWidth="1.3"
+              />
+              <path d="M8 2.5v11M2 7.8h12" stroke="#2C53F1" strokeWidth="1.2" />
+            </svg>
+            <span>{t('yudaoSheets.inspector.preprocessSectionTitle')}</span>
+          </span>
+          <span style={{ fontSize: 10.5, fontWeight: 400, color: '#7D8698' }}>
+            {effectivePreprocessRangeA1}
+          </span>
+        </div>
+
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1.2fr', gap: 4 }}>
+          <label className="yudao-sheet-field-row">
+            <span>{t('yudaoSheets.inspector.preprocessRangeLabel')}</span>
+            <input
+              data-testid="yudao-preprocess-range-input"
+              type="text"
+              placeholder="A1:C20"
+              value={preprocessRangeInput || defaultSelectionOrSheetRangeA1}
+              onChange={(e) => setPreprocessRangeInput(e.target.value)}
+            />
+          </label>
+          <label className="yudao-sheet-field-row">
+            <span>{t('yudaoSheets.inspector.preprocessDelimiterLabel')}</span>
+            <select
+              data-testid="yudao-preprocess-delimiter-select"
+              value={preprocessDelimPreset}
+              onChange={(e) =>
+                setPreprocessDelimPreset(
+                  e.target.value as
+                    | 'comma'
+                    | 'tab'
+                    | 'semicolon'
+                    | 'space'
+                    | 'pipe'
+                    | 'custom'
+                )
+              }
+            >
+              <option value="comma">{t('yudaoSheets.inspector.preprocessDelimComma')}</option>
+              <option value="tab">{t('yudaoSheets.inspector.preprocessDelimTab')}</option>
+              <option value="semicolon">
+                {t('yudaoSheets.inspector.preprocessDelimSemicolon')}
+              </option>
+              <option value="space">{t('yudaoSheets.inspector.preprocessDelimSpace')}</option>
+              <option value="pipe">{t('yudaoSheets.inspector.preprocessDelimPipe')}</option>
+              <option value="custom">{t('yudaoSheets.inspector.preprocessDelimCustom')}</option>
+            </select>
+          </label>
+        </div>
+
+        {preprocessDelimPreset === 'custom' && (
+          <input
+            data-testid="yudao-preprocess-custom-delimiter"
+            type="text"
+            style={{
+              fontSize: 11.5,
+              padding: '4px 6px',
+              borderRadius: 6,
+              border: '1px solid #E3E5EA',
+              background: '#FFFFFF',
+              color: '#1B1C1F',
+            }}
+            placeholder={t('yudaoSheets.inspector.preprocessCustomPlaceholder')}
+            value={preprocessCustomDelim}
+            onChange={(e) => setPreprocessCustomDelim(e.target.value)}
+          />
+        )}
+
+        <label
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 6,
+            fontSize: 11,
+            color: '#4E5565',
+            cursor: 'pointer',
+          }}
+        >
+          <input
+            data-testid="yudao-preprocess-has-header"
+            type="checkbox"
+            checked={preprocessHasHeader}
+            onChange={(e) => setPreprocessHasHeader(e.target.checked)}
+          />
+          <span>{t('yudaoSheets.inspector.preprocessHasHeaderLabel')}</span>
+        </label>
+
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 4 }}>
+          <button
+            data-testid="yudao-preprocess-split-btn"
+            type="button"
+            className="yudao-sheet-btn is-soft-primary"
+            onClick={() => {
+              const resolvedDelimiter =
+                preprocessDelimPreset === 'comma'
+                  ? ','
+                  : preprocessDelimPreset === 'tab'
+                    ? '\t'
+                    : preprocessDelimPreset === 'semicolon'
+                      ? ';'
+                      : preprocessDelimPreset === 'space'
+                        ? ' '
+                        : preprocessDelimPreset === 'pipe'
+                          ? '|'
+                          : preprocessCustomDelim || ',';
+              let splitCount = 0;
+              commandService.syncExecuteCommand(SplitSheetTextToColumnsCommand.id, {
+                unitId,
+                sheetId: currentSheetId,
+                rangeA1: effectivePreprocessRangeA1,
+                delimiter: resolvedDelimiter,
+                onResult: (n: number) => {
+                  splitCount = n;
+                },
+              });
+              setPreprocessStatusMsg(
+                `分列完成 (${effectivePreprocessRangeA1})：共拆分 ${splitCount} 行文本`
+              );
+            }}
+          >
+            {t('yudaoSheets.inspector.preprocessSplitBtn')}
+          </button>
+          <button
+            data-testid="yudao-preprocess-dedup-btn"
+            type="button"
+            className="yudao-sheet-btn"
+            onClick={() => {
+              let removedRows = 0;
+              commandService.syncExecuteCommand(DeduplicateSheetRowsCommand.id, {
+                unitId,
+                sheetId: currentSheetId,
+                rangeA1: effectivePreprocessRangeA1,
+                hasHeader: preprocessHasHeader,
+                onResult: (n: number) => {
+                  removedRows = n;
+                },
+              });
+              setPreprocessStatusMsg(
+                `去重完成 (${effectivePreprocessRangeA1})：共移除 ${removedRows} 行重复记录`
+              );
+            }}
+          >
+            {t('yudaoSheets.inspector.preprocessDedupBtn')}
+          </button>
+          <button
+            data-testid="yudao-preprocess-trim-btn"
+            type="button"
+            className="yudao-sheet-btn"
+            onClick={() => {
+              let trimmedCells = 0;
+              commandService.syncExecuteCommand(TrimSheetRangeWhitespaceCommand.id, {
+                unitId,
+                sheetId: currentSheetId,
+                rangeA1: effectivePreprocessRangeA1,
+                onResult: (n: number) => {
+                  trimmedCells = n;
+                },
+              });
+              setPreprocessStatusMsg(
+                `去空格完成 (${effectivePreprocessRangeA1})：共清理 ${trimmedCells} 个单元格空白字符`
+              );
+            }}
+          >
+            {t('yudaoSheets.inspector.preprocessTrimBtn')}
+          </button>
+        </div>
+
+        {preprocessStatusMsg && (
+          <div
+            data-testid="yudao-preprocess-status"
+            style={{ fontSize: 10.5, color: '#4E5565', lineHeight: 1.35 }}
+          >
+            {preprocessStatusMsg}
+          </div>
+        )}
+      </div>
 
       {/* Action Macro Recorder & Script Replay */}
       <div className="yudao-sheet-section" data-testid="yudao-macro-recorder-card">

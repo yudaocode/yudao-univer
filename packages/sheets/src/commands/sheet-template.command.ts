@@ -61,6 +61,7 @@ import {
   type ISheetTimelineConfig,
   type SheetSlicerSelectionMode,
   YUDAO_SHEETS_CHARTS,
+  YUDAO_SHEETS_FILTER_VIEWS,
   YUDAO_SHEETS_MACROS,
   YUDAO_SHEETS_NAMED_FUNCTIONS,
   YUDAO_SHEETS_OUTLINES,
@@ -1231,6 +1232,42 @@ function extractImportedWorkbookMetadata(
     };
   }
 
+  const filterViewsRes = readJsonResource(YUDAO_SHEETS_FILTER_VIEWS);
+  if (filterViewsRes && !merged?.filterViews?.length) {
+    const rawList: ISheetFilterView[] = Array.isArray(filterViewsRes)
+      ? (filterViewsRes as ISheetFilterView[])
+      : Array.isArray((filterViewsRes as { filterViews?: ISheetFilterView[] }).filterViews)
+        ? (filterViewsRes as { filterViews: ISheetFilterView[] }).filterViews
+        : [];
+    const activeMap: Record<string, string | null> = {};
+    for (const fv of rawList) {
+      if (fv?.isActive && fv.sheetId) {
+        activeMap[fv.sheetId] = fv.id;
+      }
+    }
+    if (
+      !Array.isArray(filterViewsRes) &&
+      typeof filterViewsRes === 'object' &&
+      (filterViewsRes as { activeFilterViewBySheet?: Record<string, string | null> })
+        .activeFilterViewBySheet
+    ) {
+      Object.assign(
+        activeMap,
+        (filterViewsRes as { activeFilterViewBySheet: Record<string, string | null> })
+          .activeFilterViewBySheet
+      );
+    }
+    if (rawList.length > 0) {
+      merged = {
+        ...(merged ?? {}),
+        filterViews: Tools.deepClone(rawList),
+        ...(Object.keys(activeMap).length > 0
+          ? { activeFilterViewBySheet: { ...activeMap, ...(merged?.activeFilterViewBySheet ?? {}) } }
+          : {}),
+      };
+    }
+  }
+
   const chartsRes = readJsonResource(YUDAO_SHEETS_CHARTS);
   if (Array.isArray(chartsRes) && chartsRes.length > 0 && !merged?.charts?.length) {
     merged = {
@@ -1548,6 +1585,7 @@ function syncMetadataResourcesToWorkbookSnapshot(
     YUDAO_SHEETS_SLICERS,
     YUDAO_SHEETS_TIMELINES,
     YUDAO_SHEETS_NAMED_FUNCTIONS,
+    YUDAO_SHEETS_FILTER_VIEWS,
   ]);
   if (metadata?.sparklines !== undefined) {
     managedNames.add(YUDAO_SHEETS_SPARKLINES);
@@ -1572,6 +1610,21 @@ function syncMetadataResourcesToWorkbookSnapshot(
       data: JSON.stringify(metadata.namedFunctions),
     });
   }
+  if (metadata?.filterViews && metadata.filterViews.length > 0) {
+    const activeMap = metadata.activeFilterViewBySheet ?? {};
+    const enrichedViews = metadata.filterViews.map((fv) => ({
+      ...fv,
+      ...(activeMap[fv.sheetId] !== undefined
+        ? { isActive: activeMap[fv.sheetId] === fv.id }
+        : fv.isActive !== undefined
+          ? { isActive: Boolean(fv.isActive) }
+          : {}),
+    }));
+    nextResources.push({
+      name: YUDAO_SHEETS_FILTER_VIEWS,
+      data: JSON.stringify(enrichedViews),
+    });
+  }
   if (metadata?.sparklines && Object.keys(metadata.sparklines).length > 0) {
     nextResources.push({
       name: YUDAO_SHEETS_SPARKLINES,
@@ -1579,6 +1632,14 @@ function syncMetadataResourcesToWorkbookSnapshot(
     });
   }
   internalSnap.resources = nextResources;
+  const snapWithInlineMeta = internalSnap as unknown as Record<string, any>;
+  if (snapWithInlineMeta.__templateMetadata && typeof snapWithInlineMeta.__templateMetadata === 'object') {
+    snapWithInlineMeta.__templateMetadata = {
+      ...snapWithInlineMeta.__templateMetadata,
+      filterViews: Tools.deepClone(metadata?.filterViews ?? []),
+      activeFilterViewBySheet: Tools.deepClone(metadata?.activeFilterViewBySheet ?? {}),
+    };
+  }
 }
 
 export const UpdateSheetTemplateMetadataMutation: IMutation<IUpdateSheetTemplateMetadataMutationParams> = {
@@ -1643,12 +1704,18 @@ export const UpdateSheetRowColHiddenMutation: IMutation<IUpdateSheetRowColHidden
   },
 };
 
+interface IExplicitRowVisibilityPatch {
+  subUnitId: string;
+  prevRowHidden: Record<number, number>;
+  nextRowHidden: Record<number, number>;
+}
+
 function executeMetadataAndVisibilityAtomically(
   accessor: IAccessor,
   workbook: Workbook,
   prevMeta: ISheetTemplateMetadata,
   nextMeta: ISheetTemplateMetadata,
-  affectedSheetIds: string[]
+  affectedSheets: Array<string | IExplicitRowVisibilityPatch>
 ): boolean {
   const commandService = accessor.get(ICommandService);
   const undoRedoService = accessor.get(IUndoRedoService);
@@ -1667,7 +1734,35 @@ function executeMetadataAndVisibilityAtomically(
     },
   ];
 
-  const uniqueSheetIds = Array.from(new Set(affectedSheetIds.filter(Boolean)));
+  const stringSheetIds: string[] = [];
+  for (const item of affectedSheets) {
+    if (typeof item === 'string') {
+      if (item) stringSheetIds.push(item);
+    } else if (item && item.subUnitId) {
+      if (Object.keys(item.nextRowHidden).length > 0) {
+        redoMutations.push({
+          id: UpdateSheetRowColHiddenMutation.id,
+          params: {
+            unitId,
+            subUnitId: item.subUnitId,
+            rowHiddenMap: item.nextRowHidden,
+            colHiddenMap: {},
+          },
+        });
+        undoMutations.unshift({
+          id: UpdateSheetRowColHiddenMutation.id,
+          params: {
+            unitId,
+            subUnitId: item.subUnitId,
+            rowHiddenMap: item.prevRowHidden,
+            colHiddenMap: {},
+          },
+        });
+      }
+    }
+  }
+
+  const uniqueSheetIds = Array.from(new Set(stringSheetIds));
   for (const sid of uniqueSheetIds) {
     const sheet = workbook.getSheetBySheetId(sid);
     if (!sheet) continue;
@@ -2581,56 +2676,121 @@ export const SaveSheetFilterViewCommand: ICommand<ISaveSheetFilterViewCommandPar
 
 export interface IApplySheetFilterViewCommandParams {
   unitId?: string;
-  viewId: string;
+  sheetId?: string;
+  viewId: string | null;
 }
 
 export const ApplySheetFilterViewCommand: ICommand<IApplySheetFilterViewCommandParams> = {
   id: 'yudao-sheets.command.apply-filter-view',
   type: CommandType.COMMAND,
   handler: (accessor, params) => {
-    if (!params?.viewId) return false;
+    if (!params || params.viewId === undefined) return false;
     const workbook = getTargetWorkbook(accessor, params.unitId);
     if (!workbook) return false;
     const unitId = workbook.getUnitId();
     const tplSvc = accessor.get(ISheetTemplateService);
-    const meta = tplSvc.getTemplateMetadata(unitId);
-    const view = (meta.filterViews ?? []).find((v) => v.id === params.viewId);
+    const prevMeta = Tools.deepClone(tplSvc.getTemplateMetadata(unitId));
+
+    if (params.viewId === null || params.viewId === '') {
+      const targetSheet =
+        (params.sheetId ? workbook.getSheetBySheetId(params.sheetId) : null) ??
+        workbook.getActiveSheet();
+      if (!targetSheet) return false;
+      const sid = targetSheet.getSheetId();
+      const cfg = targetSheet.getConfig();
+      const sheetViews = (prevMeta.filterViews ?? []).filter((v) => v.sheetId === sid);
+      const nextRowHidden: Record<number, number> = {};
+      const prevRowHidden: Record<number, number> = {};
+
+      for (const sv of sheetViews) {
+        const parsed = parseA1Range(sv.range);
+        if (!parsed) continue;
+        for (let r = parsed.startRow; r <= parsed.endRow; r++) {
+          prevRowHidden[r] = cfg.rowData?.[r]?.hd === 1 ? 1 : 0;
+          nextRowHidden[r] = 0;
+        }
+      }
+
+      const nextViews = (prevMeta.filterViews ?? []).map((v) =>
+        v.sheetId === sid ? { ...v, isActive: false } : v
+      );
+      const nextActiveMap = {
+        ...(prevMeta.activeFilterViewBySheet ?? {}),
+        [sid]: null,
+      };
+      const nextMeta: ISheetTemplateMetadata = {
+        ...prevMeta,
+        filterViews: nextViews,
+        activeFilterViewBySheet: nextActiveMap,
+      };
+      return executeMetadataAndVisibilityAtomically(
+        accessor,
+        workbook,
+        prevMeta,
+        nextMeta,
+        Object.keys(nextRowHidden).length > 0
+          ? [{ subUnitId: sid, prevRowHidden, nextRowHidden }]
+          : []
+      );
+    }
+
+    const view = (prevMeta.filterViews ?? []).find(
+      (v) => v.id === params.viewId && (!params.sheetId || v.sheetId === params.sheetId)
+    );
     if (!view) return false;
     const sheet = workbook.getSheetBySheetId(view.sheetId) ?? workbook.getActiveSheet();
     if (!sheet) return false;
 
+    const sid = sheet.getSheetId();
     const cfg = sheet.getConfig();
-    const evalRes = evaluateFilterViewVisibleRows(cfg, view, workbook.save().styles);
     const nextRowHidden: Record<number, number> = {};
     const prevRowHidden: Record<number, number> = {};
+
+    for (const sv of (prevMeta.filterViews ?? []).filter((v) => v.sheetId === sid)) {
+      const parsed = parseA1Range(sv.range);
+      if (!parsed) continue;
+      for (let r = parsed.startRow; r <= parsed.endRow; r++) {
+        prevRowHidden[r] = cfg.rowData?.[r]?.hd === 1 ? 1 : 0;
+        nextRowHidden[r] = 0;
+      }
+    }
+
+    const evalRes = evaluateFilterViewVisibleRows(cfg, view, workbook.save().styles);
     for (const r of evalRes.visibleRows) {
-      prevRowHidden[r] = cfg.rowData?.[r]?.hd === 1 ? 1 : 0;
+      if (prevRowHidden[r] === undefined) {
+        prevRowHidden[r] = cfg.rowData?.[r]?.hd === 1 ? 1 : 0;
+      }
       nextRowHidden[r] = 0;
     }
     for (const r of evalRes.hiddenRows) {
-      prevRowHidden[r] = cfg.rowData?.[r]?.hd === 1 ? 1 : 0;
+      if (prevRowHidden[r] === undefined) {
+        prevRowHidden[r] = cfg.rowData?.[r]?.hd === 1 ? 1 : 0;
+      }
       nextRowHidden[r] = 1;
     }
 
-    const commandService = accessor.get(ICommandService);
-    const undoRedoService = accessor.get(IUndoRedoService);
-    const subUnitId = sheet.getSheetId();
-    const redoParams = { unitId, subUnitId, rowHiddenMap: nextRowHidden };
-    const undoParams = { unitId, subUnitId, rowHiddenMap: prevRowHidden };
-    const ok = commandService.syncExecuteCommand(UpdateSheetRowColHiddenMutation.id, redoParams);
-    if (ok) {
-      undoRedoService.pushUndoRedo({
-        unitID: unitId,
-        undoMutations: [{ id: UpdateSheetRowColHiddenMutation.id, params: undoParams }],
-        redoMutations: [{ id: UpdateSheetRowColHiddenMutation.id, params: redoParams }],
-      });
-    }
-    return ok;
+    const nextViews = (prevMeta.filterViews ?? []).map((v) =>
+      v.sheetId === sid ? { ...v, isActive: v.id === view.id } : v
+    );
+    const nextActiveMap = {
+      ...(prevMeta.activeFilterViewBySheet ?? {}),
+      [sid]: view.id,
+    };
+    const nextMeta: ISheetTemplateMetadata = {
+      ...prevMeta,
+      filterViews: nextViews,
+      activeFilterViewBySheet: nextActiveMap,
+    };
+
+    return executeMetadataAndVisibilityAtomically(accessor, workbook, prevMeta, nextMeta, [
+      { subUnitId: sid, prevRowHidden, nextRowHidden },
+    ]);
   },
 };
 
 export interface IRemoveSheetFilterViewCommandParams {
   unitId?: string;
+  sheetId?: string;
   viewId: string;
 }
 
@@ -2644,12 +2804,53 @@ export const RemoveSheetFilterViewCommand: ICommand<IRemoveSheetFilterViewComman
     const unitId = workbook.getUnitId();
     const tplSvc = accessor.get(ISheetTemplateService);
     const prevMeta = Tools.deepClone(tplSvc.getTemplateMetadata(unitId));
-    if (!(prevMeta.filterViews ?? []).some((v) => v.id === params.viewId)) return false;
+    const target = (prevMeta.filterViews ?? []).find(
+      (v) => v.id === params.viewId && (!params.sheetId || v.sheetId === params.sheetId)
+    );
+    if (!target) return false;
+
+    const wasActive =
+      target.isActive === true ||
+      prevMeta.activeFilterViewBySheet?.[target.sheetId] === target.id;
+    const nextActiveMap = { ...(prevMeta.activeFilterViewBySheet ?? {}) };
+    const visibilityUpdates: Array<{
+      subUnitId: string;
+      prevRowHidden: Record<number, number>;
+      nextRowHidden: Record<number, number>;
+    }> = [];
+
+    if (wasActive) {
+      nextActiveMap[target.sheetId] = null;
+      const sheet = workbook.getSheetBySheetId(target.sheetId);
+      const parsed = parseA1Range(target.range);
+      if (sheet && parsed) {
+        const cfg = sheet.getConfig();
+        const prevRowHidden: Record<number, number> = {};
+        const nextRowHidden: Record<number, number> = {};
+        for (let r = parsed.startRow; r <= parsed.endRow; r++) {
+          prevRowHidden[r] = cfg.rowData?.[r]?.hd === 1 ? 1 : 0;
+          nextRowHidden[r] = 0;
+        }
+        visibilityUpdates.push({
+          subUnitId: target.sheetId,
+          prevRowHidden,
+          nextRowHidden,
+        });
+      }
+    }
+
     const nextMeta: ISheetTemplateMetadata = {
       ...prevMeta,
       filterViews: (prevMeta.filterViews ?? []).filter((v) => v.id !== params.viewId),
+      activeFilterViewBySheet: nextActiveMap,
     };
-    return executeMetadataAndVisibilityAtomically(accessor, workbook, prevMeta, nextMeta, []);
+    return executeMetadataAndVisibilityAtomically(
+      accessor,
+      workbook,
+      prevMeta,
+      nextMeta,
+      visibilityUpdates
+    );
   },
 };
 

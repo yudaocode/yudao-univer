@@ -102,6 +102,47 @@ function formatRangeToA1(range: string | IRange): string {
   return s === e ? s : `${s}:${e}`;
 }
 
+function normalizeChartSeriesSelectorKey(selector: unknown): string {
+  if (typeof selector === 'number' || typeof selector === 'string') {
+    return String(selector).trim();
+  }
+  if (selector && typeof selector === 'object') {
+    const sObj = selector as Record<string, unknown>;
+    if (sObj.seriesIndex !== undefined) return String(sObj.seriesIndex);
+    if (sObj.index !== undefined) return String(sObj.index);
+    if (sObj.seriesId !== undefined) return String(sObj.seriesId);
+    if (sObj.id !== undefined) return String(sObj.id);
+    return JSON.stringify(selector);
+  }
+  return String(selector ?? '0');
+}
+
+function matchesTrendlineSpec(candidate: unknown, matcher: unknown): boolean {
+  if (matcher === undefined || matcher === null) return true;
+  if (typeof matcher === 'string') {
+    if (typeof candidate === 'string') return candidate === matcher;
+    if (candidate && typeof candidate === 'object') {
+      const cObj = candidate as Record<string, unknown>;
+      return cObj.id === matcher || cObj.type === matcher || cObj.name === matcher;
+    }
+    return false;
+  }
+  if (typeof matcher === 'object') {
+    const mObj = matcher as Record<string, unknown>;
+    const entries = Object.entries(mObj).filter(([, v]) => v !== undefined);
+    if (entries.length === 0) return true;
+    if (typeof candidate === 'string') {
+      return entries.every(([k, v]) => k === 'type' && candidate === v);
+    }
+    if (candidate && typeof candidate === 'object') {
+      const cObj = candidate as Record<string, unknown>;
+      return entries.every(([k, v]) => cObj[k] === v);
+    }
+    return false;
+  }
+  return candidate === matcher;
+}
+
 export function deriveChartRangesFromSourceSpec(params: {
   workbook?: Workbook;
   fallbackSheetId?: string;
@@ -552,6 +593,87 @@ export class FChartBuilderBase<TType extends string = ChartTypeString> {
     return this;
   }
 
+  setTrendline(
+    selector: number | string | Record<string, unknown>,
+    value: Record<string, any> | string
+  ): this {
+    this._configSpec.trendlines = this._configSpec.trendlines ?? {};
+    const key = normalizeChartSeriesSelectorKey(selector);
+    this._configSpec.trendlines[key] = Tools.deepClone(value);
+    return this;
+  }
+
+  addTrendline(
+    selector: number | string | Record<string, unknown>,
+    value: Record<string, any> | string
+  ): this {
+    this._configSpec.trendlines = this._configSpec.trendlines ?? {};
+    const key = normalizeChartSeriesSelectorKey(selector);
+    const cur = this._configSpec.trendlines[key];
+    const cloned = Tools.deepClone(value);
+    if (cur === undefined) {
+      this._configSpec.trendlines[key] = [cloned];
+    } else if (Array.isArray(cur)) {
+      cur.push(cloned);
+    } else {
+      this._configSpec.trendlines[key] = [cur, cloned];
+    }
+    return this;
+  }
+
+  getTrendlines(selector?: number | string | Record<string, unknown>): any {
+    if (selector === undefined) {
+      return Tools.deepClone(this._configSpec.trendlines ?? {});
+    }
+    const key = normalizeChartSeriesSelectorKey(selector);
+    const cur = this._configSpec.trendlines?.[key];
+    return cur !== undefined ? Tools.deepClone(cur) : undefined;
+  }
+
+  removeTrendline(
+    selector: number | string | Record<string, unknown>,
+    trendline?: unknown
+  ): this {
+    if (!this._configSpec.trendlines) return this;
+    const key = normalizeChartSeriesSelectorKey(selector);
+    const cur = this._configSpec.trendlines[key];
+    if (cur === undefined) return this;
+
+    if (trendline === undefined) {
+      delete this._configSpec.trendlines[key];
+    } else if (Array.isArray(cur)) {
+      const next =
+        typeof trendline === 'number'
+          ? cur.filter((_, idx) => idx !== trendline)
+          : cur.filter((item) => !matchesTrendlineSpec(item, trendline));
+      if (next.length === 0) {
+        delete this._configSpec.trendlines[key];
+      } else {
+        this._configSpec.trendlines[key] = next;
+      }
+    } else if (matchesTrendlineSpec(cur, trendline)) {
+      delete this._configSpec.trendlines[key];
+    }
+
+    if (Object.keys(this._configSpec.trendlines).length === 0) {
+      delete this._configSpec.trendlines;
+    }
+    return this;
+  }
+
+  clearTrendlines(selector?: number | string | Record<string, unknown>): this {
+    if (selector === undefined) {
+      delete this._configSpec.trendlines;
+    } else if (this._configSpec.trendlines) {
+      const key = normalizeChartSeriesSelectorKey(selector);
+      delete this._configSpec.trendlines[key];
+      if (Object.keys(this._configSpec.trendlines).length === 0) {
+        delete this._configSpec.trendlines;
+      }
+    }
+    return this;
+  }
+
   build(): ISheetChartInfo {
     const wb = this._host?.getWorkbook();
     const resolvedSheetId =
@@ -801,29 +923,6 @@ export class FCartesianChartBuilder<TType extends string = ChartTypeString> exte
     this._errorBars = undefined;
     return this;
   }
-
-  setTrendline(selector: number | Record<string, unknown>, value: Record<string, any> | string): this {
-    this._configSpec.trendlines = this._configSpec.trendlines ?? {};
-    const key = typeof selector === 'number' ? String(selector) : JSON.stringify(selector);
-    this._configSpec.trendlines[key] = Tools.deepClone(value);
-    return this;
-  }
-
-  removeTrendline(selector: number | Record<string, unknown>, _trendline?: unknown): this {
-    const key = typeof selector === 'number' ? String(selector) : JSON.stringify(selector);
-    if (this._configSpec.trendlines) delete this._configSpec.trendlines[key];
-    return this;
-  }
-
-  clearTrendlines(selector?: number | Record<string, unknown>): this {
-    if (selector === undefined) {
-      delete this._configSpec.trendlines;
-    } else {
-      const key = typeof selector === 'number' ? String(selector) : JSON.stringify(selector);
-      if (this._configSpec.trendlines) delete this._configSpec.trendlines[key];
-    }
-    return this;
-  }
 }
 
 export class FAreaChartBuilder extends FCartesianChartBuilder {
@@ -1016,12 +1115,108 @@ export class FWaterfallChartBuilder extends FCartesianChartBuilder {
   resetStackType(): this { delete this._configSpec.stackType; return this; }
   setUseSubtotal(value: boolean): this { this._configSpec.useSubtotal = value; return this; }
   resetUseSubtotal(): this { delete this._configSpec.useSubtotal; return this; }
-  setPositiveStyle(_selector: unknown, value: Record<string, unknown>): this { this._configSpec.positiveStyle = Tools.deepClone(value); return this; }
-  clearPositiveStyle(_selector?: unknown): this { delete this._configSpec.positiveStyle; return this; }
-  setNegativeStyle(_selector: unknown, value: Record<string, unknown>): this { this._configSpec.negativeStyle = Tools.deepClone(value); return this; }
-  clearNegativeStyle(_selector?: unknown): this { delete this._configSpec.negativeStyle; return this; }
-  setSubtotalStyle(_selector: unknown, value: Record<string, unknown>): this { this._configSpec.subtotalStyle = Tools.deepClone(value); return this; }
-  clearSubtotalStyle(_selector?: unknown): this { delete this._configSpec.subtotalStyle; return this; }
+
+  private _setRoleStyle(
+    chartKey: 'positiveStyle' | 'negativeStyle' | 'subtotalStyle',
+    mapKey: 'positiveStylesBySeries' | 'negativeStylesBySeries' | 'subtotalStylesBySeries',
+    selectorOrValue: unknown,
+    maybeValue?: Record<string, unknown>
+  ): this {
+    if (maybeValue === undefined) {
+      if (selectorOrValue && typeof selectorOrValue === 'object') {
+        this._configSpec[chartKey] = Tools.deepClone(selectorOrValue as Record<string, unknown>);
+      }
+      return this;
+    }
+    if (selectorOrValue === undefined || selectorOrValue === null) {
+      this._configSpec[chartKey] = Tools.deepClone(maybeValue);
+      return this;
+    }
+    const key = normalizeChartSeriesSelectorKey(selectorOrValue);
+    this._configSpec[mapKey] = this._configSpec[mapKey] ?? {};
+    this._configSpec[mapKey][key] = Tools.deepClone(maybeValue);
+    return this;
+  }
+
+  private _getRoleStyle(
+    chartKey: 'positiveStyle' | 'negativeStyle' | 'subtotalStyle',
+    mapKey: 'positiveStylesBySeries' | 'negativeStylesBySeries' | 'subtotalStylesBySeries',
+    selector?: unknown
+  ): Record<string, unknown> | undefined {
+    if (selector !== undefined && selector !== null) {
+      const key = normalizeChartSeriesSelectorKey(selector);
+      const hit = this._configSpec[mapKey]?.[key];
+      if (hit !== undefined) {
+        return Tools.deepClone(hit);
+      }
+    }
+    return this._configSpec[chartKey] ? Tools.deepClone(this._configSpec[chartKey]) : undefined;
+  }
+
+  private _clearRoleStyle(
+    chartKey: 'positiveStyle' | 'negativeStyle' | 'subtotalStyle',
+    mapKey: 'positiveStylesBySeries' | 'negativeStylesBySeries' | 'subtotalStylesBySeries',
+    selector?: unknown
+  ): this {
+    if (selector === undefined || selector === null) {
+      delete this._configSpec[chartKey];
+      delete this._configSpec[mapKey];
+      return this;
+    }
+    if (this._configSpec[mapKey]) {
+      const key = normalizeChartSeriesSelectorKey(selector);
+      delete this._configSpec[mapKey][key];
+      if (Object.keys(this._configSpec[mapKey]).length === 0) {
+        delete this._configSpec[mapKey];
+      }
+    }
+    return this;
+  }
+
+  setPositiveStyle(
+    selectorOrValue: unknown,
+    value?: Record<string, unknown>
+  ): this {
+    return this._setRoleStyle('positiveStyle', 'positiveStylesBySeries', selectorOrValue, value);
+  }
+
+  getPositiveStyle(selector?: unknown): Record<string, unknown> | undefined {
+    return this._getRoleStyle('positiveStyle', 'positiveStylesBySeries', selector);
+  }
+
+  clearPositiveStyle(selector?: unknown): this {
+    return this._clearRoleStyle('positiveStyle', 'positiveStylesBySeries', selector);
+  }
+
+  setNegativeStyle(
+    selectorOrValue: unknown,
+    value?: Record<string, unknown>
+  ): this {
+    return this._setRoleStyle('negativeStyle', 'negativeStylesBySeries', selectorOrValue, value);
+  }
+
+  getNegativeStyle(selector?: unknown): Record<string, unknown> | undefined {
+    return this._getRoleStyle('negativeStyle', 'negativeStylesBySeries', selector);
+  }
+
+  clearNegativeStyle(selector?: unknown): this {
+    return this._clearRoleStyle('negativeStyle', 'negativeStylesBySeries', selector);
+  }
+
+  setSubtotalStyle(
+    selectorOrValue: unknown,
+    value?: Record<string, unknown>
+  ): this {
+    return this._setRoleStyle('subtotalStyle', 'subtotalStylesBySeries', selectorOrValue, value);
+  }
+
+  getSubtotalStyle(selector?: unknown): Record<string, unknown> | undefined {
+    return this._getRoleStyle('subtotalStyle', 'subtotalStylesBySeries', selector);
+  }
+
+  clearSubtotalStyle(selector?: unknown): this {
+    return this._clearRoleStyle('subtotalStyle', 'subtotalStylesBySeries', selector);
+  }
 }
 
 export class FRelationChartBuilder extends FChartBuilderBase {

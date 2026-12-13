@@ -16,6 +16,8 @@ import {
   type ISheetConditionalRule,
   type ISheetDefinedName,
   type ISheetDiagonalHeaderConfig,
+  type ISheetFilterCriterion,
+  type ISheetFilterView,
   type ISheetFloatingChart,
   type ISheetFloatingShape,
   type ISheetImageResolvedPayload,
@@ -33,6 +35,7 @@ import {
   type SheetFloatingShapeType,
   type SheetPrintPaperSize,
   YUDAO_SHEETS_CHARTS,
+  YUDAO_SHEETS_FILTER_VIEWS,
   YUDAO_SHEETS_NAMED_FUNCTIONS,
   YUDAO_SHEETS_OUTLINES,
   YUDAO_SHEETS_PIVOTS,
@@ -1674,6 +1677,7 @@ export function exportXlsxBytes(
   const slicersResList: ISheetSlicerConfig[] = [];
   const timelinesResList: ISheetTimelineConfig[] = [];
   const namedFunctionsResList: ISheetNamedFunction[] = [];
+  const filterViewsResList: ISheetFilterView[] = [];
   const snapshotAny = snapshot as Record<string, any>;
   let resourceTemplateMeta: Record<string, any> | undefined;
 
@@ -1760,6 +1764,14 @@ export function exportXlsxBytes(
       } else if (res.name === YUDAO_SHEETS_NAMED_FUNCTIONS) {
         if (Array.isArray(parsed)) {
           namedFunctionsResList.push(...(parsed as ISheetNamedFunction[]));
+        }
+      } else if (res.name === YUDAO_SHEETS_FILTER_VIEWS) {
+        if (Array.isArray(parsed)) {
+          filterViewsResList.push(...(parsed as ISheetFilterView[]));
+        } else if (Array.isArray((parsed as { filterViews?: ISheetFilterView[] }).filterViews)) {
+          filterViewsResList.push(
+            ...(parsed as { filterViews: ISheetFilterView[] }).filterViews
+          );
         }
       } else if (
         res.name === 'SHEET_TEMPLATE_METADATA_PLUGIN' ||
@@ -3399,6 +3411,173 @@ export function exportXlsxBytes(
       }
     }
 
+    // Independent Filter Views (`<customSheetViews><customSheetView guid="..."><autoFilter ref="...">...</autoFilter></customSheetView></customSheetViews>`)
+    const combinedActiveViewMap: Record<string, string | null> = {
+      ...(resourceTemplateMeta?.activeFilterViewBySheet ?? {}),
+      ...(snapshotAny.__templateMetadata?.activeFilterViewBySheet ?? {}),
+    };
+    const authoritativeWbViews: ISheetFilterView[] = Array.isArray(
+      snapshotAny.__templateMetadata?.filterViews
+    )
+      ? snapshotAny.__templateMetadata.filterViews
+      : Array.isArray(filterViewsResList) && filterViewsResList.length > 0
+        ? filterViewsResList
+        : Array.isArray(resourceTemplateMeta?.filterViews)
+          ? resourceTemplateMeta.filterViews
+          : [];
+    const combinedFilterViews: ISheetFilterView[] = [];
+    const seenFvIds = new Set<string>();
+    for (const srcList of [
+      authoritativeWbViews,
+      (sheet.custom as Record<string, any> | undefined)?.filterViews,
+    ]) {
+      if (!Array.isArray(srcList)) continue;
+      for (const fv of srcList as ISheetFilterView[]) {
+        if (!fv?.id || seenFvIds.has(fv.id)) continue;
+        seenFvIds.add(fv.id);
+        combinedFilterViews.push(fv);
+      }
+    }
+    const sheetFilterViews = combinedFilterViews.filter(
+      (fv) => fv.sheetId === sid || (sheet.name && fv.sheetId === sheet.name)
+    );
+
+    let customSheetViewsXml = '';
+    if (sheetFilterViews.length > 0) {
+      const toDeterministicGuid = (rawId: string): string => {
+        const trimmed = rawId.trim();
+        if (/^\{[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\}$/.test(trimmed)) {
+          return trimmed.toUpperCase();
+        }
+        let h1 = 0x811c9dc5;
+        let h2 = 0x9e3779b9;
+        let h3 = 0x85ebca6b;
+        let h4 = 0xc2b2ae35;
+        for (let ci = 0; ci < trimmed.length; ci++) {
+          const code = trimmed.charCodeAt(ci);
+          h1 = Math.imul(h1 ^ code, 0x01000193) >>> 0;
+          h2 = Math.imul(h2 ^ (code + ci), 0x85ebca6b) >>> 0;
+          h3 = Math.imul(h3 ^ (code * 31), 0xc2b2ae35) >>> 0;
+          h4 = Math.imul(h4 ^ (code * 131), 0x27d4eb2f) >>> 0;
+        }
+        const hex32 = (n: number) => (n >>> 0).toString(16).padStart(8, '0').toUpperCase();
+        const hex = `${hex32(h1)}${hex32(h2)}${hex32(h3)}${hex32(h4)}`;
+        return `{${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}}`;
+      };
+
+      const toOoxmlCustomFilterOp = (op?: string): string => {
+        switch (op) {
+          case '>':
+          case 'gt':
+          case 'greaterThan':
+            return 'greaterThan';
+          case '>=':
+          case 'gte':
+          case 'greaterThanOrEqual':
+            return 'greaterThanOrEqual';
+          case '<':
+          case 'lt':
+          case 'lessThan':
+            return 'lessThan';
+          case '<=':
+          case 'lte':
+          case 'lessThanOrEqual':
+            return 'lessThanOrEqual';
+          case '!=':
+          case 'neq':
+          case 'notEqual':
+          case 'notContains':
+            return 'notEqual';
+          default:
+            return 'equal';
+        }
+      };
+
+      const viewXmlItems = sheetFilterViews.map((fv) => {
+        const rawRef = (fv.range || 'A1:A1').includes('!')
+          ? fv.range.slice(fv.range.indexOf('!') + 1)
+          : fv.range || 'A1:A1';
+        const parsedRef = parseA1Range(rawRef) ?? {
+          startRow: 0,
+          endRow: Math.max(0, (sheet.rowCount ?? 1) - 1),
+          startColumn: 0,
+          endColumn: Math.max(0, (sheet.columnCount ?? 1) - 1),
+        };
+        const cleanRefA1 = `${cellCoordsToA1(parsedRef.startRow, parsedRef.startColumn)}:${cellCoordsToA1(parsedRef.endRow, parsedRef.endColumn)}`;
+
+        const filterColsXml: string[] = [];
+        for (const [colKey, crit] of Object.entries(fv.criteriaByCol ?? {})) {
+          const absCol = Number(colKey);
+          if (!Number.isFinite(absCol) || !crit) continue;
+          const colId = Math.max(0, absCol - parsedRef.startColumn);
+          if (Array.isArray(crit)) {
+            const items = crit
+              .map((v) => `<filter val="${escapeXml(String(v))}"/>`)
+              .join('');
+            filterColsXml.push(`<filterColumn colId="${colId}"><filters>${items}</filters></filterColumn>`);
+          } else {
+            const cObj = crit as ISheetFilterCriterion;
+            if (Array.isArray(cObj.values) && cObj.values.length > 0) {
+              const items = cObj.values
+                .map((v) => `<filter val="${escapeXml(String(v))}"/>`)
+                .join('');
+              filterColsXml.push(`<filterColumn colId="${colId}"><filters>${items}</filters></filterColumn>`);
+            } else if (cObj.operator && (cObj.threshold !== undefined || cObj.value !== undefined)) {
+              const rawVal = cObj.threshold !== undefined ? cObj.threshold : cObj.value;
+              const ooxmlOp = toOoxmlCustomFilterOp(cObj.operator);
+              const valStr =
+                cObj.operator === 'contains'
+                  ? `*${String(rawVal)}*`
+                  : cObj.operator === 'notContains'
+                    ? `*${String(rawVal)}*`
+                    : String(rawVal);
+              filterColsXml.push(
+                `<filterColumn colId="${colId}"><customFilters><customFilter operator="${ooxmlOp}" val="${escapeXml(valStr)}"/></customFilters></filterColumn>`
+              );
+            }
+          }
+        }
+
+        let sortStateXml = '';
+        if (fv.sortSpec && Number.isFinite(fv.sortSpec.colIndex)) {
+          const dataStartRow =
+            parsedRef.endRow > parsedRef.startRow ? parsedRef.startRow + 1 : parsedRef.startRow;
+          const sortStateRef = `${cellCoordsToA1(dataStartRow, parsedRef.startColumn)}:${cellCoordsToA1(parsedRef.endRow, parsedRef.endColumn)}`;
+          const sortCol = Math.max(parsedRef.startColumn, Math.min(parsedRef.endColumn, fv.sortSpec.colIndex));
+          const sortCondRef = `${cellCoordsToA1(dataStartRow, sortCol)}:${cellCoordsToA1(parsedRef.endRow, sortCol)}`;
+          const isDesc = fv.sortSpec.order === 'desc' || fv.sortSpec.ascending === false;
+          sortStateXml = `<sortState ref="${escapeXml(sortStateRef)}"><sortCondition ref="${escapeXml(sortCondRef)}"${isDesc ? ' descending="1"' : ''}/></sortState>`;
+        }
+
+        const isActive =
+          combinedActiveViewMap[sid] !== undefined
+            ? combinedActiveViewMap[sid] === fv.id
+            : Boolean(fv.isActive);
+        const guid = toDeterministicGuid(fv.id);
+        const afInner = `${filterColsXml.join('')}${sortStateXml}`;
+        const viewAutoFilterXml = afInner
+          ? `<autoFilter ref="${escapeXml(cleanRefA1)}">${afInner}</autoFilter>`
+          : `<autoFilter ref="${escapeXml(cleanRefA1)}"/>`;
+        const metaAttrs: string[] = [
+          `id="${escapeXml(fv.id)}"`,
+          `name="${escapeXml(fv.name || fv.id)}"`,
+          `active="${isActive ? '1' : '0'}"`,
+        ];
+        if (fv.createdBy) {
+          metaAttrs.push(`createdBy="${escapeXml(fv.createdBy)}"`);
+        }
+        metaAttrs.push(`criteria="${escapeXml(JSON.stringify(fv.criteriaByCol ?? {}))}"`);
+        if (fv.sortSpec) {
+          metaAttrs.push(`sort="${escapeXml(JSON.stringify(fv.sortSpec))}"`);
+        }
+        const viewExtXml = `<extLst><ext uri="{8E4B7C12-5A9D-4F31-9B2C-1D6E8F0A3C54}"><filterViewMeta ${metaAttrs.join(' ')}/></ext></extLst>`;
+
+        return `<customSheetView guid="${escapeXml(guid)}" filter="1" showAutoFilter="1">${viewAutoFilterXml}${viewExtXml}</customSheetView>`;
+      });
+
+      customSheetViewsXml = `<customSheetViews>${viewXmlItems.join('')}</customSheetViews>`;
+    }
+
     // Print Options (`<printOptions .../>`)
     const printOptAttrs: string[] = [];
     if (sheetPrintCfg.horizontalCentered !== undefined) {
@@ -3620,6 +3799,7 @@ export function exportXlsxBytes(
   ${colsXml}
   <sheetData>${rowXmlList.join('')}</sheetData>
   ${autoFilterXml}
+  ${customSheetViewsXml}
   ${mergeXml}
   ${conditionalFormattingXml}
   ${dataValidationsXml}
@@ -4375,6 +4555,8 @@ export async function parseXlsxBytesWithReport(
   > = {};
   const importedShapes: ISheetFloatingShape[] = [];
   const importedOutlines: ISheetOutlineGroup[] = [];
+  const importedFilterViews: ISheetFilterView[] = [];
+  const importedActiveFilterViewBySheet: Record<string, string | null> = {};
   const sparklinesOutBySheet: Record<string, ISheetSparklineConfig[]> = {};
 
   let parsedCustomWorkbookMeta:
@@ -5672,9 +5854,186 @@ export async function parseXlsxBytesWithReport(
       }
     }
 
-    // Parse `<autoFilter ref="..."/>` if present
-    const afRefAttr = wsXml.match(/<autoFilter\b[^>]*\bref="([^"]+)"/i)?.[1];
+    // Strip `<customSheetViews>...</customSheetViews>` before matching worksheet-level `<autoFilter>`
+    const wsXmlWithoutCustomViews = wsXml.replace(
+      /<customSheetViews\b[^>]*>[\s\S]*?<\/customSheetViews>/gi,
+      ''
+    );
+
+    // Parse `<autoFilter ref="..."/>` if present at worksheet root
+    const afRefAttr = wsXmlWithoutCustomViews.match(/<autoFilter\b[^>]*\bref="([^"]+)"/i)?.[1];
     const parsedAutoFilterRange = afRefAttr ? parseA1Range(unescapeXml(afRefAttr)) : null;
+
+    // Parse OOXML `<customSheetViews><customSheetView guid="...">...</customSheetView></customSheetViews>`
+    const customViewsBody = wsXml.match(
+      /<customSheetViews\b[^>]*>([\s\S]*?)<\/customSheetViews>/i
+    )?.[1];
+    if (customViewsBody) {
+      let viewOrd = 1;
+      for (const cvMatch of customViewsBody.matchAll(
+        /<customSheetView\b([^>]*)>([\s\S]*?)<\/customSheetView>/gi
+      )) {
+        const cvAttrs = cvMatch[1] ?? '';
+        const cvInner = cvMatch[2] ?? '';
+        const guidAttr = cvAttrs.match(/\bguid="([^"]+)"/i)?.[1];
+        const attrName = cvAttrs.match(/\bname="([^"]+)"/i)?.[1];
+        const attrActive = cvAttrs.match(/\bactive="([^"]+)"/i)?.[1];
+
+        const metaTag = cvInner.match(/<filterViewMeta\b([^>]*)\/?>/i)?.[1] ?? '';
+        const readMetaAttr = (attr: string): string | undefined => {
+          const m = metaTag.match(new RegExp(`\\b${attr}="([^"]*)"`, 'i'));
+          return m ? unescapeXml(m[1]) : undefined;
+        };
+
+        const afOpenMatch = cvInner.match(
+          /<autoFilter\b([^>]*?)(?:\/>|>([\s\S]*?)<\/autoFilter>)/i
+        );
+        const afAttrs = afOpenMatch?.[1] ?? '';
+        const afInner = afOpenMatch?.[2] ?? '';
+        const rawAfRef = afAttrs.match(/\bref="([^"]+)"/i)?.[1];
+        const rangeStr = rawAfRef ? unescapeXml(rawAfRef).trim() : 'A1:A1';
+        const parsedRange = parseA1Range(rangeStr) ?? {
+          startRow: 0,
+          endRow: 0,
+          startColumn: 0,
+          endColumn: 0,
+        };
+
+        let criteriaByCol: Record<number, ISheetFilterCriterion | Array<string | number>> = {};
+        const metaCriteriaJson = readMetaAttr('criteria');
+        let hydratedCriteriaFromMeta = false;
+        if (metaCriteriaJson) {
+          try {
+            const parsedCrit = JSON.parse(metaCriteriaJson);
+            if (parsedCrit && typeof parsedCrit === 'object') {
+              for (const [k, v] of Object.entries(parsedCrit)) {
+                const colNum = Number(k);
+                if (Number.isFinite(colNum) && v) {
+                  criteriaByCol[colNum] = v as ISheetFilterCriterion | Array<string | number>;
+                }
+              }
+              hydratedCriteriaFromMeta = true;
+            }
+          } catch {
+            // Fallback to OOXML `<filterColumn>` tags
+          }
+        }
+
+        if (!hydratedCriteriaFromMeta && afInner) {
+          for (const fcMatch of afInner.matchAll(
+            /<filterColumn\b([^>]*)>([\s\S]*?)<\/filterColumn>/gi
+          )) {
+            const colIdStr = fcMatch[1]?.match(/\bcolId="(\d+)"/i)?.[1];
+            if (!colIdStr) continue;
+            const absCol = parsedRange.startColumn + Number.parseInt(colIdStr, 10);
+            const fcBody = fcMatch[2] ?? '';
+
+            const filterVals: Array<string | number> = [];
+            for (const fValMatch of fcBody.matchAll(/<filter\b[^>]*\bval="([^"]*)"/gi)) {
+              const rawV = unescapeXml(fValMatch[1]);
+              const numV = Number(rawV);
+              filterVals.push(rawV !== '' && Number.isFinite(numV) ? numV : rawV);
+            }
+            if (filterVals.length > 0) {
+              criteriaByCol[absCol] = { values: filterVals };
+              continue;
+            }
+
+            const cfTag = fcBody.match(/<customFilter\b([^>]*)\/?>/i)?.[1];
+            if (cfTag) {
+              const rawOp = cfTag.match(/\boperator="([^"]+)"/i)?.[1] ?? 'equal';
+              const rawValStr = unescapeXml(cfTag.match(/\bval="([^"]*)"/i)?.[1] ?? '');
+              if (
+                (rawOp === 'equal' || rawOp === 'notEqual') &&
+                rawValStr.startsWith('*') &&
+                rawValStr.endsWith('*') &&
+                rawValStr.length >= 2
+              ) {
+                criteriaByCol[absCol] = {
+                  operator: rawOp === 'notEqual' ? 'notContains' : 'contains',
+                  value: rawValStr.slice(1, -1),
+                };
+              } else {
+                const asNum = Number(rawValStr);
+                const val =
+                  rawValStr !== '' && Number.isFinite(asNum) ? asNum : rawValStr;
+                const mappedOp: ISheetFilterCriterion['operator'] =
+                  rawOp === 'greaterThan' ||
+                  rawOp === 'greaterThanOrEqual' ||
+                  rawOp === 'lessThan' ||
+                  rawOp === 'lessThanOrEqual' ||
+                  rawOp === 'notEqual' ||
+                  rawOp === 'equal'
+                    ? rawOp
+                    : 'equal';
+                criteriaByCol[absCol] = {
+                  operator: mappedOp,
+                  threshold: val,
+                  value: val,
+                };
+              }
+            }
+          }
+        }
+
+        let sortSpec: ISheetFilterView['sortSpec'];
+        const metaSortJson = readMetaAttr('sort');
+        if (metaSortJson) {
+          try {
+            const parsedSort = JSON.parse(metaSortJson);
+            if (parsedSort && typeof parsedSort.colIndex === 'number') {
+              sortSpec = parsedSort;
+            }
+          } catch {
+            // Fallback to OOXML `<sortState>`
+          }
+        }
+        if (!sortSpec && afInner) {
+          const scTag = afInner.match(/<sortCondition\b([^>]*)\/?>/i)?.[1];
+          if (scTag) {
+            const scRef = scTag.match(/\bref="([^"]+)"/i)?.[1];
+            const parsedSc = scRef ? parseA1Range(unescapeXml(scRef)) : null;
+            if (parsedSc) {
+              const isDesc = /\bdescending="(?:1|true)"/i.test(scTag);
+              sortSpec = {
+                colIndex: parsedSc.startColumn,
+                order: isDesc ? 'desc' : 'asc',
+                ascending: !isDesc,
+              };
+            }
+          }
+        }
+
+        const viewId =
+          readMetaAttr('id') ||
+          (guidAttr ? unescapeXml(guidAttr) : `fv_${sheetId}_${viewOrd}`);
+        const viewName =
+          readMetaAttr('name') ||
+          (attrName ? unescapeXml(attrName) : `Filter View ${viewOrd}`);
+        const createdBy = readMetaAttr('createdBy');
+        const activeFlag =
+          readMetaAttr('active') === '1' ||
+          readMetaAttr('active') === 'true' ||
+          attrActive === '1' ||
+          attrActive === 'true';
+
+        const restoredView: ISheetFilterView = {
+          id: viewId,
+          name: viewName,
+          sheetId,
+          range: rangeStr,
+          criteriaByCol,
+          ...(sortSpec ? { sortSpec } : {}),
+          ...(createdBy ? { createdBy } : {}),
+          isActive: activeFlag,
+        };
+        importedFilterViews.push(restoredView);
+        if (activeFlag) {
+          importedActiveFilterViewBySheet[sheetId] = viewId;
+        }
+        viewOrd++;
+      }
+    }
 
     // Parse Excel 2010+ `<x14:sparklineGroups>` into `YUDAO_SHEETS_SPARKLINES` & cell `yudaoMeta.sparkline`
     const sparkGroupsBody = wsXml.match(
@@ -5948,6 +6307,12 @@ export async function parseXlsxBytesWithReport(
       data: JSON.stringify(importedNamedFunctions),
     });
   }
+  if (importedFilterViews.length > 0) {
+    resources.push({
+      name: YUDAO_SHEETS_FILTER_VIEWS,
+      data: JSON.stringify(importedFilterViews),
+    });
+  }
   if (importedCharts.length > 0) {
     resources.push({
       name: YUDAO_SHEETS_CHARTS,
@@ -6034,6 +6399,7 @@ export async function parseXlsxBytesWithReport(
     importedSlicers.length > 0 ||
     importedTimelines.length > 0 ||
     importedNamedFunctions.length > 0 ||
+    importedFilterViews.length > 0 ||
     Object.keys(sparklinesOutBySheet).length > 0
       ? {
           __templateMetadata: {
@@ -6051,6 +6417,14 @@ export async function parseXlsxBytesWithReport(
             ...(importedTimelines.length > 0 ? { timelines: importedTimelines } : {}),
             ...(importedNamedFunctions.length > 0
               ? { namedFunctions: importedNamedFunctions }
+              : {}),
+            ...(importedFilterViews.length > 0
+              ? {
+                  filterViews: importedFilterViews,
+                  ...(Object.keys(importedActiveFilterViewBySheet).length > 0
+                    ? { activeFilterViewBySheet: importedActiveFilterViewBySheet }
+                    : {}),
+                }
               : {}),
             ...(Object.keys(sparklinesOutBySheet).length > 0
               ? { sparklines: sparklinesOutBySheet }

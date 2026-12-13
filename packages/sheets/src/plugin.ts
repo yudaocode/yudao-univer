@@ -102,12 +102,14 @@ import {
 } from './services/sheet-template.service';
 import type {
   ISheetAiCopilotAdapter,
+  ISheetFilterView,
   ISheetNamedFunction,
   ISheetScenario,
   ISheetSlicerConfig,
   ISheetTimelineConfig,
 } from './types/sheet-report';
 import {
+  YUDAO_SHEETS_FILTER_VIEWS,
   YUDAO_SHEETS_NAMED_FUNCTIONS,
   YUDAO_SHEETS_SCENARIOS,
   YUDAO_SHEETS_SLICERS,
@@ -717,6 +719,54 @@ export class UniverSheetsExtPlugin extends Plugin {
             templateService.setTemplateMetadata(unitId, {
               ...prevMeta,
               namedFunctions: model,
+            });
+          },
+          onUnLoad: () => {},
+        })
+      );
+
+      this.disposeWithMe(
+        resourceManager.registerPluginResource({
+          pluginName: YUDAO_SHEETS_FILTER_VIEWS as any,
+          businesses: [UniverInstanceType.UNIVER_SHEET],
+          toJson: (unitId: string) => {
+            const meta = templateService.getTemplateMetadata(unitId);
+            const activeMap = meta.activeFilterViewBySheet ?? {};
+            const views = (meta.filterViews ?? []).map((fv) => ({
+              ...fv,
+              ...(activeMap[fv.sheetId] !== undefined
+                ? { isActive: activeMap[fv.sheetId] === fv.id }
+                : fv.isActive !== undefined
+                  ? { isActive: Boolean(fv.isActive) }
+                  : {}),
+            }));
+            return JSON.stringify(views);
+          },
+          parseJson: (json: string) => {
+            try {
+              const parsed = JSON.parse(json);
+              if (Array.isArray(parsed)) return parsed;
+              if (parsed && Array.isArray(parsed.filterViews)) return parsed.filterViews;
+              return [];
+            } catch {
+              return [];
+            }
+          },
+          onLoad: (unitId: string, model: ISheetFilterView[]) => {
+            if (!Array.isArray(model) || model.length === 0) return;
+            const prevMeta = templateService.getTemplateMetadata(unitId);
+            const activeMap: Record<string, string | null> = {
+              ...(prevMeta.activeFilterViewBySheet ?? {}),
+            };
+            for (const fv of model) {
+              if (fv?.isActive && fv.sheetId) {
+                activeMap[fv.sheetId] = fv.id;
+              }
+            }
+            templateService.setTemplateMetadata(unitId, {
+              ...prevMeta,
+              filterViews: model,
+              activeFilterViewBySheet: activeMap,
             });
           },
           onUnLoad: () => {},

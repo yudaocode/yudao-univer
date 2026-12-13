@@ -28,7 +28,9 @@ import type {
   IDocFieldContext,
   IDocFindReplaceOptions,
   IDocImageTransformSpec,
+  IDocInsertTableOfAuthoritiesOptions,
   IDocLineNumberingConfig,
+  IDocMarkAuthorityCitationOptions,
   IDocPageBorderAndGutterConfig,
   IDocParagraphBorderShadingSpec,
   IDocParagraphPaginationSpec,
@@ -36,12 +38,15 @@ import type {
   IDocReviewerCopyInput,
   IDocSignatureSealInput,
   IDocSmartArtSpec,
+  IDocTableOfAuthoritiesBlockConfig,
   IDocTabStop,
   IDocTemplateMetadata,
+  IDocAuthorityCitation,
 } from '../types/doc-sdt';
 import { combineReviewedDocuments } from '../utils/doc-combine-revisions';
 import {
   clearDocSignatureFromSnapshot,
+  deleteColumnGroupFromSnapshot,
   findAndReplaceDocTextInSnapshot,
   insertColumnGroupInSnapshot,
   insertHorizontalDividerInSnapshot,
@@ -68,13 +73,17 @@ import {
   insertDocTableColumnInSnapshot,
   insertDocTableRowInSnapshot,
   insertSmartArtIntoSnapshot,
+  insertTableOfAuthoritiesIntoSnapshot,
   insertTableOfFiguresIntoSnapshot,
+  markAuthorityCitationInSnapshot,
   mergeDocTableCellsInSnapshot,
   recalculateDocCaptionsAndCrossRefs,
+  removeAuthorityCitationFromSnapshot,
   splitDocTableCellInSnapshot,
   updateAllDocFieldsInSnapshot,
   updateDocImageTransformInSnapshot,
   updateSmartArtInSnapshot,
+  updateTableOfAuthoritiesInSnapshot,
 } from '../utils/doc-smartart-and-fields';
 import {
   readDocTemplateMetadataFromSnapshot,
@@ -1340,6 +1349,155 @@ export const InsertDocBuildingBlockCommand: ICommand<IInsertDocBuildingBlockComm
   },
 };
 
+export interface ISetDocColumnsCommandParams {
+  unitId?: string;
+  columnCount: 1 | 2 | 3 | 4 | 5;
+  options?: IDocColumnGroupOptions;
+}
+
+export const SetDocColumnsCommand: ICommand<ISetDocColumnsCommandParams> = {
+  id: 'yudao-docs.command.set-doc-columns',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (typeof params?.columnCount !== 'number') return false;
+    const ctx = prepareWorkingSnapshot(accessor, params.unitId);
+    if (!ctx) return false;
+    if (params.columnCount <= 1) {
+      const removed = deleteColumnGroupFromSnapshot(ctx.workingSnap);
+      if (!removed.deleted) return true;
+      return executeWave2SnapshotUpdateWithUndoRedo(
+        accessor,
+        ctx.docModel,
+        ctx.prevSnap,
+        ctx.prevMeta,
+        removed.snapshot
+      );
+    }
+    const clampedCount = Math.min(5, Math.max(2, Math.floor(params.columnCount))) as 2 | 3 | 4 | 5;
+    const res = insertColumnGroupInSnapshot(ctx.workingSnap, clampedCount, params.options);
+    if (!res) return false;
+    return executeWave2SnapshotUpdateWithUndoRedo(
+      accessor,
+      ctx.docModel,
+      ctx.prevSnap,
+      ctx.prevMeta,
+      res.snapshot
+    );
+  },
+};
+
+export interface IMarkDocAuthorityCitationCommandParams {
+  unitId?: string;
+  options: IDocMarkAuthorityCitationOptions;
+  onMarked?: (entry: IDocAuthorityCitation) => void;
+}
+
+export const MarkDocAuthorityCitationCommand: ICommand<IMarkDocAuthorityCitationCommandParams> = {
+  id: 'yudao-docs.command.mark-authority-citation',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params?.options?.shortCitation?.trim()) return false;
+    const ctx = prepareWorkingSnapshot(accessor, params.unitId);
+    if (!ctx) return false;
+    const offset =
+      typeof params.options.offset === 'number'
+        ? params.options.offset
+        : resolveActiveInsertOffset(accessor, ctx.workingSnap.body!, undefined);
+    const marked = markAuthorityCitationInSnapshot(ctx.workingSnap, {
+      ...params.options,
+      offset,
+    });
+    if (!marked) return false;
+    const ok = executeWave2SnapshotUpdateWithUndoRedo(
+      accessor,
+      ctx.docModel,
+      ctx.prevSnap,
+      ctx.prevMeta,
+      marked.snapshot,
+      marked.endOffset
+    );
+    if (ok) {
+      params.onMarked?.(marked.entry);
+    }
+    return ok;
+  },
+};
+
+export interface IRemoveDocAuthorityCitationCommandParams {
+  unitId?: string;
+  id: string;
+}
+
+export const RemoveDocAuthorityCitationCommand: ICommand<IRemoveDocAuthorityCitationCommandParams> = {
+  id: 'yudao-docs.command.remove-authority-citation',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params?.id) return false;
+    const ctx = prepareWorkingSnapshot(accessor, params.unitId);
+    if (!ctx) return false;
+    const res = removeAuthorityCitationFromSnapshot(ctx.workingSnap, params.id);
+    if (!res.removed) return false;
+    return executeWave2SnapshotUpdateWithUndoRedo(
+      accessor,
+      ctx.docModel,
+      ctx.prevSnap,
+      ctx.prevMeta,
+      res.snapshot
+    );
+  },
+};
+
+export interface IInsertDocTableOfAuthoritiesCommandParams {
+  unitId?: string;
+  options?: IDocInsertTableOfAuthoritiesOptions;
+  onInserted?: (config: IDocTableOfAuthoritiesBlockConfig) => void;
+}
+
+export const InsertDocTableOfAuthoritiesCommand: ICommand<IInsertDocTableOfAuthoritiesCommandParams> = {
+  id: 'yudao-docs.command.insert-table-of-authorities',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    const ctx = prepareWorkingSnapshot(accessor, params?.unitId);
+    if (!ctx) return false;
+    const inserted = insertTableOfAuthoritiesIntoSnapshot(ctx.workingSnap, params?.options);
+    if (!inserted) return false;
+    const ok = executeWave2SnapshotUpdateWithUndoRedo(
+      accessor,
+      ctx.docModel,
+      ctx.prevSnap,
+      ctx.prevMeta,
+      inserted.snapshot,
+      inserted.endOffset
+    );
+    if (ok) {
+      params?.onInserted?.(inserted.toaConfig);
+    }
+    return ok;
+  },
+};
+
+export interface IUpdateDocTableOfAuthoritiesCommandParams {
+  unitId?: string;
+}
+
+export const UpdateDocTableOfAuthoritiesCommand: ICommand<IUpdateDocTableOfAuthoritiesCommandParams> = {
+  id: 'yudao-docs.command.update-table-of-authorities',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    const ctx = prepareWorkingSnapshot(accessor, params?.unitId);
+    if (!ctx) return false;
+    const updated = updateTableOfAuthoritiesInSnapshot(ctx.workingSnap);
+    if (!updated) return false;
+    return executeWave2SnapshotUpdateWithUndoRedo(
+      accessor,
+      ctx.docModel,
+      ctx.prevSnap,
+      ctx.prevMeta,
+      updated.snapshot
+    );
+  },
+};
+
 export const ALL_DOC_WAVE2_COMMANDS: ICommand<any>[] = [
   SetParagraphBorderAndShadingCommand,
   InsertHorizontalDividerCommand,
@@ -1349,6 +1507,7 @@ export const ALL_DOC_WAVE2_COMMANDS: ICommand<any>[] = [
   InsertDocPageBreakCommand,
   InsertDocSectionBreakCommand,
   InsertDocColumnGroupCommand,
+  SetDocColumnsCommand,
   SetParagraphPaginationCommand,
   SetDocPrintConfigCommand,
   SetDocPageBorderAndGutterCommand,
@@ -1375,5 +1534,9 @@ export const ALL_DOC_WAVE2_COMMANDS: ICommand<any>[] = [
   CombineDocRevisionsCommand,
   InsertDocCitationCommand,
   InsertDocBibliographyCommand,
+  MarkDocAuthorityCitationCommand,
+  RemoveDocAuthorityCitationCommand,
+  InsertDocTableOfAuthoritiesCommand,
+  UpdateDocTableOfAuthoritiesCommand,
   InsertDocBuildingBlockCommand,
 ];

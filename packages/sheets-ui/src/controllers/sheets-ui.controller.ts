@@ -13,6 +13,7 @@ import { SHEET_EXT_ICON_MAP } from '../icons/sheet-icons';
 import {
   FillSheetSampleDatasetOperation,
   ImportSheetFileOperation,
+  OpenSheetDataCleanOperation,
   openSheetInspectorSidebar,
   OpenSheetIoModalOperation,
   OpenSheetModalOperation,
@@ -101,6 +102,7 @@ export class SheetsExtUIController extends Disposable {
   private _initOperations(): void {
     const ops = [
       ToggleSheetInspectorOperation,
+      OpenSheetDataCleanOperation,
       OpenSheetModalOperation,
       OpenSheetIoModalOperation,
       ImportSheetFileOperation,

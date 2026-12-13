@@ -46,4 +46,10 @@ export const SHEET_EXT_ICON_MAP: Record<string, React.ComponentType<any>> = {
       <path d="M9.5 2.5v11" />
     </SvgWrap>
   ),
+  'yudao-sheet-icon-clean': () => (
+    <SvgWrap>
+      <path d="M2.2 3h11.6L9.4 7.8v4.7l-2.8-1.4V7.8L2.2 3Z" />
+      <path d="M11.5 10.2h2.5M11.5 12.6h2.5" />
+    </SvgWrap>
+  ),
 };

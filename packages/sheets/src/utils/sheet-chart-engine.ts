@@ -12,6 +12,12 @@ import type {
   SheetChartTrendlineType,
   SheetFloatingChartType,
 } from '../types/sheet-report';
+import { encodeRgbPixelsToPngBytes } from './sheet-barcode-encoder';
+
+export interface ISheetChartSvgRenderOptions {
+  width?: number;
+  height?: number;
+}
 
 export interface ISheetChartTypeGroup {
   category: string;
@@ -1288,7 +1294,8 @@ function renderExtruded3dRect(
  */
 export function renderSheetChartSvg(
   chart: ISheetFloatingChart,
-  data: ISheetResolvedChartData
+  data: ISheetResolvedChartData,
+  options?: ISheetChartSvgRenderOptions
 ): string {
   const themeObj = getRegisteredChartTheme(chart.theme);
   const rawThemePalette = themeObj?.color ?? themeObj?.colors ?? themeObj?.palette;
@@ -1323,7 +1330,15 @@ export function renderSheetChartSvg(
     cType.endsWith('3d') || chart.threeD ? ' data-3d="true"' : '';
   const subtitleAttr = chart.subtitle ? ` data-subtitle="${escapeSvg(chart.subtitle)}"` : '';
   const themeAttr = chart.theme ? ` data-theme="${escapeSvg(chart.theme)}"` : '';
-  const svgOpen = `<svg data-chart-type="${escapeSvg(cType)}"${scaleMetaAttrs}${multiLevelAttr}${threeDAttrs}${subtitleAttr}${themeAttr} viewBox="0 0 260 136" xmlns="http://www.w3.org/2000/svg">`;
+  const widthAttr =
+    options?.width !== undefined && Number.isFinite(options.width) && options.width > 0
+      ? ` width="${Math.max(1, Math.round(options.width))}"`
+      : '';
+  const heightAttr =
+    options?.height !== undefined && Number.isFinite(options.height) && options.height > 0
+      ? ` height="${Math.max(1, Math.round(options.height))}"`
+      : '';
+  const svgOpen = `<svg data-chart-type="${escapeSvg(cType)}"${scaleMetaAttrs}${multiLevelAttr}${threeDAttrs}${subtitleAttr}${themeAttr}${widthAttr}${heightAttr} viewBox="0 0 260 136" xmlns="http://www.w3.org/2000/svg">`;
 
   // 1. PIE, DOUGHNUT, ROSE, PIE-OF-PIE, BAR-OF-PIE, PIE-3D
   if (
@@ -2594,6 +2609,260 @@ export function buildChartSheetWorksheetData(
   };
 }
 
+export const buildFloatingChartSvg = renderSheetChartSvg;
+
+function parseChartHexRgb(hex: string): [number, number, number] {
+  const clean = String(hex ?? '')
+    .trim()
+    .replace(/^#/, '');
+  if (/^[0-9a-fA-F]{3}$/.test(clean)) {
+    return [
+      parseInt(clean[0] + clean[0], 16),
+      parseInt(clean[1] + clean[1], 16),
+      parseInt(clean[2] + clean[2], 16),
+    ];
+  }
+  if (/^[0-9a-fA-F]{6,8}$/.test(clean)) {
+    const rgb6 = clean.slice(-6);
+    return [
+      parseInt(rgb6.slice(0, 2), 16),
+      parseInt(rgb6.slice(2, 4), 16),
+      parseInt(rgb6.slice(4, 6), 16),
+    ];
+  }
+  return [44, 83, 241];
+}
+
+function uint8ToBase64Clean(bytes: Uint8Array): string {
+  let binary = '';
+  const chunk = 0x8000;
+  for (let offset = 0; offset < bytes.length; offset += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(offset, offset + chunk));
+  }
+  return btoa(binary);
+}
+
+/**
+ * Pure-TS headless PNG rasterizer for floating & Chart-Sheet charts.
+ * Produces a valid RFC-2083 PNG byte buffer with exact `\x89PNG\r\n\x1a\n` header
+ * and big-endian `IHDR` `(width, height)` dimensions without `node:*` or native canvas dependencies.
+ */
+export function renderSheetChartPngBytes(
+  chart: ISheetFloatingChart,
+  data: ISheetResolvedChartData,
+  width = 480,
+  height = 288
+): Uint8Array {
+  const w = Math.max(1, Math.min(4096, Math.round(Number(width) || chart.width || 480)));
+  const h = Math.max(1, Math.min(4096, Math.round(Number(height) || chart.height || 288)));
+  const rgb = new Uint8Array(w * h * 3);
+  rgb.fill(255);
+
+  const setPx = (x: number, y: number, r: number, g: number, b: number) => {
+    const ix = Math.round(x);
+    const iy = Math.round(y);
+    if (ix < 0 || ix >= w || iy < 0 || iy >= h) return;
+    const off = (iy * w + ix) * 3;
+    rgb[off] = r;
+    rgb[off + 1] = g;
+    rgb[off + 2] = b;
+  };
+
+  const fillRect = (
+    x0: number,
+    y0: number,
+    rw: number,
+    rh: number,
+    color: [number, number, number]
+  ) => {
+    const sx = Math.max(0, Math.floor(x0));
+    const sy = Math.max(0, Math.floor(y0));
+    const ex = Math.min(w - 1, Math.floor(x0 + rw - 1));
+    const ey = Math.min(h - 1, Math.floor(y0 + rh - 1));
+    for (let py = sy; py <= ey; py++) {
+      let off = (py * w + sx) * 3;
+      for (let px = sx; px <= ex; px++) {
+        rgb[off] = color[0];
+        rgb[off + 1] = color[1];
+        rgb[off + 2] = color[2];
+        off += 3;
+      }
+    }
+  };
+
+  const drawLine = (
+    x0: number,
+    y0: number,
+    x1: number,
+    y1: number,
+    color: [number, number, number],
+    thickness = 1
+  ) => {
+    const steps = Math.max(1, Math.ceil(Math.hypot(x1 - x0, y1 - y0)));
+    const half = Math.max(0, Math.floor((thickness - 1) / 2));
+    for (let s = 0; s <= steps; s++) {
+      const t = s / steps;
+      const cx = x0 + (x1 - x0) * t;
+      const cy = y0 + (y1 - y0) * t;
+      for (let dy = -half; dy <= half; dy++) {
+        for (let dx = -half; dx <= half; dx++) {
+          setPx(cx + dx, cy + dy, color[0], color[1], color[2]);
+        }
+      }
+    }
+  };
+
+  // Frame border
+  if (w >= 4 && h >= 4) {
+    const borderCol: [number, number, number] = [227, 229, 234];
+    drawLine(0, 0, w - 1, 0, borderCol);
+    drawLine(0, h - 1, w - 1, h - 1, borderCol);
+    drawLine(0, 0, 0, h - 1, borderCol);
+    drawLine(w - 1, 0, w - 1, h - 1, borderCol);
+  }
+
+  const themeObj = getRegisteredChartTheme(chart.theme);
+  const rawThemePalette = themeObj?.color ?? themeObj?.colors ?? themeObj?.palette;
+  const themeColors = Array.isArray(rawThemePalette)
+    ? (rawThemePalette as string[]).filter((c) => typeof c === 'string')
+    : undefined;
+  const palette =
+    chart.palette && chart.palette.length > 0
+      ? chart.palette
+      : themeColors && themeColors.length > 0
+        ? themeColors
+        : DEFAULT_NEUTRAL_BLUE_PALETTE;
+
+  const seriesList =
+    data.series.length > 0 ? data.series : [{ name: 'Series 1', values: [10, 20, 15] }];
+  const cType = normalizeChartTypeString(chart.chartType);
+
+  const padX = Math.max(4, Math.round(w * 0.1));
+  const padTop = Math.max(4, Math.round(h * 0.14));
+  const padBot = Math.max(4, Math.round(h * 0.16));
+  const plotW = Math.max(1, w - padX * 2);
+  const plotH = Math.max(1, h - padTop - padBot);
+
+  if (
+    cType === 'pie' ||
+    cType === 'doughnut' ||
+    cType === 'rose' ||
+    cType === 'pieOfPie' ||
+    cType === 'barOfPie' ||
+    cType === 'pie3d'
+  ) {
+    const vals = (seriesList[0]?.values ?? [1]).map((v) => Math.max(0, Number(v) || 0));
+    const total = vals.reduce((a, b) => a + b, 0) || 1;
+    const cx = w / 2;
+    const cy = h / 2;
+    const outerR = Math.max(2, Math.min(plotW, plotH) * 0.45);
+    const innerR = cType === 'doughnut' ? outerR * 0.52 : 0;
+    const cumAngles: number[] = [];
+    let acc = 0;
+    for (const v of vals) {
+      acc += (v / total) * Math.PI * 2;
+      cumAngles.push(acc);
+    }
+    const minY = Math.max(0, Math.floor(cy - outerR));
+    const maxY = Math.min(h - 1, Math.ceil(cy + outerR));
+    const minX = Math.max(0, Math.floor(cx - outerR));
+    const maxX = Math.min(w - 1, Math.ceil(cx + outerR));
+    for (let py = minY; py <= maxY; py++) {
+      for (let px = minX; px <= maxX; px++) {
+        const dx = px - cx;
+        const dy = py - cy;
+        const dist = Math.hypot(dx, dy);
+        if (dist > outerR || dist < innerR) continue;
+        let ang = Math.atan2(dy, dx) + Math.PI / 2;
+        if (ang < 0) ang += Math.PI * 2;
+        let sliceIdx = cumAngles.findIndex((a) => ang <= a);
+        if (sliceIdx < 0) sliceIdx = Math.max(0, vals.length - 1);
+        const col = parseChartHexRgb(palette[sliceIdx % palette.length]);
+        setPx(px, py, col[0], col[1], col[2]);
+      }
+    }
+    return encodeRgbPixelsToPngBytes(w, h, rgb);
+  }
+
+  // Gridlines & baseline for cartesian charts
+  const gridCol: [number, number, number] = [241, 245, 249];
+  for (let g = 0; g <= 4; g++) {
+    const gy = padTop + (plotH * g) / 4;
+    drawLine(padX, gy, padX + plotW, gy, g === 4 ? [203, 213, 225] : gridCol);
+  }
+
+  const allVals = seriesList.flatMap((s) => s.values.map((v) => Math.max(0, Number(v) || 0)));
+  const maxVal = Math.max(1, ...allVals);
+  const count = Math.max(1, ...seriesList.map((s) => s.values.length));
+
+  if (cType.startsWith('line') || cType.startsWith('area') || cType === 'scatter') {
+    seriesList.forEach((ser, sIdx) => {
+      const col = parseChartHexRgb(resolveSeriesStrokeOrFillColor(chart, palette, sIdx));
+      const pts: Array<{ x: number; y: number }> = [];
+      for (let i = 0; i < ser.values.length; i++) {
+        const val = Math.max(0, Number(ser.values[i]) || 0);
+        const px =
+          ser.values.length <= 1
+            ? padX + plotW / 2
+            : padX + (i / (ser.values.length - 1)) * plotW;
+        const py = padTop + plotH - (val / maxVal) * plotH;
+        pts.push({ x: px, y: py });
+      }
+      for (let i = 0; i < pts.length - 1; i++) {
+        if (cType !== 'scatter') {
+          drawLine(pts[i].x, pts[i].y, pts[i + 1].x, pts[i + 1].y, col, 2);
+        }
+      }
+      for (const pt of pts) {
+        fillRect(pt.x - 2, pt.y - 2, 5, 5, col);
+      }
+    });
+    return encodeRgbPixelsToPngBytes(w, h, rgb);
+  }
+
+  if (cType.startsWith('bar')) {
+    const slotH = plotH / count;
+    const sCount = Math.max(1, seriesList.length);
+    for (let i = 0; i < count; i++) {
+      const groupH = Math.max(2, slotH * 0.68);
+      const subH = Math.max(1, groupH / sCount);
+      const startY = padTop + i * slotH + (slotH - groupH) / 2;
+      seriesList.forEach((ser, sIdx) => {
+        const val = Math.max(0, Number(ser.values[i]) || 0);
+        const bw = Math.max(1, (val / maxVal) * plotW);
+        const col = parseChartHexRgb(
+          sCount > 1
+            ? resolveSeriesStrokeOrFillColor(chart, palette, sIdx)
+            : palette[i % palette.length]
+        );
+        fillRect(padX, startY + sIdx * subH, bw, Math.max(1, subH - 1), col);
+      });
+    }
+    return encodeRgbPixelsToPngBytes(w, h, rgb);
+  }
+
+  // Column / Waterfall / Combo / Default cartesian bars
+  const slotW = plotW / count;
+  const sCount = Math.max(1, seriesList.length);
+  for (let i = 0; i < count; i++) {
+    const groupW = Math.max(2, slotW * 0.68);
+    const subW = Math.max(1, groupW / sCount);
+    const startX = padX + i * slotW + (slotW - groupW) / 2;
+    seriesList.forEach((ser, sIdx) => {
+      const val = Math.max(0, Number(ser.values[i]) || 0);
+      const bh = Math.max(1, (val / maxVal) * plotH);
+      const col = parseChartHexRgb(
+        sCount > 1
+          ? resolveSeriesStrokeOrFillColor(chart, palette, sIdx)
+          : palette[i % palette.length]
+      );
+      fillRect(startX + sIdx * subW, padTop + plotH - bh, Math.max(1, subW - 1), bh, col);
+    });
+  }
+
+  return encodeRgbPixelsToPngBytes(w, h, rgb);
+}
+
 /**
  * Exports a floating or Chart-Sheet chart to standalone vector SVG markup.
  */
@@ -2601,7 +2870,8 @@ export function exportWorkbookChartSvg(
   workbookData: Partial<IWorkbookData>,
   charts: ISheetFloatingChart[],
   sheetId: string,
-  chartId?: string
+  chartId?: string,
+  options?: ISheetChartSvgRenderOptions
 ): string {
   const targetChart =
     (chartId ? charts.find((c) => c.id === chartId) : undefined) ??
@@ -2610,5 +2880,42 @@ export function exportWorkbookChartSvg(
   const sourceId = targetChart.sourceSheetId || targetChart.sheetId || sheetId;
   const srcSheet = findSheetByIdOrName(workbookData, sourceId);
   const resolved = resolveSheetChartData(srcSheet, targetChart, workbookData);
-  return renderSheetChartSvg(targetChart, resolved);
+  return renderSheetChartSvg(targetChart, resolved, options);
+}
+
+/**
+ * Exports a floating or Chart-Sheet chart to a valid `data:image/png;base64,...` URI
+ * at the requested `(width, height)` dimensions.
+ */
+export function exportWorkbookChartPngDataUrl(
+  workbookData: Partial<IWorkbookData>,
+  charts: ISheetFloatingChart[],
+  sheetId: string,
+  chartId?: string,
+  options?: ISheetChartSvgRenderOptions
+): string {
+  const targetChart =
+    (chartId ? charts.find((c) => c.id === chartId) : undefined) ??
+    charts.find((c) => c.sheetId === sheetId || c.id === sheetId);
+  const fallbackChart: ISheetFloatingChart = targetChart ?? {
+    id: chartId || 'chart_fallback',
+    sheetId,
+    title: '',
+    chartType: 'column',
+    categoryRange: '',
+    valueRange: '',
+    left: 0,
+    top: 0,
+    width: options?.width ?? 480,
+    height: options?.height ?? 288,
+  };
+  const sourceId = fallbackChart.sourceSheetId || fallbackChart.sheetId || sheetId;
+  const srcSheet = findSheetByIdOrName(workbookData, sourceId);
+  const resolved = targetChart
+    ? resolveSheetChartData(srcSheet, targetChart, workbookData)
+    : { categories: [], series: [] };
+  const targetW = options?.width ?? fallbackChart.width ?? 480;
+  const targetH = options?.height ?? fallbackChart.height ?? 288;
+  const pngBytes = renderSheetChartPngBytes(fallbackChart, resolved, targetW, targetH);
+  return `data:image/png;base64,${uint8ToBase64Clean(pngBytes)}`;
 }

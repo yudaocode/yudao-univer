@@ -83,6 +83,7 @@ export const YUDAO_SHEETS_MACROS = 'YUDAO_SHEETS_MACROS';
 export const YUDAO_SHEETS_SLICERS = 'YUDAO_SHEETS_SLICERS';
 export const YUDAO_SHEETS_TIMELINES = 'YUDAO_SHEETS_TIMELINES';
 export const YUDAO_SHEETS_NAMED_FUNCTIONS = 'YUDAO_SHEETS_NAMED_FUNCTIONS';
+export const YUDAO_SHEETS_FILTER_VIEWS = 'YUDAO_SHEETS_FILTER_VIEWS';
 
 export interface ISheetSparklineConfig {
   /** Optional stable sparkline group identifier */
@@ -1313,6 +1314,8 @@ export interface ISheetFilterView {
     order?: 'asc' | 'desc';
     ascending?: boolean;
   };
+  createdBy?: string;
+  isActive?: boolean;
 }
 
 export interface ISheetStructuredTable {
@@ -1688,6 +1691,7 @@ export interface ISheetTemplateMetadata extends ISheetLifecycleHooks {
   implicitExpand?: SheetImplicitExpand;
   conditionalRules?: Record<string, ISheetConditionalRule[]>;
   filterViews?: ISheetFilterView[];
+  activeFilterViewBySheet?: Record<string, string | null>;
   structuredTables?: ISheetStructuredTable[];
   definedNames?: ISheetDefinedName[];
   namedFunctions?: ISheetNamedFunction[];

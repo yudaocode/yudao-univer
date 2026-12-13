@@ -50,6 +50,7 @@ import type {
   DocTabStopLeader,
   DocTextDirection,
   IDocAreaRegion,
+  IDocAuthorityCitation,
   IDocBookmark,
   IDocCalloutBlock,
   IDocCaptionEntry,
@@ -80,6 +81,7 @@ import type {
   IDocTableBorderSide,
   IDocTableCellBorders,
   IDocTableCellProperties,
+  IDocTableOfAuthoritiesBlockConfig,
   IDocTableRowLoopConfig,
   IDocTabStop,
   IDocTermIndexBlock,
@@ -129,7 +131,10 @@ import {
 } from '../utils/doc-layout-and-typography';
 import {
   attachSmartArtMetaRangeOnBody,
+  buildTaFieldInstrText,
+  buildToaFieldInstrText,
   findMergedMasterInTableRows,
+  listDocAuthorityCitations,
   listDocCaptions,
   listDocCitations,
   listDocCrossRefs,
@@ -137,6 +142,8 @@ import {
   listLiveSmartArts,
   normalizeDocCaptionCategory,
   parseFieldInstrString,
+  parseTaFieldInstrText,
+  parseToaFieldInstrText,
   renderSmartArtToSvgDataUri,
 } from '../utils/doc-smartart-and-fields';
 import {
@@ -1057,6 +1064,12 @@ function serializeSpanToRunsAndSdtXml(
         typeof (r.properties as any)?.fieldInstr === 'string') &&
       (r.properties as any)?.yudaoBlockKind !== 'indexEntry' &&
       (r.properties as any)?.yudaoBlockKind !== 'termIndex' &&
+      (r.properties as any)?.yudaoBlockKind !== 'taEntry' &&
+      (r.properties as any)?.yudaoBlockKind !== 'tableOfAuthorities' &&
+      (r.properties as any)?.fieldType !== 'TA' &&
+      (r.properties as any)?.fieldType !== 'TOA' &&
+      !/^TA\b/i.test(String((r.properties as any)?.fieldInstr ?? (r.properties as any)?.instruction ?? '').trim()) &&
+      !/^TOA\b/i.test(String((r.properties as any)?.fieldInstr ?? (r.properties as any)?.instruction ?? '').trim()) &&
       r.startIndex >= spanStart &&
       r.endIndex < spanEndExclusive
   );
@@ -1066,6 +1079,15 @@ function serializeSpanToRunsAndSdtXml(
       r.startIndex >= spanStart &&
       r.endIndex < spanEndExclusive
   );
+  const taEntryRanges = (body.customRanges ?? []).filter((r) => {
+    const props = (r.properties ?? {}) as Record<string, any>;
+    const instr = String(props.fieldInstr ?? props.instruction ?? props.field?.instrText ?? '').trim();
+    return (
+      (props.yudaoBlockKind === 'taEntry' || props.fieldType === 'TA' || /^TA\b/i.test(instr)) &&
+      r.startIndex >= spanStart &&
+      r.endIndex < spanEndExclusive
+    );
+  });
   const inlineFmlRangesInSpan = (body.customRanges ?? []).filter(
     (r) =>
       (r.properties as any)?.yudaoBlockKind === 'inlineFormula' &&
@@ -1189,6 +1211,35 @@ function serializeSpanToRunsAndSdtXml(
           `<w:r><w:rPr><w:vanish/></w:rPr><w:fldChar w:fldCharType="end"/></w:r>`
       );
       cursor = xeAtCursor.endIndex + 1;
+      continue;
+    }
+
+    const taAtCursor = taEntryRanges.find((r) => r.startIndex === cursor);
+    if (taAtCursor) {
+      const taProps = (taAtCursor.properties ?? {}) as Record<string, any>;
+      const rawInstr = String(
+        taProps.fieldInstr ||
+          taProps.instruction ||
+          taProps.authorityCitation?.instrText ||
+          taProps.field?.instrText ||
+          ''
+      ).trim();
+      const taInstr = /^TA\b/i.test(rawInstr)
+        ? rawInstr
+        : rawInstr
+          ? `TA ${rawInstr}`
+          : buildTaFieldInstrText({
+              shortCitation: String(taProps.shortCitation || taProps.authorityCitation?.shortCitation || ''),
+              longCitation: String(taProps.longCitation || taProps.authorityCitation?.longCitation || ''),
+              category: String(taProps.category || taProps.authorityCitation?.category || 'cases'),
+              passim: Boolean(taProps.passim || taProps.authorityCitation?.passim),
+            });
+      innerXml.push(
+        `<w:r><w:rPr><w:vanish/></w:rPr><w:fldChar w:fldCharType="begin"/></w:r>` +
+          `<w:r><w:rPr><w:vanish/></w:rPr><w:instrText xml:space="preserve"> ${escapeXml(taInstr)} </w:instrText></w:r>` +
+          `<w:r><w:rPr><w:vanish/></w:rPr><w:fldChar w:fldCharType="end"/></w:r>`
+      );
+      cursor = taAtCursor.endIndex + 1;
       continue;
     }
 
@@ -1377,6 +1428,10 @@ function serializeSpanToRunsAndSdtXml(
       indexEntryRanges
         .filter((r) => r.startIndex > cursor)
         .sort((a, b) => a.startIndex - b.startIndex)[0]?.startIndex ?? spanEndExclusive;
+    const nextTaEntryStart =
+      taEntryRanges
+        .filter((r) => r.startIndex > cursor)
+        .sort((a, b) => a.startIndex - b.startIndex)[0]?.startIndex ?? spanEndExclusive;
     const nextInlineFmlStart =
       inlineFmlRangesInSpan
         .filter((r) => r.startIndex > cursor)
@@ -1410,6 +1465,7 @@ function serializeSpanToRunsAndSdtXml(
       nextHyperlinkStart,
       nextFieldStart,
       nextIndexEntryStart,
+      nextTaEntryStart,
       nextInlineFmlStart,
       nextNoteStart,
       nextRevStart,
@@ -2128,6 +2184,9 @@ function serializeStoryBodyXml(
   const termIndexRange = (body.customRanges ?? []).find(
     (r) => (r.properties as any)?.yudaoBlockKind === 'termIndex'
   );
+  const toaRange = (body.customRanges ?? []).find(
+    (r) => (r.properties as any)?.yudaoBlockKind === 'tableOfAuthorities'
+  );
 
   const isCodeSpan = (pStart: number, pEnd: number): boolean =>
     Boolean(
@@ -2169,6 +2228,7 @@ function serializeStoryBodyXml(
   let pCursor = 0;
   let tocOpen = false;
   let termIndexOpen = false;
+  let toaOpen = false;
   const closeTocIfNeeded = () => {
     if (tocOpen) {
       blocksXml.push(
@@ -2181,6 +2241,12 @@ function serializeStoryBodyXml(
         '<w:p><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p></w:sdtContent></w:sdt>'
       );
       termIndexOpen = false;
+    }
+    if (toaOpen) {
+      blocksXml.push(
+        '<w:p><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p></w:sdtContent></w:sdt>'
+      );
+      toaOpen = false;
     }
   };
   const syncTocForSpan = (spanStart: number, spanEnd: number) => {
@@ -2224,6 +2290,45 @@ function serializeStoryBodyXml(
         '<w:p><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p></w:sdtContent></w:sdt>'
       );
       termIndexOpen = false;
+    }
+
+    const inToa = Boolean(
+      toaRange && spanStart >= toaRange.startIndex && spanEnd <= toaRange.endIndex + 1
+    );
+    if (inToa && !toaOpen) {
+      if (tocOpen) {
+        blocksXml.push(
+          '<w:p><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p></w:sdtContent></w:sdt>'
+        );
+        tocOpen = false;
+      }
+      if (termIndexOpen) {
+        blocksXml.push(
+          '<w:p><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p></w:sdtContent></w:sdt>'
+        );
+        termIndexOpen = false;
+      }
+      const toaProps = (toaRange?.properties ?? {}) as Record<string, any>;
+      const toaCfg = toaProps.toaConfig as Partial<IDocTableOfAuthoritiesBlockConfig> | undefined;
+      const rawInstr = String(
+        toaCfg?.instrText || toaProps.fieldInstr || toaProps.instruction || ''
+      ).trim();
+      const toaInstr = /^TOA\b/i.test(rawInstr) && /\\c\b/i.test(rawInstr)
+        ? rawInstr
+        : buildToaFieldInstrText({
+            category: toaCfg?.category ?? 'all',
+            includePassim: toaCfg?.includePassim !== false,
+            leader: toaCfg?.leader ?? 'dot',
+          });
+      blocksXml.push(
+        `<w:sdt><w:sdtPr><w:docPartObj><w:docPartGallery w:val="Table of Authorities"/><w:docPartUnique/></w:docPartObj></w:sdtPr><w:sdtContent><w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> ${escapeXml(toaInstr)} </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r></w:p>`
+      );
+      toaOpen = true;
+    } else if (!inToa && toaOpen) {
+      blocksXml.push(
+        '<w:p><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p></w:sdtContent></w:sdt>'
+      );
+      toaOpen = false;
     }
   };
 
@@ -6516,11 +6621,13 @@ function parseParagraphXmlToBuilder(
         'COMPANY',
         'DOCPROPERTY',
         'XE',
+        'TA',
         'CITATION',
       ]);
       const isPassthroughComplex =
         upperFirstTok === 'TOC' ||
         upperFirstTok === 'INDEX' ||
+        upperFirstTok === 'TOA' ||
         upperFirstTok === 'BIBLIOGRAPHY' ||
         upperFirstTok === 'HYPERLINK';
       const isFormulaComplex = instrRaw.trim().startsWith('=');
@@ -6540,7 +6647,7 @@ function parseParagraphXmlToBuilder(
       }
       const parsedInstr = parseFieldInstrString(instrRaw);
       const fallbackVal =
-        upperFirstTok === 'XE'
+        upperFirstTok === 'XE' || upperFirstTok === 'TA'
           ? '\u200B'
           : resultText || (isDynamicPageField ? '1' : `{${upperFirstTok}}`);
       outSegs.push({
@@ -6602,6 +6709,7 @@ function parseParagraphXmlToBuilder(
                 const isBlockPassthroughInstr =
                   curComplexUpper.startsWith('TOC') ||
                   curComplexUpper.startsWith('INDEX') ||
+                  curComplexUpper.startsWith('TOA') ||
                   curComplexUpper.startsWith('BIBLIOGRAPHY');
                 if (isBlockPassthroughInstr) {
                   if (txt) outSegs.push(runStyle ? { text: txt, style: runStyle } : txt);
@@ -6622,6 +6730,7 @@ function parseParagraphXmlToBuilder(
               (fldHasSeparate &&
                 (curTabUpper.startsWith('TOC') ||
                   curTabUpper.startsWith('INDEX') ||
+                  curTabUpper.startsWith('TOA') ||
                   curTabUpper.startsWith('BIBLIOGRAPHY')))
             ) {
               outSegs.push({ tab: true });
@@ -6640,6 +6749,7 @@ function parseParagraphXmlToBuilder(
         fieldDepth > 0 &&
         !outerComplexUpper.startsWith('TOC') &&
         !outerComplexUpper.startsWith('INDEX') &&
+        !outerComplexUpper.startsWith('TOA') &&
         !outerComplexUpper.startsWith('BIBLIOGRAPHY')
       ) {
         if (fldHasSeparate) {
@@ -7527,6 +7637,14 @@ export async function parseDocxBytesWithReport(
     groupByInitial: boolean;
     instrText: string;
   } | null;
+  let detectedToaSpan = null as {
+    startTopParaIdx: number;
+    endTopParaIdx: number;
+    category: string | 'all';
+    includePassim: boolean;
+    leader: 'dot' | 'hyphen' | 'none';
+    instrText: string;
+  } | null;
 
   // ECMA-376 §17.4.42 / Word Normal Table default cell margins: top/bottom = 0, start/end = 108 dxa (5.4 pt)
   const OOXML_DEFAULT_CELL_MARGIN_PT: IDocBuilderCellMarginPt = {
@@ -8366,6 +8484,10 @@ export async function parseDocxBytesWithReport(
             allowTocDetection &&
             (/<w:docPartGallery\s[^>]*w:val="Index"/i.test(item.xml) ||
               /\bINDEX\s+\\c\b/i.test(item.xml));
+          const isToaSdt =
+            allowTocDetection &&
+            (/<w:docPartGallery\s[^>]*w:val="Table of Authorities"/i.test(item.xml) ||
+              /\bTOA\b[\s\S]*?(?:\\h|\\c|\\p)\b/i.test(item.xml));
           const cStart = item.xml.match(/<w:sdtContent(?=[\s>])[^>]*>/);
           const cEnd = item.xml.lastIndexOf('</w:sdtContent>');
           const innerContent =
@@ -8435,6 +8557,46 @@ export async function parseDocxBytesWithReport(
                 columns: cols,
                 groupByInitial: hasGroupSwitch,
                 instrText: `INDEX \\c "${cols}"${hasGroupSwitch ? ' \\h "A"' : ''}`,
+              };
+            }
+          } else if (isToaSdt) {
+            const innerBlocks = tokenizeBodyTopLevelBlocks(innerContent);
+            const rawToaInstrMatch = item.xml.match(/<w:instrText[^>]*>([\s\S]*?)<\/w:instrText>/i);
+            const unescapedInstr = unescapeXml(rawToaInstrMatch?.[1] || 'TOA \\h \\c "0" \\p').trim();
+            const parsedToa = parseToaFieldInstrText(unescapedInstr);
+            const startIdx = topLevelParaCounter;
+            for (const ib of innerBlocks) {
+              if (ib.tag !== 'p') continue;
+              if (/<w:fldChar\b/.test(ib.xml) && !/<w:t(?=[\s>])/.test(ib.xml)) {
+                continue;
+              }
+              storyBlocks.push(
+                parseParagraphXmlToBuilder(
+                  ib.xml,
+                  storyRelsMap,
+                  entries,
+                  collectedDrawings,
+                  storyInlineQueue,
+                  warningsCounter,
+                  numCtx
+                )
+              );
+              topLevelParaCounter++;
+            }
+            if (topLevelParaCounter > startIdx) {
+              detectedToaSpan = {
+                startTopParaIdx: startIdx,
+                endTopParaIdx: topLevelParaCounter - 1,
+                category: parsedToa.category,
+                includePassim: parsedToa.includePassim,
+                leader: parsedToa.leader,
+                instrText: /^TOA\b/i.test(unescapedInstr)
+                  ? unescapedInstr
+                  : buildToaFieldInstrText({
+                      category: parsedToa.category,
+                      includePassim: parsedToa.includePassim,
+                      leader: parsedToa.leader,
+                    }),
               };
             }
           } else {
@@ -8691,6 +8853,56 @@ export async function parseDocxBytesWithReport(
         properties: {
           yudaoBlockKind: 'toc',
           toc: xmlTocConfig,
+        },
+      });
+      docData.body.customRanges.sort((a, b) => a.startIndex - b.startIndex || a.endIndex - b.endIndex);
+    }
+  }
+
+  let xmlToaConfig: IDocTableOfAuthoritiesBlockConfig | undefined;
+  if (detectedToaSpan && docData.body?.paragraphs?.length) {
+    const tblRanges = docData.body.tables ?? [];
+    const topParas = [...docData.body.paragraphs]
+      .filter((p) => !tblRanges.some((tb) => p.startIndex >= tb.startIndex && p.startIndex < tb.endIndex))
+      .sort((a, b) => a.startIndex - b.startIndex);
+    const firstP = topParas[detectedToaSpan.startTopParaIdx];
+    const prevP =
+      detectedToaSpan.startTopParaIdx > 0
+        ? topParas[detectedToaSpan.startTopParaIdx - 1]
+        : undefined;
+    const lastP = topParas[Math.min(detectedToaSpan.endTopParaIdx, topParas.length - 1)];
+    if (firstP && lastP) {
+      const toaStart = prevP ? prevP.startIndex + 1 : 0;
+      const toaEnd = Math.max(toaStart, lastP.startIndex - 1);
+      const rawBlockText = docData.body.dataStream.slice(toaStart, toaEnd + 1);
+      const lines = rawBlockText
+        .split(DataStreamTreeTokenType.PARAGRAPH)
+        .map((ln) => ln.replace(/[\r\n\u0000-\u001F]/g, ''));
+      const toaId = `toa_${generateRandomId(6)}`;
+      const title = (lines[0] || '').trim() || '引证目录';
+      xmlToaConfig = {
+        id: toaId,
+        category: detectedToaSpan.category,
+        includePassim: detectedToaSpan.includePassim,
+        leader: detectedToaSpan.leader,
+        title,
+        instrText: detectedToaSpan.instrText,
+        startIndex: toaStart,
+        endIndex: toaEnd,
+      };
+      if (!docData.body.customRanges) docData.body.customRanges = [];
+      docData.body.customRanges.push({
+        rangeId: toaId,
+        rangeType: CustomRangeType.CUSTOM,
+        startIndex: toaStart,
+        endIndex: toaEnd,
+        properties: {
+          fieldType: 'TOA',
+          instruction: detectedToaSpan.instrText,
+          fieldInstr: detectedToaSpan.instrText,
+          yudaoBlockKind: 'tableOfAuthorities',
+          title,
+          toaConfig: xmlToaConfig,
         },
       });
       docData.body.customRanges.sort((a, b) => a.startIndex - b.startIndex || a.endIndex - b.endIndex);
@@ -9201,8 +9413,9 @@ export async function parseDocxBytesWithReport(
     }
   }
 
-  // Convert `XE "..."` fields into `indexEntry` customRanges & prose `=...` fields into `inlineFormula` customRanges
+  // Convert `XE "..."` fields into `indexEntry` customRanges, `TA ...` fields into `taEntry` customRanges, & prose `=...` fields into `inlineFormula` customRanges
   let xmlParsedIndexEntries: IDocIndexEntry[] = [];
+  let xmlParsedAuthorityCitations: IDocAuthorityCitation[] = [];
   const xmlParsedInlineFormulas: Record<string, IDocInlineFormula> = {};
   if (docData.body?.customRanges?.length) {
     const tblSpans = docData.body.tables ?? [];
@@ -9225,6 +9438,37 @@ export async function parseDocxBytesWithReport(
               startIndex: cr.startIndex,
               endIndex: cr.endIndex,
             },
+          };
+        }
+      } else if (/^TA\b/i.test(instr)) {
+        const parsedTa = parseTaFieldInstrText(instr);
+        if (parsedTa && (parsedTa.shortCitation || parsedTa.longCitation)) {
+          const shortCit = parsedTa.shortCitation || parsedTa.longCitation!;
+          const longCit = parsedTa.longCitation || shortCit;
+          const cat = parsedTa.category ?? 'cases';
+          const entry: IDocAuthorityCitation = {
+            id: cr.rangeId,
+            shortCitation: shortCit,
+            longCitation: longCit,
+            category: cat,
+            ...(parsedTa.passim ? { passim: true } : {}),
+            offset: cr.startIndex,
+            instrText: instr,
+            pageNumber: 1,
+            startIndex: cr.startIndex,
+            endIndex: cr.endIndex,
+          };
+          cr.properties = {
+            ...props,
+            yudaoBlockKind: 'taEntry',
+            fieldType: 'TA',
+            fieldInstr: instr,
+            instruction: instr,
+            shortCitation: shortCit,
+            longCitation: longCit,
+            category: cat,
+            ...(parsedTa.passim ? { passim: true } : {}),
+            authorityCitation: entry,
           };
         }
       } else if (
@@ -9250,6 +9494,7 @@ export async function parseDocxBytesWithReport(
       }
     }
     xmlParsedIndexEntries = listDocIndexEntries(docData);
+    xmlParsedAuthorityCitations = listDocAuthorityCitations(docData);
   }
 
   // Collect XML-parsed OOXML charts (`word/charts/chart*.xml`), SmartArt SVGs, imageTransforms & paragraph-level metadata
@@ -9532,8 +9777,10 @@ export async function parseDocxBytesWithReport(
     xmlBibliographySources.length > 0 ||
     Boolean(xmlBibliographyStyle) ||
     xmlParsedIndexEntries.length > 0 ||
+    xmlParsedAuthorityCitations.length > 0 ||
     Object.keys(xmlParsedInlineFormulas).length > 0 ||
     Boolean(xmlTermIndexConfig) ||
+    Boolean(xmlToaConfig) ||
     Object.keys(xmlMiniSheets).length > 0 ||
     Boolean(xmlTocConfig)
   ) {
@@ -9543,7 +9790,7 @@ export async function parseDocxBytesWithReport(
           Object.entries(baseMeta.docFields).filter(
             ([, f]) => {
               const ins = String(f?.instrText || '').trim();
-              return !ins.startsWith('=') && !/^XE\b/i.test(ins);
+              return !ins.startsWith('=') && !/^XE\b/i.test(ins) && !/^TA\b/i.test(ins);
             }
           )
         )
@@ -9557,7 +9804,11 @@ export async function parseDocxBytesWithReport(
       ...(xmlBibliographySources.length > 0 ? { citationSources: xmlBibliographySources } : {}),
       ...(xmlBibliographyStyle ? { citationStyle: xmlBibliographyStyle } : {}),
       ...(xmlParsedIndexEntries.length > 0 ? { indexEntries: xmlParsedIndexEntries } : {}),
+      ...(xmlParsedAuthorityCitations.length > 0
+        ? { authorityCitations: xmlParsedAuthorityCitations }
+        : {}),
       ...(xmlTermIndexConfig ? { termIndexConfig: xmlTermIndexConfig } : {}),
+      ...(xmlToaConfig ? { toaConfig: xmlToaConfig } : {}),
       ...(Object.keys(xmlParsedCharts).length > 0
         ? { docCharts: { ...(baseMeta.docCharts ?? {}), ...xmlParsedCharts } }
         : {}),

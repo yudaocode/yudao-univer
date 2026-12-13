@@ -16,6 +16,7 @@ import {
   a1ToCellCoords,
   cellCoordsToA1,
   colIndexToLetter,
+  letterToColIndex,
   parseA1Range,
 } from './sheet-dataset-engine';
 import { parseFlexibleSheetDate } from './sheet-bi-workbench';
@@ -808,9 +809,9 @@ export enum PivotTableFiledAreaEnum {
 }
 
 export enum PivotTableValuePositionEnum {
-  None = 'None',
-  Column = 'Column',
-  Row = 'Row',
+  None = -1,
+  Column = 1,
+  Row = 2,
 }
 
 export enum PivotViewCellValueTypeEnum {
@@ -1029,24 +1030,25 @@ export enum DrawingType {
 }
 
 export enum ColumnSeparatorType {
-  NONE = 0,
-  SOLID = 1,
-  DASHED = 2,
-  DOTTED = 3,
+  COLUMN_SEPARATOR_STYLE_UNSPECIFIED = 0,
+  NONE = 1,
+  BETWEEN_EACH_COLUMN = 2,
 }
 
 export enum DocumentFlavor {
   UNSPECIFIED = 0,
   TRADITIONAL = 1,
   MODERN = 2,
+  DRAWINGML = 3,
 }
 
 export enum SectionType {
   SECTION_TYPE_UNSPECIFIED = 0,
-  NEXT_PAGE = 1,
-  CONTINUOUS = 2,
-  EVEN_PAGE = 3,
-  ODD_PAGE = 4,
+  CONTINUOUS = 1,
+  NEXT_COLUMN = 2,
+  NEXT_PAGE = 3,
+  EVEN_PAGE = 4,
+  ODD_PAGE = 5,
 }
 
 export enum TableColumnFilterTypeEnum {
@@ -1482,6 +1484,7 @@ export enum ShapeTextWrapType {
 }
 
 export enum SmartArtCategoryEnum {
+  All = 'all',
   List = 'list',
   Process = 'process',
   Cycle = 'cycle',
@@ -1489,9 +1492,15 @@ export enum SmartArtCategoryEnum {
   Relationship = 'relationship',
   Matrix = 'matrix',
   Pyramid = 'pyramid',
+  Picture = 'picture',
+  Timeline = 'timeline',
+  Team = 'team',
+  TextCard = 'textCard',
 }
 
 export enum SmartArtDirectionEnum {
+  LeftToRight = 'ltr',
+  RightToLeft = 'rtl',
   Normal = 'norm',
   Reversed = 'rev',
 }
@@ -1499,16 +1508,21 @@ export enum SmartArtDirectionEnum {
 export enum SmartArtInsertPositionEnum {
   Before = 'before',
   After = 'after',
+  Above = 'above',
+  Below = 'below',
   Child = 'child',
+  Assistant = 'assistant',
 }
 
 export enum SmartArtNodeRoleEnum {
+  Content = 'content',
   Node = 'node',
   Assistant = 'assistant',
 }
 
 export enum SmartArtTextFontSizeModeEnum {
   Auto = 'auto',
+  Manual = 'manual',
   Fixed = 'fixed',
 }
 
@@ -2525,6 +2539,157 @@ export function diagnoseWorkbookFormulaErrors(
     if (!sh) continue;
     out.push(...diagnoseRangeFormulaErrors(sh, undefined, sh.name || sid, workbookData.id));
   }
+  return out;
+}
+
+/**
+ * Shifts A1 cell and range references in `formulaString` by `(refOffsetX, refOffsetY)`.
+ * - Preserves leading `=`, string literals `"..."`, single-quoted sheet names `'...'`,
+ *   unquoted sheet qualifiers `Sheet1!`, structured table brackets `Table[Col]`, and function names (`LOG10(`, `ATAN2(`).
+ * - Respects `$` column/row anchors unless `ignoreAbsolute === true` (which shifts anchored refs while keeping `$`).
+ * - Replaces any shifted reference or range endpoint whose column `< 0` (`> 16383`) or 1-based row `< 1` (`> 1048576`) with `#REF!`.
+ */
+export function moveFormulaRefOffset(
+  formulaString: string,
+  refOffsetX: number,
+  refOffsetY: number,
+  ignoreAbsolute = false
+): string {
+  if (!formulaString || typeof formulaString !== 'string') {
+    return formulaString ?? '';
+  }
+  const dx = Number.isFinite(refOffsetX) ? Math.trunc(refOffsetX) : 0;
+  const dy = Number.isFinite(refOffsetY) ? Math.trunc(refOffsetY) : 0;
+  if (dx === 0 && dy === 0) {
+    return formulaString;
+  }
+
+  let out = '';
+  let i = 0;
+  const len = formulaString.length;
+  const isIdentChar = (c: string): boolean => /[A-Za-z0-9_.]/.test(c);
+
+  while (i < len) {
+    const ch = formulaString[i];
+
+    // Double-quoted string literal `"..."` (with `""` escape)
+    if (ch === '"') {
+      let end = i + 1;
+      while (end < len) {
+        if (formulaString[end] === '"') {
+          if (end + 1 < len && formulaString[end + 1] === '"') {
+            end += 2;
+            continue;
+          }
+          end++;
+          break;
+        }
+        end++;
+      }
+      out += formulaString.slice(i, end);
+      i = end;
+      continue;
+    }
+
+    // Single-quoted sheet qualifier `'My Sheet'` (with `''` escape)
+    if (ch === "'") {
+      let end = i + 1;
+      while (end < len) {
+        if (formulaString[end] === "'") {
+          if (end + 1 < len && formulaString[end + 1] === "'") {
+            end += 2;
+            continue;
+          }
+          end++;
+          break;
+        }
+        end++;
+      }
+      out += formulaString.slice(i, end);
+      i = end;
+      continue;
+    }
+
+    // Formula error tokens (`#REF!`, `#N/A`, `#DIV/0!`, `#NAME?`, etc.)
+    if (ch === '#') {
+      const errMatch = formulaString.slice(i).match(/^#[A-Za-z0-9/_]+(?:!|\?)?/);
+      if (errMatch) {
+        out += errMatch[0];
+        i += errMatch[0].length;
+        continue;
+      }
+    }
+
+    // Structured table bracket reference (`Table1[Col]`)
+    if (ch === '[' && i > 0 && isIdentChar(formulaString[i - 1])) {
+      let depth = 1;
+      let end = i + 1;
+      while (end < len && depth > 0) {
+        if (formulaString[end] === '[') depth++;
+        else if (formulaString[end] === ']') depth--;
+        end++;
+      }
+      out += formulaString.slice(i, end);
+      i = end;
+      continue;
+    }
+
+    // External workbook qualifier `[Book1]`
+    if (ch === '[') {
+      const closeIdx = formulaString.indexOf(']', i + 1);
+      if (closeIdx > i) {
+        out += formulaString.slice(i, closeIdx + 1);
+        i = closeIdx + 1;
+        continue;
+      }
+    }
+
+    const prevCh = i > 0 ? formulaString[i - 1] : '';
+    const canStartToken = !prevCh || (!isIdentChar(prevCh) && prevCh !== '$');
+
+    if (canStartToken) {
+      const tail = formulaString.slice(i);
+
+      // Unquoted sheet qualifier (`Sheet1!` or 3D `Jan:Mar!`)
+      const sheetPrefixMatch = tail.match(
+        /^[A-Za-z_][A-Za-z0-9_.]*(?::[A-Za-z_][A-Za-z0-9_.]*)?!/
+      );
+      if (sheetPrefixMatch) {
+        out += sheetPrefixMatch[0];
+        i += sheetPrefixMatch[0].length;
+        continue;
+      }
+
+      // A1 cell reference token
+      const cellMatch = tail.match(
+        /^(\$?)([A-Za-z]{1,3})(\$?)([1-9]\d*)(?![A-Za-z0-9_.(!\[])/
+      );
+      if (cellMatch) {
+        const [fullRef, colDollar, colLetters, rowDollar, rowDigits] = cellMatch;
+        const origCol = letterToColIndex(colLetters.toUpperCase());
+        const origRow1 = Number.parseInt(rowDigits, 10);
+
+        if (origCol >= 0 && origCol <= 16383 && origRow1 >= 1 && origRow1 <= 1048576) {
+          const shiftCol = ignoreAbsolute === true || colDollar !== '$';
+          const shiftRow = ignoreAbsolute === true || rowDollar !== '$';
+          const nextCol = shiftCol ? origCol + dx : origCol;
+          const nextRow1 = shiftRow ? origRow1 + dy : origRow1;
+
+          if (nextCol < 0 || nextCol > 16383 || nextRow1 < 1 || nextRow1 > 1048576) {
+            out += '#REF!';
+          } else {
+            out += `${colDollar}${colIndexToLetter(nextCol)}${rowDollar}${nextRow1}`;
+          }
+          i += fullRef.length;
+          continue;
+        }
+      }
+    }
+
+    out += ch;
+    i++;
+  }
+
   return out;
 }
 

@@ -54,6 +54,16 @@ export const ToggleSheetInspectorOperation: IOperation = {
   },
 };
 
+export const OpenSheetDataCleanOperation: IOperation = {
+  id: 'yudao-sheets-ui.operation.open-data-clean',
+  type: CommandType.OPERATION,
+  handler: (accessor: IAccessor) => {
+    const sidebarService = accessor.get(ISidebarService);
+    openSheetInspectorSidebar(sidebarService);
+    return true;
+  },
+};
+
 function handleOpenModalOperation(
   accessor: IAccessor,
   params?: IOpenSheetModalOperationParams
@@ -88,6 +98,8 @@ export function mergeImportedTemplateMetadata(
   if (!importedMeta.outlines) delete next.outlines;
   if (!importedMeta.pivots) delete next.pivots;
   if (!importedMeta.sparklines) delete next.sparklines;
+  if (!importedMeta.filterViews) delete next.filterViews;
+  if (!importedMeta.activeFilterViewBySheet) delete next.activeFilterViewBySheet;
   return next;
 }
 

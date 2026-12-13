@@ -757,12 +757,13 @@ export const InsertDocShapeCommand: ICommand<IInsertDocShapeCommandParams> = {
 
     const id = params.spec.id || `shape_${generateRandomId(6)}`;
     const resolvedKind: DocEmbeddedShapeKind =
-      params.spec.shapeType ?? params.spec.kind ?? 'roundRect';
+      params.spec.shapeType ?? params.spec.kind ?? params.spec.shape ?? 'roundRect';
     const fullSpec: IDocEmbeddedShape & { id: string } = {
       ...Tools.deepClone(params.spec),
       id,
       shapeType: resolvedKind,
       kind: resolvedKind,
+      shape: resolvedKind,
     };
 
     const rendered = renderDocShapeToSvgDataUri(fullSpec);
@@ -831,8 +832,10 @@ export const UpdateDocShapeCommand: ICommand<IUpdateDocShapeCommandParams> = {
     const resolvedKind: DocEmbeddedShapeKind =
       params.patch.shapeType ??
       params.patch.kind ??
+      params.patch.shape ??
       existing?.shapeType ??
       existing?.kind ??
+      existing?.shape ??
       'roundRect';
 
     const merged: IDocEmbeddedShape & { id: string } = {
@@ -841,6 +844,7 @@ export const UpdateDocShapeCommand: ICommand<IUpdateDocShapeCommandParams> = {
       id: params.id,
       shapeType: resolvedKind,
       kind: resolvedKind,
+      shape: resolvedKind,
     };
     const rendered = renderDocShapeToSvgDataUri(merged);
 

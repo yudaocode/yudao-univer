@@ -1,5 +1,6 @@
 import './f-enum-event';
 import './f-pro-mixins';
+import './f-univer';
 
 export * from './f-chart-builders';
 export {
@@ -12,7 +13,17 @@ export {
   registerFacadeInstanceForEvents,
 } from './f-enum-event';
 export {
+  collectWorkbookFilterViewsWithResourceFallback,
+  FSheetFilterView,
+  type ICreateSheetFilterViewOptions,
+  normalizeFilterViewRangeA1,
+  resolveSheetActiveFilterViewId,
+} from './f-filter-view-pro';
+export {
+  CustomDataFieldManager,
   FGenericPivotTable,
+  type ICustomDataFieldConfig,
+  type ICustomDataFieldInput,
   type IDataFieldDataArray,
   type IFGenericPivotFilterOptions,
   type IPivotGenericFieldInstance,

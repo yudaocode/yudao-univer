@@ -684,9 +684,57 @@ export type DocEmbeddedShapeKind =
   | 'calloutBox'
   | 'line';
 
+export interface IDocConnectorEndpointBinding {
+  shapeId: string;
+  siteIndex: number;
+}
+
+export interface IDocConnectorPoint {
+  x: number;
+  y: number;
+}
+
+export interface IDocConnectorArrowSpec {
+  type: number | string;
+  size?: number | string;
+}
+
+export interface IDocConnectorData {
+  startConnect?: IDocConnectorEndpointBinding | null;
+  endConnect?: IDocConnectorEndpointBinding | null;
+  startPoint?: IDocConnectorPoint;
+  endPoint?: IDocConnectorPoint;
+  startArrow?: IDocConnectorArrowSpec;
+  endArrow?: IDocConnectorArrowSpec;
+}
+
+export interface IDocShapeAdjustHandle {
+  name: string;
+  type: 'xy' | 'polar';
+  value: number;
+  min: number;
+  max: number;
+  x: number;
+  y: number;
+  gdRefX?: string;
+  gdRefY?: string;
+  gdRefAng?: string;
+  gdRefR?: string;
+}
+
+export interface IDocShapeConnectionSite {
+  index: number;
+  side: 'top' | 'right' | 'bottom' | 'left' | 'topLeft' | 'topRight' | 'bottomRight' | 'bottomLeft';
+  x: number;
+  y: number;
+  angle: number;
+}
+
 export interface IDocEmbeddedShape {
   id?: string;
   shapeType?: DocEmbeddedShapeKind;
+  /** Exact OOXML / Facade preset shape type string (e.g. `'roundRect'`, `'straightConnector1'`, `'bentConnector3'`) */
+  presetShapeType?: string;
   /** Alias for `shapeType` */
   kind?: DocEmbeddedShapeKind;
   /** Alias for `shapeType` */
@@ -698,6 +746,15 @@ export interface IDocEmbeddedShape {
   textColor?: string;
   width?: number;
   height?: number;
+  isConnector?: boolean;
+  adjustValues?: Record<string, number>;
+  connectorData?: IDocConnectorData;
+  startConnect?: IDocConnectorEndpointBinding | null;
+  endConnect?: IDocConnectorEndpointBinding | null;
+  startPoint?: IDocConnectorPoint;
+  endPoint?: IDocConnectorPoint;
+  startArrow?: IDocConnectorArrowSpec;
+  endArrow?: IDocConnectorArrowSpec;
 }
 
 export interface IDocRepeatingSectionSpec {
@@ -1154,7 +1211,81 @@ export type DocCitationSourceType =
   | 'regulation'
   | 'treatise';
 
-export type DocAuthorityCategory = 'cases' | 'statutes' | 'regulations' | 'treatises' | 'other';
+export type DocAuthorityCategory =
+  | 'cases'
+  | 'statutes'
+  | 'otherAuthorities'
+  | 'rules'
+  | 'treatises'
+  | 'regulations'
+  | 'constitutionalProvisions'
+  | 'other';
+
+export interface IDocAuthorityCitation {
+  id: string;
+  shortCitation: string;
+  longCitation: string;
+  category:
+    | 'cases'
+    | 'statutes'
+    | 'otherAuthorities'
+    | 'rules'
+    | 'treatises'
+    | 'regulations'
+    | 'constitutionalProvisions';
+  passim?: boolean;
+  offset?: number;
+  instrText?: string;
+  pageNumber?: number;
+  startIndex?: number;
+  endIndex?: number;
+}
+
+export interface IDocMarkAuthorityCitationOptions {
+  id?: string;
+  shortCitation: string;
+  longCitation?: string;
+  category?: string;
+  passim?: boolean;
+  offset?: number;
+}
+
+export type DocTableOfAuthoritiesLeader = 'dot' | 'hyphen' | 'none';
+
+export interface IDocInsertTableOfAuthoritiesOptions {
+  category?: string | 'all';
+  includePassim?: boolean;
+  leader?: DocTableOfAuthoritiesLeader;
+  offset?: number;
+  title?: string;
+  locale?: 'zh-CN' | 'en-US';
+}
+
+export interface IDocTableOfAuthoritiesBlockConfig {
+  id: string;
+  category: string | 'all';
+  includePassim: boolean;
+  leader: DocTableOfAuthoritiesLeader;
+  title?: string;
+  instrText: string;
+  startIndex: number;
+  endIndex: number;
+}
+
+export const YUDAO_DOCS_PERMISSION_CONFIG_RESOURCE = 'YUDAO_DOCS_PERMISSION_CONFIG';
+
+export interface IDocPersistedObjectLock {
+  readOnly: boolean;
+  editableRoles?: string[];
+}
+
+export interface IDocPermissionConfig {
+  points?: Record<string, boolean>;
+  objectLocks?: Record<string, IDocPersistedObjectLock>;
+  docMode?: DocWorkMode;
+  lastEditableMode?: DocWorkMode;
+  activeRole?: string;
+}
 
 export interface IDocCitationSource {
   id: string;
@@ -1432,6 +1563,12 @@ export interface IDocTemplateMetadata {
   pageBorderAndGutter?: IDocPageBorderAndGutterConfig;
   /** Wave 4B: Pure-TS SHA-512 cryptographic document signature seal */
   signatureSeal?: IDocSignatureSealMetadata;
+  /** v1.6.303: Persisted document permission points & object-level locks */
+  permissionConfig?: IDocPermissionConfig;
+  /** v1.6.303: Marked `TA` authority citations */
+  authorityCitations?: IDocAuthorityCitation[];
+  /** v1.6.303: Generated `TOA` Table of Authorities block configuration */
+  toaConfig?: IDocTableOfAuthoritiesBlockConfig;
 }
 
 // ============================================================================

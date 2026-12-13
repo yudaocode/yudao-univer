@@ -38,7 +38,12 @@ import {
   triggerBrowserDownload,
 } from '@yudaocode/univer-sheets';
 import { registerFacadeInstanceForEvents } from './f-enum-event';
-import { FGenericPivotTable, type IDataFieldDataArray } from './f-generic-pivot';
+import {
+  CustomDataFieldManager,
+  FGenericPivotTable,
+  type ICustomDataFieldInput,
+  type IDataFieldDataArray,
+} from './f-generic-pivot';
 import { FEnterpriseWorkbook } from './f-sheet-ext';
 
 async function resolveFileFromInput(fileOrUrl: File | string): Promise<File | undefined> {
@@ -63,6 +68,9 @@ export interface IFUniverSheetsExtMixin {
   ): FEnterpriseWorkbook;
   getActiveEnterpriseWorkbook(): FEnterpriseWorkbook | null;
   getEnterpriseWorkbook(unitId: string): FEnterpriseWorkbook | null;
+  asEnterpriseWorkbook(
+    workbook?: { getWorkbook?: () => Workbook } | Workbook | string
+  ): FEnterpriseWorkbook | null;
   setSheetIoAdapter(adapter: ISheetIoAdapter): void;
   getSheetIoAdapter(): ISheetIoAdapter;
   setSheetAiCopilotAdapter(adapter: ISheetAiCopilotAdapter | undefined): void;
@@ -112,12 +120,15 @@ export interface IFUniverSheetsExtMixin {
   ): Promise<IWorkbookData>;
   generatePivotTable(
     data: IDataFieldDataArray,
-    CustomDataFieldManager?: unknown
+    CustomDataFieldManager?: CustomDataFieldManager | unknown
   ): FGenericPivotTable;
   newGenericPivotTable(
     data: IDataFieldDataArray,
-    CustomDataFieldManager?: unknown
+    CustomDataFieldManager?: CustomDataFieldManager | unknown
   ): FGenericPivotTable;
+  createCustomDataFieldManager(
+    initialFields?: ReadonlyArray<ICustomDataFieldInput>
+  ): CustomDataFieldManager;
   registerTheme(name: string, theme: Record<string, unknown>): void;
   downloadFile(file: File | Blob, filename?: string, fileExt?: string): void;
 }
@@ -158,6 +169,25 @@ export class FUniverSheetsExtMixin extends FUniver implements IFUniverSheetsExtM
     );
     if (!model) return null;
     return this._injector.createInstance(FEnterpriseWorkbook, model);
+  }
+
+  override asEnterpriseWorkbook(
+    workbook?: { getWorkbook?: () => Workbook } | Workbook | string
+  ): FEnterpriseWorkbook | null {
+    if (!workbook) {
+      return this.getActiveEnterpriseWorkbook();
+    }
+    if (typeof workbook === 'string') {
+      return this.getEnterpriseWorkbook(workbook);
+    }
+    if (workbook instanceof FEnterpriseWorkbook) {
+      return workbook;
+    }
+    const maybeWrapped = workbook as { getWorkbook?: () => Workbook };
+    if (typeof maybeWrapped.getWorkbook === 'function') {
+      return this._injector.createInstance(FEnterpriseWorkbook, maybeWrapped.getWorkbook());
+    }
+    return this._injector.createInstance(FEnterpriseWorkbook, workbook as Workbook);
   }
 
   override setSheetIoAdapter(adapter: ISheetIoAdapter): void {
@@ -377,16 +407,22 @@ export class FUniverSheetsExtMixin extends FUniver implements IFUniverSheetsExtM
 
   override generatePivotTable(
     data: IDataFieldDataArray,
-    _CustomDataFieldManager?: unknown
+    customDataFieldManager?: CustomDataFieldManager | unknown
   ): FGenericPivotTable {
-    return new FGenericPivotTable(data);
+    return new FGenericPivotTable(data, customDataFieldManager);
   }
 
   override newGenericPivotTable(
     data: IDataFieldDataArray,
-    _CustomDataFieldManager?: unknown
+    customDataFieldManager?: CustomDataFieldManager | unknown
   ): FGenericPivotTable {
-    return new FGenericPivotTable(data);
+    return new FGenericPivotTable(data, customDataFieldManager);
+  }
+
+  override createCustomDataFieldManager(
+    initialFields?: ReadonlyArray<ICustomDataFieldInput>
+  ): CustomDataFieldManager {
+    return new CustomDataFieldManager(initialFields);
   }
 
   override registerTheme(name: string, theme: Record<string, unknown>): void {

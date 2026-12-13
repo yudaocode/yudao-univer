@@ -1040,6 +1040,12 @@ export class SheetIoService extends Disposable implements ISheetIoService {
                   ...(Array.isArray(liveMeta.namedFunctions)
                     ? { namedFunctions: liveMeta.namedFunctions }
                     : {}),
+                  ...(Array.isArray(liveMeta.filterViews)
+                    ? { filterViews: liveMeta.filterViews }
+                    : {}),
+                  ...(liveMeta.activeFilterViewBySheet
+                    ? { activeFilterViewBySheet: liveMeta.activeFilterViewBySheet }
+                    : {}),
                 },
               } as IWorkbookData)
             : compiledSnap;

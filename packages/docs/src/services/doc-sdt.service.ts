@@ -8,16 +8,17 @@ import {
   UniverInstanceType,
 } from '@univerjs/core';
 import { BehaviorSubject, type Observable, Subject } from 'rxjs';
-import type {
-  DocWorkMode,
-  IDocBuildingBlockEntry,
-  IDocBuildingBlockSpec,
-  IDocContentChangeEvent,
-  IDocControlChangeEvent,
-  IDocControlValueChangeEvent,
-  IDocTableRowLoopConfig,
-  IDocTemplateMetadata,
-  IDocVersionSnapshot,
+import {
+  type DocWorkMode,
+  type IDocBuildingBlockEntry,
+  type IDocBuildingBlockSpec,
+  type IDocContentChangeEvent,
+  type IDocControlChangeEvent,
+  type IDocControlValueChangeEvent,
+  type IDocTableRowLoopConfig,
+  type IDocTemplateMetadata,
+  type IDocVersionSnapshot,
+  YUDAO_DOCS_PERMISSION_CONFIG_RESOURCE,
 } from '../types/doc-sdt';
 import {
   listDocSdtControls,
@@ -271,6 +272,28 @@ export class DocSdtService extends Disposable implements IDocSdtService {
       ...(cached.crossRefs !== undefined || fromSnap.crossRefs !== undefined
         ? { crossRefs: cached.crossRefs ?? fromSnap.crossRefs }
         : {}),
+      ...(fromSnap.permissionConfig !== undefined || cached.permissionConfig !== undefined
+        ? {
+            permissionConfig: {
+              ...(fromSnap.permissionConfig ?? {}),
+              ...(cached.permissionConfig ?? {}),
+              points: {
+                ...(fromSnap.permissionConfig?.points ?? {}),
+                ...(cached.permissionConfig?.points ?? {}),
+              },
+              objectLocks: {
+                ...(fromSnap.permissionConfig?.objectLocks ?? {}),
+                ...(cached.permissionConfig?.objectLocks ?? {}),
+              },
+            },
+          }
+        : {}),
+      ...(cached.authorityCitations !== undefined || fromSnap.authorityCitations !== undefined
+        ? { authorityCitations: cached.authorityCitations ?? fromSnap.authorityCitations }
+        : {}),
+      ...(cached.toaConfig !== undefined || fromSnap.toaConfig !== undefined
+        ? { toaConfig: cached.toaConfig ?? fromSnap.toaConfig }
+        : {}),
     };
   }
 
@@ -317,8 +340,35 @@ export class DocSdtService extends Disposable implements IDocSdtService {
       return this._modeByUnit.get(resolvedUnit)!;
     }
     const docModel = this._getDocModel(resolvedUnit);
-    if (docModel?.getSnapshot().disabled) {
-      return 'view';
+    if (docModel) {
+      const snap = docModel.getSnapshot();
+      const resEntry = snap.resources?.find((r) => r.name === YUDAO_DOCS_PERMISSION_CONFIG_RESOURCE);
+      if (resEntry?.data) {
+        try {
+          const parsed = JSON.parse(resEntry.data) as {
+            points?: Record<string, boolean>;
+            docMode?: DocWorkMode;
+          };
+          if (parsed.points && parsed.points.edit === false) {
+            return 'view';
+          }
+          if (parsed.docMode === 'view' || parsed.docMode === 'form' || parsed.docMode === 'design') {
+            return parsed.docMode;
+          }
+        } catch {
+          // Ignore malformed permission config JSON
+        }
+      }
+      const snapMeta = readDocTemplateMetadataFromSnapshot(snap);
+      if (snapMeta.permissionConfig?.points?.edit === false) {
+        return 'view';
+      }
+      if (snapMeta.permissionConfig?.docMode) {
+        return snapMeta.permissionConfig.docMode;
+      }
+      if (snap.disabled) {
+        return 'view';
+      }
     }
     return this._defaultMode;
   }

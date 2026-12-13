@@ -17,6 +17,7 @@ import {
   AddOrUpdateSheetShapeCommand,
   AddOrUpdateSheetSlicerCommand,
   AddOrUpdateSheetTimelineCommand,
+  ApplySheetFilterViewCommand,
   buildProFormulaReference,
   BUILT_IN_SLICER_STYLE_NAMES,
   BUILT_IN_TIMELINE_STYLE_NAMES,
@@ -26,24 +27,66 @@ import {
   DimensionOutlineAxis,
   GroupSheetOutlineCommand,
   type IBuildFormulaReferenceOptions,
+  type IConditionalFormatEvalResult,
   type IDimensionOutline,
+  type IFilterViewEvalResult,
+  type IImportExcelToFillOptions,
+  type IImportExcelToFillResult,
   InsertChartSheetCommand,
   type IRangeScreenshotOptions,
   type IRemoveHostExternalReferenceParams,
+  type ISheetAuditingCellNode,
+  type ISheetBoundCellInfo,
+  type ISheetCellNote,
+  type ISheetCellYudaoMeta,
+  type ISheetConditionalRule,
+  type ISheetConditionPropertyRule,
+  type ISheetCustomGroupBucket,
+  type ISheetDrillLink,
+  type ISheetFillChangeset,
+  type ISheetFillSubmitPayload,
+  type ISheetFillValidationResult,
+  type ISheetFilterView,
   type ISheetFloatingChart,
+  type ISheetGoalSeekOptions,
+  type ISheetGoalSeekResult,
+  type ISheetImportOutcomeReport,
+  type ISheetIoCapabilities,
   ISheetIoService,
+  type ISheetLoopBlockConfig,
+  type ISheetNamedFunction,
+  type ISheetPaginationOptions,
+  type ISheetPaginationResult,
   type ISheetPivotConfig,
   type ISheetPrintConfig,
   type ISheetPrintRenderConfig,
+  type ISheetProtectionConfig,
+  type ISheetQueryParamField,
+  type ISheetReportPackage,
+  type ISheetResolvedDrillLink,
   type ISheetSparklineConfig,
+  type ISheetStructuredTable,
+  type ISheetTemplateMetadata,
   ISheetTemplateService,
+  type ISheetsOutlineErrorService as _ISheetsOutlineErrorServiceType,
   ISheetsOutlineErrorService,
+  type ISheetVersionSnapshot,
+  type ISheetWatchSnapshotItem,
+  type ISheetWhatIfScenario,
+  type ISheetWorkbookDiffResult,
   type IUpsertHostExternalReferenceParams,
+  type IWhatIfDataTableOptions,
+  type IWhatIfDataTableResult,
+  type IXmlReportImportResult,
+  moveFormulaRefOffset,
   parseA1Range,
   PositionTypeEnum,
   removeHostExternalReference,
+  RemoveSheetFilterViewCommand,
   renderRangeScreenshotDataUrl,
+  SaveSheetFilterViewCommand,
   type SheetFloatingChartType,
+  type SheetIoTarget,
   SparklineTypeEnum,
   ToggleSheetOutlineCommand,
   UngroupSheetOutlineCommand,
@@ -58,6 +101,14 @@ import {
   type ISheetChartInfo,
 } from './f-chart-builders';
 import { fireSheetsProEvent } from './f-enum-event';
+import {
+  collectWorkbookFilterViewsWithResourceFallback,
+  FSheetFilterView,
+  type ICreateSheetFilterViewOptions,
+  normalizeFilterViewRangeA1,
+  resolveSheetActiveFilterViewId,
+} from './f-filter-view-pro';
+import { FEnterpriseWorkbook } from './f-sheet-ext';
 import {
   collectSheetSparklineGroupDescriptors,
   collectWorkbookChartsWithResourceFallback,
@@ -178,6 +229,182 @@ export interface IFWorkbookProMixin {
   updatePrintConfig(config: Partial<ISheetPrintConfig>): FWorkbook;
   updatePrintRenderConfig(config: Partial<ISheetPrintRenderConfig>): FWorkbook;
   getPreprocessRanges(responseDataMode?: string): Record<string, Array<Record<string, any>>>;
+
+  // Enterprise Workbook bridge & non-conflicting convenience methods
+  asEnterpriseWorkbook(): FEnterpriseWorkbook;
+  setTemplateMetadata(metadata: ISheetTemplateMetadata): void;
+  getTemplateMetadata(): ISheetTemplateMetadata;
+  setSheetProtection(config: ISheetProtectionConfig | undefined): void;
+  getSheetProtection(): ISheetProtectionConfig | undefined;
+  isCellEditable(row: number, col: number, subUnitId?: string): boolean;
+  paginateSnapshot(options: ISheetPaginationOptions): ISheetPaginationResult;
+  getBoundCells(): ISheetBoundCellInfo[];
+  bindCellDataset(expression: string, row?: number, col?: number, subUnitId?: string): boolean;
+  setCellMeta(
+    meta: Partial<ISheetCellYudaoMeta> | null,
+    row?: number,
+    col?: number,
+    subUnitId?: string
+  ): boolean;
+  fillDataset(data: Record<string, unknown>, subUnitId?: string): boolean;
+  deduplicateRows(
+    rangeA1: string,
+    keyColOffsets?: number[],
+    hasHeader?: boolean,
+    sheetId?: string
+  ): number;
+  splitTextToColumns(rangeA1: string, delimiter: string, sheetId?: string): number;
+  trimRangeWhitespace(rangeA1: string, sheetId?: string): number;
+  compareWith(
+    other: Partial<IWorkbookData> | FEnterpriseWorkbook | { save(): IWorkbookData }
+  ): ISheetWorkbookDiffResult;
+  saveFilterView(view: ISheetFilterView): boolean;
+  getFilterViews(sheetId?: string): ISheetFilterView[];
+  evaluateFilterViewVisibleRows(viewOrId: string | ISheetFilterView): IFilterViewEvalResult;
+  applyFilterView(viewId: string | null, sheetId?: string): boolean;
+  removeFilterView(viewId: string): boolean;
+  sortRangeByColor(
+    sheetId: string,
+    range: string,
+    colIndex: number,
+    mode: 'bg' | 'fg',
+    targetColor: string
+  ): boolean;
+  filterRowsByColor(
+    sheetId: string,
+    range: string,
+    colIndex: number,
+    mode: 'bg' | 'fg',
+    targetColor: string
+  ): boolean;
+  setConditionalRules(sheetId: string, rules: ISheetConditionalRule[]): void;
+  getConditionalRules(sheetId: string): ISheetConditionalRule[];
+  evaluateConditionalFormat(
+    sheetId: string,
+    row: number,
+    col: number
+  ): IConditionalFormatEvalResult;
+  registerStructuredTable(table: ISheetStructuredTable): void;
+  getStructuredTables(sheetId?: string): ISheetStructuredTable[];
+  resolveStructuredTableFormula(formula: string, currentRow?: number): string;
+  registerNamedFunction(fn: ISheetNamedFunction): void;
+  getNamedFunctions(): ISheetNamedFunction[];
+  expandNamedFunctions(formula: string): string;
+  applyNamedFunctions(sheetId?: string): boolean;
+  tracePrecedents(row: number, col: number, sheetId?: string): ISheetAuditingCellNode[];
+  traceDependents(row: number, col: number, sheetId?: string): ISheetAuditingCellNode[];
+  evaluateFormulaSteps(row: number, col: number, sheetId?: string): string[];
+  addWatchCell(sheetId: string, row: number, col: number): string;
+  removeWatchCell(watchId: string): boolean;
+  getWatchWindowSnapshot(): ISheetWatchSnapshotItem[];
+  goalSeek(options: ISheetGoalSeekOptions): ISheetGoalSeekResult;
+  computeWhatIfDataTable(options: IWhatIfDataTableOptions): IWhatIfDataTableResult;
+  saveScenario(scenario: ISheetWhatIfScenario): ISheetWhatIfScenario;
+  applyScenario(scenarioId: string): boolean;
+  getScenarios(sheetId?: string): ISheetWhatIfScenario[];
+  setWorkbookStructureLocked(locked: boolean): boolean;
+  isWorkbookStructureLocked(): boolean;
+  setCellNote(sheetId: string, row: number, col: number, noteText: string | null): boolean;
+  getCellNote(sheetId: string, row: number, col: number): string | undefined;
+  getCellNotes(sheetId?: string): ISheetCellNote[];
+  exportXlsx(
+    data?: Record<string, unknown>,
+    options?: { target?: SheetIoTarget; signal?: AbortSignal }
+  ): Promise<Uint8Array>;
+  exportLegacyXls(
+    data?: Record<string, unknown>,
+    options?: { target?: SheetIoTarget }
+  ): Promise<Uint8Array>;
+  importLegacyXls(bytesOrFile: Uint8Array | File): Promise<IWorkbookData>;
+  exportToXlsb(): Uint8Array;
+  importFromXlsb(bytes: Uint8Array, workbookName?: string): IWorkbookData;
+  exportCsv(
+    data?: Record<string, unknown>,
+    options?: { target?: SheetIoTarget }
+  ): Promise<string>;
+  exportPrintHtml(
+    data?: Record<string, unknown>,
+    printConfig?: Partial<ISheetPrintConfig>,
+    options?: { target?: SheetIoTarget }
+  ): Promise<string>;
+  exportPdf(
+    data?: Record<string, unknown>,
+    printConfig?: Partial<ISheetPrintConfig>,
+    options?: { target?: SheetIoTarget }
+  ): Promise<Uint8Array>;
+  exportDocx(
+    data?: Record<string, unknown>,
+    sheetId?: string,
+    options?: { target?: SheetIoTarget }
+  ): Promise<Uint8Array>;
+  exportSheetDocx(
+    data?: Record<string, unknown>,
+    sheetId?: string,
+    options?: { target?: SheetIoTarget }
+  ): Promise<Uint8Array>;
+  importFile(
+    file: File,
+    options?: { target?: SheetIoTarget; signal?: AbortSignal }
+  ): Promise<Partial<IWorkbookData>>;
+  importFileWithReport(
+    file: File,
+    options?: { target?: SheetIoTarget; signal?: AbortSignal }
+  ): Promise<ISheetImportOutcomeReport>;
+  importWorkbookData(
+    workbookData: Partial<IWorkbookData>,
+    metadata?: ISheetTemplateMetadata
+  ): boolean;
+  exportReportPackage(): string;
+  importReportPackage(json: string | Record<string, unknown>): ISheetReportPackage;
+  exportXmlReportTemplate(): string;
+  importXmlReportTemplate(xml: string, defaultName?: string): IXmlReportImportResult;
+  getIoCapabilities(): ISheetIoCapabilities;
+  getLoopBlocks(): ISheetLoopBlockConfig[];
+  addOrUpdateLoopBlock(block: ISheetLoopBlockConfig): void;
+  removeLoopBlock(blockId: string): void;
+  saveVersion(label?: string, author?: string): ISheetVersionSnapshot;
+  getVersions(): ISheetVersionSnapshot[];
+  restoreVersion(versionId: string): boolean;
+  validateFillForm(): ISheetFillValidationResult;
+  validateFillFormAsync(): Promise<ISheetFillValidationResult>;
+  getFillFormValues(): ISheetFillSubmitPayload;
+  submitFillForm(): Promise<{
+    valid: boolean;
+    submitted: boolean;
+    blockedByHook?: boolean;
+    message?: string;
+    result: ISheetFillValidationResult;
+  }>;
+  getFillChangeset(): ISheetFillChangeset;
+  insertFillRow(afterRowIndex?: number, sheetId?: string): boolean;
+  deleteFillRow(rowIndex?: number, sheetId?: string): boolean;
+  importExcelToFill(
+    bytes: Uint8Array,
+    options?: IImportExcelToFillOptions
+  ): Promise<IImportExcelToFillResult>;
+  toggleGroupCollapse(collapsed: boolean, subUnitId?: string): boolean;
+  toggleTreeNode(rowIndex: number, sheetId?: string, collapsed?: boolean): boolean;
+  setQueryParamFields(fields: ISheetQueryParamField[]): boolean;
+  getQueryParamFields(): ISheetQueryParamField[];
+  applyQueryParamsAndFill(
+    datasets: Record<string, unknown>,
+    queryValues?: Record<string, unknown>,
+    subUnitId?: string
+  ): boolean;
+  setDrillLinks(links: ISheetDrillLink[]): void;
+  getDrillLinks(): ISheetDrillLink[];
+  resolveDrillLink(
+    linkOrId: string | ISheetDrillLink,
+    rowContext?: Record<string, unknown>,
+    cellValue?: unknown
+  ): ISheetResolvedDrillLink | undefined;
+  generateMockDataset(rowCount?: number): Record<string, unknown>;
+  setConditionProperties(rules: ISheetConditionPropertyRule[]): boolean;
+  getConditionProperties(): ISheetConditionPropertyRule[];
+  applyConditionProperties(rules?: ISheetConditionPropertyRule[], sheetId?: string): boolean;
+  setCustomGroupBuckets(bucketsByKey: Record<string, ISheetCustomGroupBucket[]>): void;
+  getCustomGroupBuckets(): Record<string, ISheetCustomGroupBucket[]>;
+  saveToHost(): Promise<boolean>;
 }
 
 export class FWorkbookProMixin extends FWorkbook implements IFWorkbookProMixin {
@@ -533,6 +760,486 @@ export class FWorkbookProMixin extends FWorkbook implements IFWorkbookProMixin {
 
     return out;
   }
+
+  override asEnterpriseWorkbook(): FEnterpriseWorkbook {
+    return new FEnterpriseWorkbook(this._workbook, this._injector, this._commandService);
+  }
+
+  override setTemplateMetadata(metadata: ISheetTemplateMetadata): void {
+    this.asEnterpriseWorkbook().setTemplateMetadata(metadata);
+  }
+
+  override getTemplateMetadata(): ISheetTemplateMetadata {
+    return this.asEnterpriseWorkbook().getTemplateMetadata();
+  }
+
+  override setSheetProtection(config: ISheetProtectionConfig | undefined): void {
+    this.asEnterpriseWorkbook().setSheetProtection(config);
+  }
+
+  override getSheetProtection(): ISheetProtectionConfig | undefined {
+    return this.asEnterpriseWorkbook().getSheetProtection();
+  }
+
+  override isCellEditable(row: number, col: number, subUnitId?: string): boolean {
+    return this.asEnterpriseWorkbook().isCellEditable(row, col, subUnitId);
+  }
+
+  override paginateSnapshot(options: ISheetPaginationOptions): ISheetPaginationResult {
+    return this.asEnterpriseWorkbook().paginateSnapshot(options);
+  }
+
+  override getBoundCells(): ISheetBoundCellInfo[] {
+    return this.asEnterpriseWorkbook().getBoundCells();
+  }
+
+  override bindCellDataset(
+    expression: string,
+    row?: number,
+    col?: number,
+    subUnitId?: string
+  ): boolean {
+    return this.asEnterpriseWorkbook().bindCellDataset(expression, row, col, subUnitId);
+  }
+
+  override setCellMeta(
+    meta: Partial<ISheetCellYudaoMeta> | null,
+    row?: number,
+    col?: number,
+    subUnitId?: string
+  ): boolean {
+    return this.asEnterpriseWorkbook().setCellMeta(meta, row, col, subUnitId);
+  }
+
+  override fillDataset(data: Record<string, unknown>, subUnitId?: string): boolean {
+    return this.asEnterpriseWorkbook().fillDataset(data, subUnitId);
+  }
+
+  override deduplicateRows(
+    rangeA1: string,
+    keyColOffsets?: number[],
+    hasHeader?: boolean,
+    sheetId?: string
+  ): number {
+    return this.asEnterpriseWorkbook().deduplicateRows(rangeA1, keyColOffsets, hasHeader, sheetId);
+  }
+
+  override splitTextToColumns(rangeA1: string, delimiter: string, sheetId?: string): number {
+    return this.asEnterpriseWorkbook().splitTextToColumns(rangeA1, delimiter, sheetId);
+  }
+
+  override trimRangeWhitespace(rangeA1: string, sheetId?: string): number {
+    return this.asEnterpriseWorkbook().trimRangeWhitespace(rangeA1, sheetId);
+  }
+
+  override compareWith(
+    other: Partial<IWorkbookData> | FEnterpriseWorkbook | { save(): IWorkbookData }
+  ): ISheetWorkbookDiffResult {
+    return this.asEnterpriseWorkbook().compareWith(other);
+  }
+
+  override saveFilterView(view: ISheetFilterView): boolean {
+    return this.asEnterpriseWorkbook().saveFilterView(view);
+  }
+
+  override getFilterViews(sheetId?: string): ISheetFilterView[] {
+    return this.asEnterpriseWorkbook().getFilterViews(sheetId);
+  }
+
+  override evaluateFilterViewVisibleRows(
+    viewOrId: string | ISheetFilterView
+  ): IFilterViewEvalResult {
+    return this.asEnterpriseWorkbook().evaluateFilterViewVisibleRows(viewOrId);
+  }
+
+  override applyFilterView(viewId: string | null, sheetId?: string): boolean {
+    return this.asEnterpriseWorkbook().applyFilterView(viewId, sheetId);
+  }
+
+  override removeFilterView(viewId: string): boolean {
+    return this.asEnterpriseWorkbook().removeFilterView(viewId);
+  }
+
+  override sortRangeByColor(
+    sheetId: string,
+    range: string,
+    colIndex: number,
+    mode: 'bg' | 'fg',
+    targetColor: string
+  ): boolean {
+    return this.asEnterpriseWorkbook().sortRangeByColor(sheetId, range, colIndex, mode, targetColor);
+  }
+
+  override filterRowsByColor(
+    sheetId: string,
+    range: string,
+    colIndex: number,
+    mode: 'bg' | 'fg',
+    targetColor: string
+  ): boolean {
+    return this.asEnterpriseWorkbook().filterRowsByColor(
+      sheetId,
+      range,
+      colIndex,
+      mode,
+      targetColor
+    );
+  }
+
+  override setConditionalRules(sheetId: string, rules: ISheetConditionalRule[]): void {
+    this.asEnterpriseWorkbook().setConditionalRules(sheetId, rules);
+  }
+
+  override getConditionalRules(sheetId: string): ISheetConditionalRule[] {
+    return this.asEnterpriseWorkbook().getConditionalRules(sheetId);
+  }
+
+  override evaluateConditionalFormat(
+    sheetId: string,
+    row: number,
+    col: number
+  ): IConditionalFormatEvalResult {
+    return this.asEnterpriseWorkbook().evaluateConditionalFormat(sheetId, row, col);
+  }
+
+  override registerStructuredTable(table: ISheetStructuredTable): void {
+    this.asEnterpriseWorkbook().registerStructuredTable(table);
+  }
+
+  override getStructuredTables(sheetId?: string): ISheetStructuredTable[] {
+    return this.asEnterpriseWorkbook().getStructuredTables(sheetId);
+  }
+
+  override resolveStructuredTableFormula(formula: string, currentRow?: number): string {
+    return this.asEnterpriseWorkbook().resolveStructuredTableFormula(formula, currentRow);
+  }
+
+  override registerNamedFunction(fn: ISheetNamedFunction): void {
+    this.asEnterpriseWorkbook().registerNamedFunction(fn);
+  }
+
+  override getNamedFunctions(): ISheetNamedFunction[] {
+    return this.asEnterpriseWorkbook().getNamedFunctions();
+  }
+
+  override expandNamedFunctions(formula: string): string {
+    return this.asEnterpriseWorkbook().expandNamedFunctions(formula);
+  }
+
+  override applyNamedFunctions(sheetId?: string): boolean {
+    return this.asEnterpriseWorkbook().applyNamedFunctions(sheetId);
+  }
+
+  override tracePrecedents(row: number, col: number, sheetId?: string): ISheetAuditingCellNode[] {
+    return this.asEnterpriseWorkbook().tracePrecedents(row, col, sheetId);
+  }
+
+  override traceDependents(row: number, col: number, sheetId?: string): ISheetAuditingCellNode[] {
+    return this.asEnterpriseWorkbook().traceDependents(row, col, sheetId);
+  }
+
+  override evaluateFormulaSteps(row: number, col: number, sheetId?: string): string[] {
+    return this.asEnterpriseWorkbook().evaluateFormulaSteps(row, col, sheetId);
+  }
+
+  override addWatchCell(sheetId: string, row: number, col: number): string {
+    return this.asEnterpriseWorkbook().addWatchCell(sheetId, row, col);
+  }
+
+  override removeWatchCell(watchId: string): boolean {
+    return this.asEnterpriseWorkbook().removeWatchCell(watchId);
+  }
+
+  override getWatchWindowSnapshot(): ISheetWatchSnapshotItem[] {
+    return this.asEnterpriseWorkbook().getWatchWindowSnapshot();
+  }
+
+  override goalSeek(options: ISheetGoalSeekOptions): ISheetGoalSeekResult {
+    return this.asEnterpriseWorkbook().goalSeek(options);
+  }
+
+  override computeWhatIfDataTable(options: IWhatIfDataTableOptions): IWhatIfDataTableResult {
+    return this.asEnterpriseWorkbook().computeWhatIfDataTable(options);
+  }
+
+  override saveScenario(scenario: ISheetWhatIfScenario): ISheetWhatIfScenario {
+    return this.asEnterpriseWorkbook().saveScenario(scenario);
+  }
+
+  override applyScenario(scenarioId: string): boolean {
+    return this.asEnterpriseWorkbook().applyScenario(scenarioId);
+  }
+
+  override getScenarios(sheetId?: string): ISheetWhatIfScenario[] {
+    return this.asEnterpriseWorkbook().getScenarios(sheetId);
+  }
+
+  override setWorkbookStructureLocked(locked: boolean): boolean {
+    return this.asEnterpriseWorkbook().setWorkbookStructureLocked(locked);
+  }
+
+  override isWorkbookStructureLocked(): boolean {
+    return this.asEnterpriseWorkbook().isWorkbookStructureLocked();
+  }
+
+  override setCellNote(
+    sheetId: string,
+    row: number,
+    col: number,
+    noteText: string | null
+  ): boolean {
+    return this.asEnterpriseWorkbook().setCellNote(sheetId, row, col, noteText);
+  }
+
+  override getCellNote(sheetId: string, row: number, col: number): string | undefined {
+    return this.asEnterpriseWorkbook().getCellNote(sheetId, row, col);
+  }
+
+  override getCellNotes(sheetId?: string): ISheetCellNote[] {
+    return this.asEnterpriseWorkbook().getCellNotes(sheetId);
+  }
+
+  override exportXlsx(
+    data?: Record<string, unknown>,
+    options?: { target?: SheetIoTarget; signal?: AbortSignal }
+  ): Promise<Uint8Array> {
+    return this.asEnterpriseWorkbook().exportXlsx(data, options);
+  }
+
+  override exportLegacyXls(
+    data?: Record<string, unknown>,
+    options?: { target?: SheetIoTarget }
+  ): Promise<Uint8Array> {
+    return this.asEnterpriseWorkbook().exportLegacyXls(data, options);
+  }
+
+  override importLegacyXls(bytesOrFile: Uint8Array | File): Promise<IWorkbookData> {
+    return this.asEnterpriseWorkbook().importLegacyXls(bytesOrFile);
+  }
+
+  override exportToXlsb(): Uint8Array {
+    return this.asEnterpriseWorkbook().exportToXlsb();
+  }
+
+  override importFromXlsb(bytes: Uint8Array, workbookName?: string): IWorkbookData {
+    return this.asEnterpriseWorkbook().importFromXlsb(bytes, workbookName);
+  }
+
+  override exportCsv(
+    data?: Record<string, unknown>,
+    options?: { target?: SheetIoTarget }
+  ): Promise<string> {
+    return this.asEnterpriseWorkbook().exportCsv(data, options);
+  }
+
+  override exportPrintHtml(
+    data?: Record<string, unknown>,
+    printConfig?: Partial<ISheetPrintConfig>,
+    options?: { target?: SheetIoTarget }
+  ): Promise<string> {
+    return this.asEnterpriseWorkbook().exportPrintHtml(data, printConfig, options);
+  }
+
+  override exportPdf(
+    data?: Record<string, unknown>,
+    printConfig?: Partial<ISheetPrintConfig>,
+    options?: { target?: SheetIoTarget }
+  ): Promise<Uint8Array> {
+    return this.asEnterpriseWorkbook().exportPdf(data, printConfig, options);
+  }
+
+  override exportDocx(
+    data?: Record<string, unknown>,
+    sheetId?: string,
+    options?: { target?: SheetIoTarget }
+  ): Promise<Uint8Array> {
+    return this.asEnterpriseWorkbook().exportDocx(data, sheetId, options);
+  }
+
+  override exportSheetDocx(
+    data?: Record<string, unknown>,
+    sheetId?: string,
+    options?: { target?: SheetIoTarget }
+  ): Promise<Uint8Array> {
+    return this.asEnterpriseWorkbook().exportSheetDocx(data, sheetId, options);
+  }
+
+  override importFile(
+    file: File,
+    options?: { target?: SheetIoTarget; signal?: AbortSignal }
+  ): Promise<Partial<IWorkbookData>> {
+    return this.asEnterpriseWorkbook().importFile(file, options);
+  }
+
+  override importFileWithReport(
+    file: File,
+    options?: { target?: SheetIoTarget; signal?: AbortSignal }
+  ): Promise<ISheetImportOutcomeReport> {
+    return this.asEnterpriseWorkbook().importFileWithReport(file, options);
+  }
+
+  override importWorkbookData(
+    workbookData: Partial<IWorkbookData>,
+    metadata?: ISheetTemplateMetadata
+  ): boolean {
+    return this.asEnterpriseWorkbook().importWorkbookData(workbookData, metadata);
+  }
+
+  override exportReportPackage(): string {
+    return this.asEnterpriseWorkbook().exportReportPackage();
+  }
+
+  override importReportPackage(json: string | Record<string, unknown>): ISheetReportPackage {
+    return this.asEnterpriseWorkbook().importReportPackage(json);
+  }
+
+  override exportXmlReportTemplate(): string {
+    return this.asEnterpriseWorkbook().exportXmlReportTemplate();
+  }
+
+  override importXmlReportTemplate(xml: string, defaultName?: string): IXmlReportImportResult {
+    return this.asEnterpriseWorkbook().importXmlReportTemplate(xml, defaultName);
+  }
+
+  override getIoCapabilities(): ISheetIoCapabilities {
+    return this.asEnterpriseWorkbook().getIoCapabilities();
+  }
+
+  override getLoopBlocks(): ISheetLoopBlockConfig[] {
+    return this.asEnterpriseWorkbook().getLoopBlocks();
+  }
+
+  override addOrUpdateLoopBlock(block: ISheetLoopBlockConfig): void {
+    this.asEnterpriseWorkbook().addOrUpdateLoopBlock(block);
+  }
+
+  override removeLoopBlock(blockId: string): void {
+    this.asEnterpriseWorkbook().removeLoopBlock(blockId);
+  }
+
+  override saveVersion(label?: string, author?: string): ISheetVersionSnapshot {
+    return this.asEnterpriseWorkbook().saveVersion(label, author);
+  }
+
+  override getVersions(): ISheetVersionSnapshot[] {
+    return this.asEnterpriseWorkbook().getVersions();
+  }
+
+  override restoreVersion(versionId: string): boolean {
+    return this.asEnterpriseWorkbook().restoreVersion(versionId);
+  }
+
+  override validateFillForm(): ISheetFillValidationResult {
+    return this.asEnterpriseWorkbook().validateFillForm();
+  }
+
+  override validateFillFormAsync(): Promise<ISheetFillValidationResult> {
+    return this.asEnterpriseWorkbook().validateFillFormAsync();
+  }
+
+  override getFillFormValues(): ISheetFillSubmitPayload {
+    return this.asEnterpriseWorkbook().getFillFormValues();
+  }
+
+  override submitFillForm(): Promise<{
+    valid: boolean;
+    submitted: boolean;
+    blockedByHook?: boolean;
+    message?: string;
+    result: ISheetFillValidationResult;
+  }> {
+    return this.asEnterpriseWorkbook().submitFillForm();
+  }
+
+  override getFillChangeset(): ISheetFillChangeset {
+    return this.asEnterpriseWorkbook().getFillChangeset();
+  }
+
+  override insertFillRow(afterRowIndex?: number, sheetId?: string): boolean {
+    return this.asEnterpriseWorkbook().insertFillRow(afterRowIndex, sheetId);
+  }
+
+  override deleteFillRow(rowIndex?: number, sheetId?: string): boolean {
+    return this.asEnterpriseWorkbook().deleteFillRow(rowIndex, sheetId);
+  }
+
+  override importExcelToFill(
+    bytes: Uint8Array,
+    options?: IImportExcelToFillOptions
+  ): Promise<IImportExcelToFillResult> {
+    return this.asEnterpriseWorkbook().importExcelToFill(bytes, options);
+  }
+
+  override toggleGroupCollapse(collapsed: boolean, subUnitId?: string): boolean {
+    return this.asEnterpriseWorkbook().toggleGroupCollapse(collapsed, subUnitId);
+  }
+
+  override toggleTreeNode(rowIndex: number, sheetId?: string, collapsed?: boolean): boolean {
+    return this.asEnterpriseWorkbook().toggleTreeNode(rowIndex, sheetId, collapsed);
+  }
+
+  override setQueryParamFields(fields: ISheetQueryParamField[]): boolean {
+    return this.asEnterpriseWorkbook().setQueryParamFields(fields);
+  }
+
+  override getQueryParamFields(): ISheetQueryParamField[] {
+    return this.asEnterpriseWorkbook().getQueryParamFields();
+  }
+
+  override applyQueryParamsAndFill(
+    datasets: Record<string, unknown>,
+    queryValues?: Record<string, unknown>,
+    subUnitId?: string
+  ): boolean {
+    return this.asEnterpriseWorkbook().applyQueryParamsAndFill(datasets, queryValues, subUnitId);
+  }
+
+  override setDrillLinks(links: ISheetDrillLink[]): void {
+    this.asEnterpriseWorkbook().setDrillLinks(links);
+  }
+
+  override getDrillLinks(): ISheetDrillLink[] {
+    return this.asEnterpriseWorkbook().getDrillLinks();
+  }
+
+  override resolveDrillLink(
+    linkOrId: string | ISheetDrillLink,
+    rowContext?: Record<string, unknown>,
+    cellValue?: unknown
+  ): ISheetResolvedDrillLink | undefined {
+    return this.asEnterpriseWorkbook().resolveDrillLink(linkOrId, rowContext, cellValue);
+  }
+
+  override generateMockDataset(rowCount?: number): Record<string, unknown> {
+    return this.asEnterpriseWorkbook().generateMockDataset(rowCount);
+  }
+
+  override setConditionProperties(rules: ISheetConditionPropertyRule[]): boolean {
+    return this.asEnterpriseWorkbook().setConditionProperties(rules);
+  }
+
+  override getConditionProperties(): ISheetConditionPropertyRule[] {
+    return this.asEnterpriseWorkbook().getConditionProperties();
+  }
+
+  override applyConditionProperties(
+    rules?: ISheetConditionPropertyRule[],
+    sheetId?: string
+  ): boolean {
+    return this.asEnterpriseWorkbook().applyConditionProperties(rules, sheetId);
+  }
+
+  override setCustomGroupBuckets(bucketsByKey: Record<string, ISheetCustomGroupBucket[]>): void {
+    this.asEnterpriseWorkbook().setCustomGroupBuckets(bucketsByKey);
+  }
+
+  override getCustomGroupBuckets(): Record<string, ISheetCustomGroupBucket[]> {
+    return this.asEnterpriseWorkbook().getCustomGroupBuckets();
+  }
+
+  override saveToHost(): Promise<boolean> {
+    return this.asEnterpriseWorkbook().saveToHost();
+  }
 }
 
 FWorkbook.extend(FWorkbookProMixin);
@@ -591,6 +1298,14 @@ export interface IFWorksheetProMixin {
   getAllSubSparkline(): Map<string, FSparklineGroup> | undefined;
   getSparklineByCell(row: number, col: number): FSparkline | undefined;
   getSparklineGroupByCell(row: number, col: number): FSparklineGroup | undefined;
+
+  // Independent Filter Views (6)
+  createFilterView(options: ICreateSheetFilterViewOptions): FSheetFilterView;
+  getFilterView(viewId: string): FSheetFilterView | null;
+  getFilterViews(): FSheetFilterView[];
+  getActiveFilterView(): FSheetFilterView | null;
+  setActiveFilterView(viewId: string | null): boolean;
+  deleteFilterView(viewId: string): boolean;
 }
 
 export class FWorksheetProMixin extends FWorksheet implements IFWorksheetProMixin {
@@ -1305,6 +2020,146 @@ export class FWorksheetProMixin extends FWorksheet implements IFWorksheetProMixi
     );
     return hit ? new FSparklineGroup(host, hit) : undefined;
   }
+
+  // --- Independent Filter Views ---
+
+  private _computeDefaultFilterViewRangeA1(): string {
+    const activeSelection = this.getActiveRange();
+    if (activeSelection) {
+      const selRange = activeSelection.getRange();
+      if (selRange.endRow > selRange.startRow || selRange.endColumn > selRange.startColumn) {
+        return normalizeFilterViewRangeA1(selRange);
+      }
+    }
+    const cellData = this._worksheet.getConfig().cellData ?? {};
+    const rows = Object.keys(cellData)
+      .map(Number)
+      .filter((n) => Number.isFinite(n))
+      .sort((a, b) => a - b);
+    if (rows.length > 0) {
+      let minCol = Number.POSITIVE_INFINITY;
+      let maxCol = 0;
+      for (const r of rows) {
+        for (const cKey of Object.keys(cellData[r] ?? {})) {
+          const c = Number(cKey);
+          if (Number.isFinite(c)) {
+            minCol = Math.min(minCol, c);
+            maxCol = Math.max(maxCol, c);
+          }
+        }
+      }
+      if (Number.isFinite(minCol)) {
+        return normalizeFilterViewRangeA1({
+          startRow: rows[0],
+          endRow: rows[rows.length - 1],
+          startColumn: minCol,
+          endColumn: maxCol,
+        });
+      }
+    }
+    return 'A1:D20';
+  }
+
+  override createFilterView(options: ICreateSheetFilterViewOptions): FSheetFilterView {
+    const rawName = String(options?.name ?? '').trim();
+    if (!rawName) {
+      throw new Error('Filter view name is required.');
+    }
+    const host = this._getProHost();
+    const sheetId = this.getSheetId();
+    const viewId = options.id?.trim() || `fv_${generateRandomId(8)}`;
+    const rangeA1 = options.range
+      ? normalizeFilterViewRangeA1(options.range)
+      : this._computeDefaultFilterViewRangeA1();
+
+    const viewModel: ISheetFilterView = {
+      id: viewId,
+      name: rawName,
+      sheetId,
+      range: rangeA1,
+      criteriaByCol: options.criteriaByCol ? Tools.deepClone(options.criteriaByCol) : {},
+      ...(options.sortSpec ? { sortSpec: Tools.deepClone(options.sortSpec) } : {}),
+      ...(options.createdBy ? { createdBy: options.createdBy } : {}),
+      isActive: Boolean(options.activate),
+    };
+
+    this._commandService.syncExecuteCommand(SaveSheetFilterViewCommand.id, {
+      unitId: this._workbook.getUnitId(),
+      view: viewModel,
+    });
+
+    if (options.activate) {
+      this._commandService.syncExecuteCommand(ApplySheetFilterViewCommand.id, {
+        unitId: this._workbook.getUnitId(),
+        sheetId,
+        viewId,
+      });
+    }
+
+    const saved =
+      collectWorkbookFilterViewsWithResourceFallback(host, sheetId).find((v) => v.id === viewId) ??
+      viewModel;
+    return new FSheetFilterView(host, saved);
+  }
+
+  override getFilterView(viewId: string): FSheetFilterView | null {
+    if (!viewId) return null;
+    const host = this._getProHost();
+    const hit = collectWorkbookFilterViewsWithResourceFallback(host, this.getSheetId()).find(
+      (v) => v.id === viewId
+    );
+    return hit ? new FSheetFilterView(host, hit) : null;
+  }
+
+  override getFilterViews(): FSheetFilterView[] {
+    const host = this._getProHost();
+    return collectWorkbookFilterViewsWithResourceFallback(host, this.getSheetId()).map(
+      (v) => new FSheetFilterView(host, v)
+    );
+  }
+
+  override getActiveFilterView(): FSheetFilterView | null {
+    const host = this._getProHost();
+    const sheetId = this.getSheetId();
+    const activeId = resolveSheetActiveFilterViewId(host, sheetId);
+    if (!activeId) return null;
+    return this.getFilterView(activeId);
+  }
+
+  override setActiveFilterView(viewId: string | null): boolean {
+    const host = this._getProHost();
+    const sheetId = this.getSheetId();
+    if (viewId !== null) {
+      const target = collectWorkbookFilterViewsWithResourceFallback(host, sheetId).find(
+        (v) => v.id === viewId
+      );
+      if (!target) return false;
+    } else {
+      ensureFilterViewsHydratedOnService_safe(host);
+    }
+    return this._commandService.syncExecuteCommand(ApplySheetFilterViewCommand.id, {
+      unitId: this._workbook.getUnitId(),
+      sheetId,
+      viewId,
+    });
+  }
+
+  override deleteFilterView(viewId: string): boolean {
+    if (!viewId) return false;
+    const host = this._getProHost();
+    const hit = collectWorkbookFilterViewsWithResourceFallback(host, this.getSheetId()).find(
+      (v) => v.id === viewId
+    );
+    if (!hit) return false;
+    return this._commandService.syncExecuteCommand(RemoveSheetFilterViewCommand.id, {
+      unitId: this._workbook.getUnitId(),
+      viewId,
+    });
+  }
+}
+
+function ensureFilterViewsHydratedOnService_safe(host: IFSheetFacadeHost): void {
+  collectWorkbookFilterViewsWithResourceFallback(host);
 }
 
 FWorksheet.extend(FWorksheetProMixin);
@@ -1340,6 +2195,12 @@ export interface IFFormulaProMixin {
   buildReference(options: IBuildFormulaReferenceOptions): string;
   upsertExternalReference(options: IUpsertHostExternalReferenceParams): boolean;
   removeExternalReference(options: IRemoveHostExternalReferenceParams): boolean;
+  moveFormulaRefOffset(
+    formulaString: string,
+    refOffsetX: number,
+    refOffsetY: number,
+    ignoreAbsolute?: boolean
+  ): string;
 }
 
 export class FFormulaProMixin extends FFormula implements IFFormulaProMixin {
@@ -1368,6 +2229,15 @@ export class FFormulaProMixin extends FFormula implements IFFormulaProMixin {
 
   override removeExternalReference(options: IRemoveHostExternalReferenceParams): boolean {
     return removeHostExternalReference(options, this._findWorkbookSnapshot(options?.unitId));
+  }
+
+  override moveFormulaRefOffset(
+    formulaString: string,
+    refOffsetX: number,
+    refOffsetY: number,
+    ignoreAbsolute = false
+  ): string {
+    return moveFormulaRefOffset(formulaString, refOffsetX, refOffsetY, ignoreAbsolute);
   }
 }
 

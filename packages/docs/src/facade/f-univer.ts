@@ -205,6 +205,7 @@ export interface IFUniverDocsExtMixin {
   getRevisions(): IDocTrackRevision[];
   auditContractRisks(): Promise<IDocAiRiskFinding[]>;
   draftClauseByAi(prompt: string): Promise<string>;
+  asEnterpriseDoc(docOrUnitId?: { getId(): string } | FEnterpriseDoc | string): FEnterpriseDoc | null;
 }
 
 export class FUniverDocsExtMixin extends FUniver implements IFUniverDocsExtMixin {
@@ -262,6 +263,19 @@ export class FUniverDocsExtMixin extends FUniver implements IFUniverDocsExtMixin
     );
     if (!model) return null;
     return this._injector.createInstance(FEnterpriseDoc, model);
+  }
+
+  override asEnterpriseDoc(
+    docOrUnitId?: { getId(): string } | FEnterpriseDoc | string
+  ): FEnterpriseDoc | null {
+    if (!docOrUnitId) {
+      return this.getActiveEnterpriseDoc();
+    }
+    if (docOrUnitId instanceof FEnterpriseDoc) {
+      return docOrUnitId;
+    }
+    const unitId = typeof docOrUnitId === 'string' ? docOrUnitId : docOrUnitId.getId();
+    return this.getEnterpriseDoc(unitId);
   }
 
   override setDocIoAdapter(adapter: IDocIoAdapter): void {

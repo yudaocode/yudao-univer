@@ -1,7 +1,6 @@
 import {
   DocumentBlockRangeType,
   BooleanNumber,
-  CustomRangeType,
   DataStreamTreeTokenType,
   DocumentFlavor,
   type DocumentDataModel,
@@ -11,8 +10,6 @@ import {
   type IDocumentBody,
   type IDocumentData,
   Injector,
-  type IObjectPermissionBatchResult,
-  type IObjectPermissionChange,
   type ITable,
   type ITableCellMargin,
   type ITableRowSize,
@@ -31,19 +28,15 @@ import { DocSelectionManagerService } from '@univerjs/docs';
 import {
   AddDocCommentCommand,
   applyTextStyleToBodySpan,
-  canRoleEditSdtControl,
   DeleteDocColumnGroupCommand,
   DeleteDocTableColumnCommand,
   DeleteDocTableRowCommand,
   type DocCalloutPreset,
   type DocEmbeddedChartType,
   type DocEmbeddedShapeKind,
-  type DocWorkMode,
   evaluateLiveDocFormula,
   getColumnGroupConfigFromSnapshot,
-  getDocAreasFromSnapshot,
   getDocTableCellProperties,
-  getDocTitleEntriesFromSnapshot,
   type IDocCalloutBlock,
   type IDocColumnGroupConfig,
   type IDocColumnGroupOptions,
@@ -55,16 +48,13 @@ import {
   type IDocInsertQuoteSpec,
   type IDocLatexFormulaSpec,
   type IDocQuoteBlock,
-  IDocSdtService,
   type IDocTableSummary,
   InsertDocTableColumnCommand,
   InsertDocTableRowCommand,
-  isOffsetReadonlyByArea,
   listDocCallouts,
   listDocCodeBlocks,
   listDocCommentsFromSnapshot,
   listDocQuotes,
-  listDocSdtControls,
   listDocTables,
   listLiveDocCharts,
   listLiveDocShapes,
@@ -79,12 +69,8 @@ import {
   renderDocChartSvg,
   renderDocChartToSvgDataUri,
   renderLatexToSvg,
-  SetDocActiveRoleCommand,
-  SetDocAreaPropertiesCommand,
-  SetDocModeCommand,
   SetDocTableCellFormulaCommand,
   SetDocTableRepeatHeaderCommand,
-  SetDocTitlePropertiesCommand,
   SortDocTableCommand,
   spliceDocumentBodySpan,
   spliceMultiParagraphBodySpan,
@@ -94,7 +80,6 @@ import {
   UpdateDocColumnGroupCommand,
   UpdateDocLatexFormulaCommand,
   UpdateDocQuoteCommand,
-  UpdateDocSdtPropertiesCommand,
   UpdateDocShapeCommand,
 } from '@yudaocode/univer-docs';
 import {
@@ -109,8 +94,23 @@ import {
   DocsTableRowInsertPosition,
   DocsTableSelectionKind,
   DocsTableSortDirection,
+  ShapeArrowSizeEnum,
+  ShapeArrowTypeEnum,
   ShapeTypeEnum,
 } from './f-doc-enums';
+import type {
+  IDocConnectorArrowSpec,
+  IDocConnectorData,
+  IDocConnectorEndpointBinding,
+  IDocConnectorPoint,
+  IDocShapeAdjustHandle,
+  IDocShapeConnectionSite,
+} from '../types/doc-sdt';
+import {
+  FDocumentObjectPermission,
+  FDocumentPermission,
+  isDocObjectLockedForEdit,
+} from './f-doc-permission';
 import {
   addColumnToGroupInSnapshot,
   applyBorderOptionsToCellRangeInSnapshot,
@@ -183,23 +183,6 @@ import {
 
 export { DocsColumnUnsupportedDocumentFlavorError };
 
-const lastEditableModeByDocModel = new WeakMap<DocumentDataModel, DocWorkMode>();
-const fallbackObjectLockByDocModel = new WeakMap<
-  DocumentDataModel,
-  Map<string, { readOnly: boolean; editableRoles?: string[] }>
->();
-
-function getFallbackObjectLockMap(
-  docModel: DocumentDataModel
-): Map<string, { readOnly: boolean; editableRoles?: string[] }> {
-  let map = fallbackObjectLockByDocModel.get(docModel);
-  if (!map) {
-    map = new Map();
-    fallbackObjectLockByDocModel.set(docModel, map);
-  }
-  return map;
-}
-
 // ============================================================================
 // 1. FDocumentCallout
 // ============================================================================
@@ -211,6 +194,15 @@ export class FDocumentCallout {
     private readonly _commandService: ICommandService,
     private readonly _injector?: Injector
   ) {}
+
+  private _isReadOnlyLocked(): boolean {
+    return isDocObjectLockedForEdit(
+      this._docModel,
+      this._commandService,
+      this._injector,
+      this._id
+    );
+  }
 
   private _resolveLegacy(): IDocCalloutBlock | undefined {
     return listDocCallouts(this._docModel.getSnapshot()).find((c) => c.id === this._id);
@@ -315,6 +307,7 @@ export class FDocumentCallout {
   }
 
   updateConfig(config: Partial<IDocsCalloutConfig>): boolean {
+    if (this._isReadOnlyLocked()) return false;
     const { ok } = commitFacadeSnapshotMutation(
       this._docModel,
       this._commandService,
@@ -353,6 +346,7 @@ export class FDocumentCallout {
   }
 
   resetTextColor(): boolean {
+    if (this._isReadOnlyLocked()) return false;
     const { ok } = commitFacadeSnapshotMutation(
       this._docModel,
       this._commandService,
@@ -366,6 +360,7 @@ export class FDocumentCallout {
   }
 
   unwrap(): boolean {
+    if (this._isReadOnlyLocked()) return false;
     const { ok } = commitFacadeSnapshotMutation(
       this._docModel,
       this._commandService,
@@ -379,6 +374,7 @@ export class FDocumentCallout {
   }
 
   remove(): boolean {
+    if (this._isReadOnlyLocked()) return false;
     const ent = this._resolveEntity();
     if (ent?.isNativeBlockRange) {
       const { ok } = commitFacadeSnapshotMutation(
@@ -400,6 +396,7 @@ export class FDocumentCallout {
   }
 
   update(patch: Partial<IDocInsertCalloutSpec>): boolean {
+    if (this._isReadOnlyLocked()) return false;
     const ent = this._resolveEntity();
     if (ent?.isNativeBlockRange) {
       return this.updateConfig({
@@ -417,6 +414,7 @@ export class FDocumentCallout {
   }
 
   delete(): boolean {
+    if (this._isReadOnlyLocked()) return false;
     const ent = this._resolveEntity();
     if (ent?.isNativeBlockRange) {
       return this.remove();
@@ -439,6 +437,15 @@ export class FDocumentQuote {
     private readonly _commandService: ICommandService,
     private readonly _injector?: Injector
   ) {}
+
+  private _isReadOnlyLocked(): boolean {
+    return isDocObjectLockedForEdit(
+      this._docModel,
+      this._commandService,
+      this._injector,
+      this._id
+    );
+  }
 
   private _resolveLegacy(): IDocQuoteBlock | undefined {
     return listDocQuotes(this._docModel.getSnapshot()).find((q) => q.id === this._id);
@@ -506,6 +513,7 @@ export class FDocumentQuote {
   }
 
   setStyle(style: Partial<IDocsQuoteStyle>): boolean {
+    if (this._isReadOnlyLocked()) return false;
     const { ok } = commitFacadeSnapshotMutation(
       this._docModel,
       this._commandService,
@@ -527,6 +535,7 @@ export class FDocumentQuote {
   }
 
   unwrap(): boolean {
+    if (this._isReadOnlyLocked()) return false;
     const { ok } = commitFacadeSnapshotMutation(
       this._docModel,
       this._commandService,
@@ -540,6 +549,7 @@ export class FDocumentQuote {
   }
 
   remove(): boolean {
+    if (this._isReadOnlyLocked()) return false;
     const ent = this._resolveEntity();
     if (ent?.isNativeBlockRange) {
       const { ok } = commitFacadeSnapshotMutation(
@@ -557,6 +567,7 @@ export class FDocumentQuote {
   }
 
   update(patch: Partial<IDocInsertQuoteSpec>): boolean {
+    if (this._isReadOnlyLocked()) return false;
     const ent = this._resolveEntity();
     if (ent?.isNativeBlockRange && patch.borderColor) {
       return this.setLineColor(patch.borderColor);
@@ -569,6 +580,7 @@ export class FDocumentQuote {
   }
 
   delete(): boolean {
+    if (this._isReadOnlyLocked()) return false;
     const ent = this._resolveEntity();
     if (ent?.isNativeBlockRange) {
       return this.remove();
@@ -599,6 +611,15 @@ export class FDocumentCode {
     private readonly _commandService: ICommandService,
     private readonly _injector?: Injector
   ) {}
+
+  private _isReadOnlyLocked(): boolean {
+    return isDocObjectLockedForEdit(
+      this._docModel,
+      this._commandService,
+      this._injector,
+      this._id
+    );
+  }
 
   private _resolveLegacy(): IDocEmbeddedCodeBlockEntry | undefined {
     return listDocCodeBlocks(this._docModel.getSnapshot()).find((cb) => cb.id === this._id);
@@ -669,6 +690,7 @@ export class FDocumentCode {
   }
 
   updateConfig(options: IDocsCodeUpdateFacadeOptions): boolean {
+    if (this._isReadOnlyLocked()) return false;
     const patch: Partial<IDocsCodeConfig> = {
       ...(options.config ?? {}),
       ...(options.language !== undefined ? { language: options.language } : {}),
@@ -689,6 +711,7 @@ export class FDocumentCode {
   }
 
   unwrap(): boolean {
+    if (this._isReadOnlyLocked()) return false;
     const { ok } = commitFacadeSnapshotMutation(
       this._docModel,
       this._commandService,
@@ -702,6 +725,7 @@ export class FDocumentCode {
   }
 
   remove(): boolean {
+    if (this._isReadOnlyLocked()) return false;
     const ent = this._resolveEntity();
     if (ent?.isNativeBlockRange) {
       const { ok } = commitFacadeSnapshotMutation(
@@ -719,6 +743,7 @@ export class FDocumentCode {
   }
 
   update(patch: { language?: string; code?: string }): boolean {
+    if (this._isReadOnlyLocked()) return false;
     const ent = this._resolveEntity();
     if (ent?.isNativeBlockRange && patch.code === undefined && patch.language !== undefined) {
       return this.updateConfig({ language: patch.language });
@@ -732,6 +757,7 @@ export class FDocumentCode {
   }
 
   delete(): boolean {
+    if (this._isReadOnlyLocked()) return false;
     const ent = this._resolveEntity();
     if (ent?.isNativeBlockRange) {
       return this.remove();
@@ -1688,6 +1714,7 @@ export class FDocumentTableCell {
   }
 
   setFormula(expr: string): boolean {
+    if (this._table._isReadOnlyLocked()) return false;
     const targetTable = this._table.getId() || this._table.getTableIndex();
     return this._commandService.syncExecuteCommand(SetDocTableCellFormulaCommand.id, {
       unitId: this._docModel.getUnitId(),
@@ -1708,6 +1735,12 @@ export class FDocumentTable {
     private readonly _injector?: Injector,
     private readonly _segmentId = ''
   ) {}
+
+  /** @internal */
+  _isReadOnlyLocked(): boolean {
+    const id = this.getId();
+    return isDocObjectLockedForEdit(this._docModel, this._commandService, this._injector, id);
+  }
 
   private _resolveSegmentTable(): {
     index: number;
@@ -2011,6 +2044,7 @@ export class FDocumentTable {
   }
 
   setCellText(row: number, column: number, text: string): boolean {
+    if (this._isReadOnlyLocked()) return false;
     const resolved = this._resolveSegmentTable();
     const cellSpan = resolved?.parsedRows[row]?.cells[column];
     if (!resolved || !cellSpan) return false;
@@ -2053,6 +2087,7 @@ export class FDocumentTable {
   }
 
   insertRowsBefore(row: number, count: number): boolean {
+    if (this._isReadOnlyLocked()) return false;
     const cnt = Math.floor(count);
     const rc = this.getRowCount();
     if (cnt < 1 || row < 0 || row >= rc) return false;
@@ -2075,6 +2110,7 @@ export class FDocumentTable {
   }
 
   insertRowsAfter(row: number, count: number): boolean {
+    if (this._isReadOnlyLocked()) return false;
     const cnt = Math.floor(count);
     const rc = this.getRowCount();
     if (cnt < 1 || row < 0 || row >= rc) return false;
@@ -2097,6 +2133,7 @@ export class FDocumentTable {
   }
 
   insertRow(atRow?: number, position?: 'above' | 'below'): boolean {
+    if (this._isReadOnlyLocked()) return false;
     const resolved = this._resolveSegmentTable();
     if (!resolved) return false;
     const rowCount = resolved.parsedRows.length;
@@ -2131,6 +2168,7 @@ export class FDocumentTable {
   }
 
   deleteRow(row: number): boolean {
+    if (this._isReadOnlyLocked()) return false;
     const resolved = this._resolveSegmentTable();
     if (!resolved) return false;
     if (!this._segmentId) {
@@ -2144,6 +2182,7 @@ export class FDocumentTable {
   }
 
   deleteRows(startRow: number, count = 1): boolean {
+    if (this._isReadOnlyLocked()) return false;
     const cnt = Math.floor(count);
     const rc = this.getRowCount();
     if (cnt < 1 || startRow < 0 || startRow + cnt > rc) return false;
@@ -2183,6 +2222,7 @@ export class FDocumentTable {
   }
 
   insertColumnsBefore(column: number, count: number): boolean {
+    if (this._isReadOnlyLocked()) return false;
     const cnt = Math.floor(count);
     const cc = this.getColumnCount();
     if (cnt < 1 || column < 0 || column >= cc) return false;
@@ -2205,6 +2245,7 @@ export class FDocumentTable {
   }
 
   insertColumnsAfter(column: number, count: number): boolean {
+    if (this._isReadOnlyLocked()) return false;
     const cnt = Math.floor(count);
     const cc = this.getColumnCount();
     if (cnt < 1 || column < 0 || column >= cc) return false;
@@ -2227,6 +2268,7 @@ export class FDocumentTable {
   }
 
   insertColumn(atCol?: number, position?: 'left' | 'right'): boolean {
+    if (this._isReadOnlyLocked()) return false;
     const resolved = this._resolveSegmentTable();
     if (!resolved) return false;
     const colCount = resolved.parsedRows[0]?.cells.length ?? 0;
@@ -2261,6 +2303,7 @@ export class FDocumentTable {
   }
 
   deleteColumn(col: number): boolean {
+    if (this._isReadOnlyLocked()) return false;
     const resolved = this._resolveSegmentTable();
     if (!resolved) return false;
     if (!this._segmentId) {
@@ -2274,6 +2317,7 @@ export class FDocumentTable {
   }
 
   deleteColumns(startColumn: number, count = 1): boolean {
+    if (this._isReadOnlyLocked()) return false;
     const cnt = Math.floor(count);
     const cc = this.getColumnCount();
     if (cnt < 1 || startColumn < 0 || startColumn + cnt > cc) return false;
@@ -2299,6 +2343,7 @@ export class FDocumentTable {
   }
 
   deleteTable(): boolean {
+    if (this._isReadOnlyLocked()) return false;
     const tableId = this.getId();
     const { ok } = commitFacadeSnapshotMutation(
       this._docModel,
@@ -2329,6 +2374,7 @@ export class FDocumentTable {
     targetRow: number,
     position: DocsTableRowInsertPosition | 'above' | 'below' = DocsTableRowInsertPosition.Above
   ): boolean {
+    if (this._isReadOnlyLocked()) return false;
     const tableId = this.getId();
     const { ok } = commitFacadeSnapshotMutation(
       this._docModel,
@@ -2364,6 +2410,7 @@ export class FDocumentTable {
     targetColumn: number,
     position: DocsTableColumnInsertPosition | 'left' | 'right' = DocsTableColumnInsertPosition.Left
   ): boolean {
+    if (this._isReadOnlyLocked()) return false;
     const tableId = this.getId();
     const { ok } = commitFacadeSnapshotMutation(
       this._docModel,
@@ -2386,6 +2433,7 @@ export class FDocumentTable {
   }
 
   moveTableBy(deltaX: number, deltaY: number): boolean {
+    if (this._isReadOnlyLocked()) return false;
     if (!Number.isFinite(deltaX) || !Number.isFinite(deltaY)) return false;
     const tableId = this.getId();
     const { ok } = commitFacadeSnapshotMutation(
@@ -2418,6 +2466,7 @@ export class FDocumentTable {
   }
 
   moveTableToOffset(offset: number): boolean {
+    if (this._isReadOnlyLocked()) return false;
     if (!Number.isFinite(offset) || offset < 0) return false;
     const tableId = this.getId();
     const { ok } = commitFacadeSnapshotMutation(
@@ -2440,6 +2489,7 @@ export class FDocumentTable {
   // ---- Merge / Unmerge ----
 
   mergeCells(range: IDocsTableCellRange): boolean {
+    if (this._isReadOnlyLocked()) return false;
     if (!range) return false;
     const tableId = this.getId();
     const { ok } = commitFacadeSnapshotMutation(
@@ -2468,6 +2518,7 @@ export class FDocumentTable {
   }
 
   unmergeCells(range: IDocsTableCellRange): boolean {
+    if (this._isReadOnlyLocked()) return false;
     if (!range) return false;
     const tableId = this.getId();
     const { ok } = commitFacadeSnapshotMutation(
@@ -2490,6 +2541,7 @@ export class FDocumentTable {
   // ---- Sizing, Distribution, Header Rows, Title Row, Column Types ----
 
   distributeColumns(startColumn = 0, count?: number): boolean {
+    if (this._isReadOnlyLocked()) return false;
     const resolved = this._resolveSegmentTable();
     if (!resolved) return false;
     const totalCols = this.getColumnCount();
@@ -2537,6 +2589,7 @@ export class FDocumentTable {
   }
 
   distributeRows(startRow = 0, count?: number): boolean {
+    if (this._isReadOnlyLocked()) return false;
     const resolved = this._resolveSegmentTable();
     if (!resolved) return false;
     const totalRows = this.getRowCount();
@@ -2593,6 +2646,7 @@ export class FDocumentTable {
     height: number,
     hRule: TableRowHeightRule = TableRowHeightRule.AT_LEAST
   ): boolean {
+    if (this._isReadOnlyLocked()) return false;
     if (!Number.isFinite(height) || height <= 0) return false;
     const rc = this.getRowCount();
     if (row < 0 || row >= rc) return false;
@@ -2622,6 +2676,7 @@ export class FDocumentTable {
   }
 
   setColumnWidth(column: number, width: number): boolean {
+    if (this._isReadOnlyLocked()) return false;
     if (!Number.isFinite(width) || width <= 0) return false;
     const cc = this.getColumnCount();
     if (column < 0 || column >= cc) return false;
@@ -2659,6 +2714,7 @@ export class FDocumentTable {
   }
 
   setColumnType(column: number, config: IDocsTableColumnTypeConfig): boolean {
+    if (this._isReadOnlyLocked()) return false;
     const cc = this.getColumnCount();
     if (column < 0 || column >= cc || !config?.type) return false;
     const tableId = this.getId();
@@ -2680,6 +2736,7 @@ export class FDocumentTable {
   }
 
   setHeaderRowCount(count: number): boolean {
+    if (this._isReadOnlyLocked()) return false;
     const rc = this.getRowCount();
     if (!Number.isFinite(count) || count < 0 || count > rc) return false;
     const clamped = Math.floor(count);
@@ -2710,6 +2767,7 @@ export class FDocumentTable {
   }
 
   setRepeatHeader(count: number): boolean {
+    if (this._isReadOnlyLocked()) return false;
     const resolved = this._resolveSegmentTable();
     if (!resolved) return false;
     if (!this._segmentId) {
@@ -2723,6 +2781,7 @@ export class FDocumentTable {
   }
 
   insertTitleRow(): boolean {
+    if (this._isReadOnlyLocked()) return false;
     if (this.hasTitleRow()) return false;
     const cc = this.getColumnCount();
     if (cc <= 0) return false;
@@ -2780,6 +2839,7 @@ export class FDocumentTable {
   }
 
   setDefaultCellMargin(margin: ITableCellMargin | null): boolean {
+    if (this._isReadOnlyLocked()) return false;
     const resolved = this._resolveSegmentTable();
     if (!resolved) return false;
     const tableId = resolved.tableId;
@@ -2858,6 +2918,7 @@ export class FDocumentTable {
   }
 
   setCellMargin(range: IDocsTableCellRange, margin: ITableCellMargin | null): boolean {
+    if (this._isReadOnlyLocked()) return false;
     const resolved = this._resolveSegmentTable();
     if (!resolved || !range) return false;
     const rc = this.getRowCount();
@@ -2911,6 +2972,7 @@ export class FDocumentTable {
   }
 
   setCellBackground(range: IDocsTableCellRange, color: string): boolean {
+    if (this._isReadOnlyLocked()) return false;
     const resolved = this._resolveSegmentTable();
     if (!resolved || !range) return false;
     const rc = this.getRowCount();
@@ -2950,6 +3012,7 @@ export class FDocumentTable {
   }
 
   setBorder(range: IDocsTableCellRange, options: IDocsTableBorderOptions): boolean {
+    if (this._isReadOnlyLocked()) return false;
     if (!range || !options) return false;
     const tableId = this.getId();
     const { ok } = commitFacadeSnapshotMutation(
@@ -2983,6 +3046,7 @@ export class FDocumentTable {
   }
 
   setTableStyle(style: IDocsTableStyle): boolean {
+    if (this._isReadOnlyLocked()) return false;
     const tr = this.getTableRange();
     if (!tr || !style) return false;
     const tableId = this.getId();
@@ -3111,6 +3175,7 @@ export class FDocumentTable {
     asc: boolean | DocsTableSortDirection | 'asc' | 'desc' = true,
     headerRowCount?: number
   ): boolean {
+    if (this._isReadOnlyLocked()) return false;
     const resolved = this._resolveSegmentTable();
     if (!resolved) return false;
     const direction: 'asc' | 'desc' =
@@ -3684,6 +3749,9 @@ export class FDocumentChart {
   }
 
   update(patch: Partial<IDocEmbeddedChart> | IDocumentChartInfo): boolean {
+    if (isDocObjectLockedForEdit(this._docModel, this._commandService, this._injector, this._id)) {
+      return false;
+    }
     const asInfo = patch as Partial<IDocumentChartInfo>;
     const normalized: Partial<IDocEmbeddedChart> = {
       ...(patch as Partial<IDocEmbeddedChart>),
@@ -3778,6 +3846,9 @@ export class FDocumentChart {
   }
 
   delete(): boolean {
+    if (isDocObjectLockedForEdit(this._docModel, this._commandService, this._injector, this._id)) {
+      return false;
+    }
     return this._commandService.syncExecuteCommand(RemoveDocChartCommand.id, {
       unitId: this._docModel.getUnitId(),
       id: this._id,
@@ -3806,17 +3877,361 @@ export interface IPersistedShapeExtra {
     externalReferences?: Array<Record<string, unknown>>;
   };
   customGeometry?: Record<string, unknown> | null;
+  isConnector?: boolean;
+  adjustValues?: Record<string, number>;
+  connectorData?: IDocConnectorData;
+}
+
+const CONNECTOR_SHAPE_TYPE_NAMES = new Set<string>([
+  'line',
+  'lineinv',
+  'connector',
+  'straightconnector1',
+  'bentconnector2',
+  'bentconnector3',
+  'bentconnector4',
+  'bentconnector5',
+  'curvedconnector2',
+  'curvedconnector3',
+  'curvedconnector4',
+  'curvedconnector5',
+]);
+
+export function isConnectorShapeSpec(
+  rawType?: string,
+  spec?: Partial<IDocEmbeddedShape>,
+  extra?: Partial<IPersistedShapeExtra>
+): boolean {
+  if (spec?.isConnector === true || extra?.isConnector === true) {
+    return true;
+  }
+  if (
+    spec?.connectorData !== undefined ||
+    extra?.connectorData !== undefined ||
+    spec?.startConnect !== undefined ||
+    spec?.endConnect !== undefined
+  ) {
+    return true;
+  }
+  const candidates = [rawType, extra?.shapeType, spec?.presetShapeType, spec?.shapeType, spec?.shape];
+  for (const c of candidates) {
+    if (!c) continue;
+    const lower = String(c).trim().toLowerCase();
+    if (CONNECTOR_SHAPE_TYPE_NAMES.has(lower) || lower.includes('connector')) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function mapShapeTypeToEmbeddedKind(rawType: string | undefined): DocEmbeddedShapeKind {
   const lower = String(rawType || 'rect').toLowerCase();
+  if (CONNECTOR_SHAPE_TYPE_NAMES.has(lower) || lower.includes('connector') || lower === 'line') {
+    return 'line';
+  }
   if (lower.includes('round')) return 'roundRect';
   if (lower.includes('ellipse') || lower.includes('circle') || lower.includes('oval')) return 'ellipse';
   if (lower.includes('diamond')) return 'diamond';
-  if (lower.includes('arrow')) return 'arrowRight';
   if (lower.includes('callout')) return 'calloutBox';
-  if (lower.includes('connector') || lower.includes('line')) return 'line';
+  if (lower.includes('arrow')) return 'arrowRight';
   return 'rect';
+}
+
+function computePresetShapeAdjustHandles(
+  presetType: string,
+  bounds: { left: number; top: number; width: number; height: number },
+  adjustValues: Record<string, number>
+): IDocShapeAdjustHandle[] {
+  const lower = String(presetType || 'rect').trim().toLowerCase();
+  const { left, top, width, height } = bounds;
+  const minSide = Math.min(width, height);
+  const handles: IDocShapeAdjustHandle[] = [];
+
+  const pushHandle = (
+    name: string,
+    defaultValue: number,
+    min: number,
+    max: number,
+    type: 'xy' | 'polar',
+    computePos: (val: number) => { x: number; y: number },
+    refs?: Pick<IDocShapeAdjustHandle, 'gdRefX' | 'gdRefY' | 'gdRefAng' | 'gdRefR'>
+  ) => {
+    const rawVal = adjustValues[name];
+    const value = typeof rawVal === 'number' && Number.isFinite(rawVal) ? rawVal : defaultValue;
+    const pos = computePos(value);
+    handles.push({
+      name,
+      type,
+      value,
+      min,
+      max,
+      x: Number(pos.x.toFixed(2)),
+      y: Number(pos.y.toFixed(2)),
+      ...(refs ?? {}),
+    });
+  };
+
+  if (
+    lower === 'roundrect' ||
+    lower === 'round1rect' ||
+    lower === 'snip1rect' ||
+    lower === 'plaque' ||
+    lower === 'foldedcorner' ||
+    lower === 'bevel' ||
+    lower === 'frame'
+  ) {
+    pushHandle(
+      'adj',
+      16667,
+      0,
+      50000,
+      'xy',
+      (v) => ({
+        x: left + (Math.max(0, Math.min(50000, v)) / 100000) * minSide,
+        y: top,
+      }),
+      { gdRefX: 'adj' }
+    );
+  } else if (
+    lower === 'round2samerect' ||
+    lower === 'round2diagrect' ||
+    lower === 'sniproundrect' ||
+    lower === 'snip2samerect' ||
+    lower === 'snip2diagrect' ||
+    lower === 'halfframe'
+  ) {
+    pushHandle(
+      'adj1',
+      16667,
+      0,
+      50000,
+      'xy',
+      (v) => ({ x: left + (v / 100000) * minSide, y: top }),
+      { gdRefX: 'adj1' }
+    );
+    pushHandle(
+      'adj2',
+      16667,
+      0,
+      50000,
+      'xy',
+      (v) => ({ x: left + width - (v / 100000) * minSide, y: top }),
+      { gdRefX: 'adj2' }
+    );
+  } else if (lower.includes('callout')) {
+    pushHandle(
+      'adj1',
+      -20833,
+      -100000,
+      100000,
+      'xy',
+      (v) => ({ x: left + width / 2 + (v / 100000) * width, y: top + height + 12 }),
+      { gdRefX: 'adj1', gdRefY: 'adj2' }
+    );
+    pushHandle(
+      'adj2',
+      62500,
+      -100000,
+      100000,
+      'xy',
+      (v) => ({ x: left + width / 2, y: top + height / 2 + (v / 100000) * height }),
+      { gdRefY: 'adj2' }
+    );
+    if (lower.includes('round')) {
+      pushHandle(
+        'adj3',
+        16667,
+        0,
+        50000,
+        'xy',
+        (v) => ({ x: left + (v / 100000) * minSide, y: top }),
+        { gdRefX: 'adj3' }
+      );
+    }
+  } else if (lower === 'chevron' || lower === 'homeplate' || lower === 'pentagon') {
+    pushHandle(
+      'adj',
+      50000,
+      0,
+      100000,
+      'xy',
+      (v) => ({ x: left + width - (v / 100000) * minSide, y: top }),
+      { gdRefX: 'adj' }
+    );
+  } else if (lower.includes('arrow')) {
+    pushHandle(
+      'adj1',
+      50000,
+      0,
+      100000,
+      'xy',
+      (v) => ({ x: left, y: top + ((100000 - v) / 200000) * height }),
+      { gdRefY: 'adj1' }
+    );
+    pushHandle(
+      'adj2',
+      50000,
+      0,
+      100000,
+      'xy',
+      (v) => ({ x: left + width - (v / 100000) * minSide, y: top }),
+      { gdRefX: 'adj2' }
+    );
+  } else if (lower === 'donut') {
+    pushHandle(
+      'adj',
+      25000,
+      0,
+      50000,
+      'polar',
+      (v) => ({ x: left + (v / 100000) * minSide, y: top + height / 2 }),
+      { gdRefR: 'adj' }
+    );
+  } else if (
+    lower === 'arc' ||
+    lower === 'pie' ||
+    lower === 'piewedge' ||
+    lower === 'chord' ||
+    lower === 'blockarc'
+  ) {
+    const cx = left + width / 2;
+    const cy = top + height / 2;
+    const rx = width / 2;
+    const ry = height / 2;
+    const toAngleRad = (v: number) => ((Math.abs(v) > 360 ? v / 60000 : v) * Math.PI) / 180;
+    pushHandle(
+      'adj1',
+      270,
+      0,
+      360,
+      'polar',
+      (v) => ({ x: cx + rx * Math.cos(toAngleRad(v)), y: cy + ry * Math.sin(toAngleRad(v)) }),
+      { gdRefAng: 'adj1' }
+    );
+    pushHandle(
+      'adj2',
+      0,
+      0,
+      360,
+      'polar',
+      (v) => ({ x: cx + rx * Math.cos(toAngleRad(v)), y: cy + ry * Math.sin(toAngleRad(v)) }),
+      { gdRefAng: 'adj2' }
+    );
+    if (lower === 'blockarc') {
+      pushHandle(
+        'adj3',
+        25000,
+        0,
+        50000,
+        'polar',
+        (v) => ({ x: left + (v / 100000) * minSide, y: cy }),
+        { gdRefR: 'adj3' }
+      );
+    }
+  } else if (lower === 'bentconnector3' || lower === 'curvedconnector3') {
+    pushHandle(
+      'adj1',
+      50000,
+      -100000,
+      200000,
+      'xy',
+      (v) => ({ x: left + (v / 100000) * width, y: top + height / 2 }),
+      { gdRefX: 'adj1' }
+    );
+  } else if (lower === 'bentconnector4' || lower === 'curvedconnector4') {
+    pushHandle(
+      'adj1',
+      50000,
+      -100000,
+      200000,
+      'xy',
+      (v) => ({ x: left + (v / 100000) * width, y: top + height / 2 }),
+      { gdRefX: 'adj1' }
+    );
+    pushHandle(
+      'adj2',
+      50000,
+      -100000,
+      200000,
+      'xy',
+      (v) => ({ x: left + width / 2, y: top + (v / 100000) * height }),
+      { gdRefY: 'adj2' }
+    );
+  } else if (lower === 'bentconnector5' || lower === 'curvedconnector5') {
+    pushHandle(
+      'adj1',
+      50000,
+      -100000,
+      200000,
+      'xy',
+      (v) => ({ x: left + (v / 100000) * width, y: top + height / 3 }),
+      { gdRefX: 'adj1' }
+    );
+    pushHandle(
+      'adj2',
+      50000,
+      -100000,
+      200000,
+      'xy',
+      (v) => ({ x: left + width / 2, y: top + (v / 100000) * height }),
+      { gdRefY: 'adj2' }
+    );
+    pushHandle(
+      'adj3',
+      50000,
+      -100000,
+      200000,
+      'xy',
+      (v) => ({ x: left + (v / 100000) * width, y: top + (2 * height) / 3 }),
+      { gdRefX: 'adj3' }
+    );
+  } else if (
+    lower === 'triangle' ||
+    lower === 'parallelogram' ||
+    lower === 'trapezoid' ||
+    lower === 'hexagon' ||
+    lower === 'octagon' ||
+    lower === 'plus' ||
+    lower === 'can' ||
+    lower === 'cube' ||
+    lower === 'moon' ||
+    lower === 'sun' ||
+    lower === 'smileyface' ||
+    lower === 'wave' ||
+    lower === 'doublewave' ||
+    lower === 'leftbrace' ||
+    lower === 'rightbrace' ||
+    lower === 'leftbracket' ||
+    lower === 'rightbracket' ||
+    lower.startsWith('star')
+  ) {
+    pushHandle(
+      'adj',
+      25000,
+      0,
+      100000,
+      'xy',
+      (v) => ({ x: left + (v / 100000) * width, y: top }),
+      { gdRefX: 'adj' }
+    );
+  }
+
+  const seen = new Set(handles.map((h) => h.name));
+  for (const [k, v] of Object.entries(adjustValues)) {
+    if (seen.has(k) || typeof v !== 'number' || !Number.isFinite(v)) continue;
+    handles.push({
+      name: k,
+      type: 'xy',
+      value: v,
+      min: -100000,
+      max: 100000,
+      x: Number((left + width / 2).toFixed(2)),
+      y: Number((top + height / 2).toFixed(2)),
+      gdRefX: k,
+    });
+  }
+
+  return handles;
 }
 
 export class FShapeText {
@@ -3827,11 +4242,13 @@ export class FShapeText {
   }
 
   setText(text: string): this {
+    if (this._shape._isReadOnlyLocked()) return this;
     this._shape._patchShape({ text });
     return this;
   }
 
   setColor(color: string): this {
+    if (this._shape._isReadOnlyLocked()) return this;
     this._shape._patchShape({ textColor: color });
     this._shape._patchExtra({
       textStyle: { ...(this._shape._getExtra().textStyle ?? {}), cl: { rgb: color } },
@@ -3840,6 +4257,7 @@ export class FShapeText {
   }
 
   setFontSize(size: number): this {
+    if (this._shape._isReadOnlyLocked()) return this;
     this._shape._patchExtra({
       textStyle: { ...(this._shape._getExtra().textStyle ?? {}), fs: size },
     });
@@ -3847,6 +4265,7 @@ export class FShapeText {
   }
 
   setBold(bold: boolean): this {
+    if (this._shape._isReadOnlyLocked()) return this;
     this._shape._patchExtra({
       textStyle: {
         ...(this._shape._getExtra().textStyle ?? {}),
@@ -3857,6 +4276,7 @@ export class FShapeText {
   }
 
   setItalic(italic: boolean): this {
+    if (this._shape._isReadOnlyLocked()) return this;
     this._shape._patchExtra({
       textStyle: {
         ...(this._shape._getExtra().textStyle ?? {}),
@@ -3867,6 +4287,7 @@ export class FShapeText {
   }
 
   setTextStyle(style: ITextStyle): this {
+    if (this._shape._isReadOnlyLocked()) return this;
     this._shape._patchExtra({
       textStyle: { ...(this._shape._getExtra().textStyle ?? {}), ...Tools.deepClone(style) },
     });
@@ -3912,6 +4333,16 @@ export class FShape {
   ) {}
 
   /** @internal */
+  _isReadOnlyLocked(): boolean {
+    return isDocObjectLockedForEdit(
+      this._docModel,
+      this._commandService,
+      this._injector,
+      this._id
+    );
+  }
+
+  /** @internal */
   _getSpec(): (IDocEmbeddedShape & { id: string }) | undefined {
     return listLiveDocShapes(this._docModel.getSnapshot()).find((s) => s.id === this._id);
   }
@@ -3927,6 +4358,7 @@ export class FShape {
 
   /** @internal */
   _patchExtra(patch: Partial<IPersistedShapeExtra>): void {
+    if (this._isReadOnlyLocked()) return;
     commitFacadeSnapshotMutation(
       this._docModel,
       this._commandService,
@@ -3942,6 +4374,7 @@ export class FShape {
 
   /** @internal */
   _patchShape(patch: Partial<IDocEmbeddedShape>): boolean {
+    if (this._isReadOnlyLocked()) return false;
     return this._commandService.syncExecuteCommand(UpdateDocShapeCommand.id, {
       unitId: this._docModel.getUnitId(),
       id: this._id,
@@ -3958,13 +4391,38 @@ export class FShape {
   }
 
   getShapeType(): string {
-    return this._getExtra().shapeType ?? this._getSpec()?.shape ?? ShapeTypeEnum.Rect;
+    const extra = this._getExtra();
+    const spec = this._getSpec();
+    return String(
+      extra.shapeType ?? spec?.presetShapeType ?? spec?.shape ?? spec?.shapeType ?? ShapeTypeEnum.Rect
+    );
   }
 
   setShapeType(shapeType: ShapeTypeEnum | string): this {
-    this._patchExtra({ shapeType });
-    this._patchShape({ shape: mapShapeTypeToEmbeddedKind(shapeType) });
+    if (this._isReadOnlyLocked()) return this;
+    const raw = String(shapeType);
+    const isConn = isConnectorShapeSpec(raw);
+    this._patchExtra({ shapeType: raw, ...(isConn ? { isConnector: true } : {}) });
+    this._patchShape({
+      presetShapeType: raw,
+      shape: mapShapeTypeToEmbeddedKind(raw),
+      ...(isConn ? { isConnector: true } : {}),
+    });
     return this;
+  }
+
+  isConnectorShape(): boolean {
+    return isConnectorShapeSpec(this.getShapeType(), this._getSpec(), this._getExtra());
+  }
+
+  asConnectorShape(): FConnectorShape | null {
+    if (this instanceof FConnectorShape) {
+      return this;
+    }
+    if (!this.isConnectorShape()) {
+      return null;
+    }
+    return new FConnectorShape(this._id, this._docModel, this._commandService, this._injector);
   }
 
   getName(): string {
@@ -3972,6 +4430,7 @@ export class FShape {
   }
 
   setName(name: string): this {
+    if (this._isReadOnlyLocked()) return this;
     this._patchExtra({ name });
     return this;
   }
@@ -3981,6 +4440,7 @@ export class FShape {
   }
 
   setDescription(description: string): this {
+    if (this._isReadOnlyLocked()) return this;
     this._patchExtra({ description });
     return this;
   }
@@ -4003,12 +4463,14 @@ export class FShape {
   }
 
   setSolidFill(color: string, opacity = 1): this {
+    if (this._isReadOnlyLocked()) return this;
     this._patchShape({ fillColor: color });
     this._patchExtra({ opacity });
     return this;
   }
 
   setNoFill(): this {
+    if (this._isReadOnlyLocked()) return this;
     this._patchShape({ fillColor: 'none' });
     return this;
   }
@@ -4016,11 +4478,12 @@ export class FShape {
   setStroke(stroke: {
     color?: string;
     width?: number;
-    lineStrokeType?: string;
+    lineStrokeType?: string | number;
     dashType?: string | number;
-    capType?: string;
-    lineJoinType?: string;
+    capType?: string | number;
+    lineJoinType?: string | number;
   }): this {
+    if (this._isReadOnlyLocked()) return this;
     this._patchShape({
       ...(stroke.color !== undefined ? { strokeColor: stroke.color } : {}),
       ...(stroke.width !== undefined ? { strokeWidth: stroke.width } : {}),
@@ -4029,6 +4492,7 @@ export class FShape {
   }
 
   setSize(width: number, height: number): this {
+    if (this._isReadOnlyLocked()) return this;
     this._patchShape({ width, height });
     return this;
   }
@@ -4042,6 +4506,7 @@ export class FShape {
   }
 
   setRotation(rotation: number): this {
+    if (this._isReadOnlyLocked()) return this;
     this._patchExtra({ rotation });
     commitFacadeSnapshotMutation(
       this._docModel,
@@ -4064,6 +4529,7 @@ export class FShape {
   }
 
   setAbsolutePosition(left: number, top: number): this {
+    if (this._isReadOnlyLocked()) return this;
     this._patchExtra({ left, top });
     commitFacadeSnapshotMutation(
       this._docModel,
@@ -4087,10 +4553,17 @@ export class FShape {
 
   getPosition(): { left: number; top: number } {
     const extra = this._getExtra();
-    return { left: extra.left ?? 0, top: extra.top ?? 0 };
+    if (extra.left !== undefined || extra.top !== undefined) {
+      return { left: extra.left ?? 0, top: extra.top ?? 0 };
+    }
+    const drw = (this._docModel.getSnapshot().drawings as Record<string, any> | undefined)?.[this._id];
+    const left = drw?.docTransform?.positionH?.posOffset ?? drw?.transform?.left ?? 0;
+    const top = drw?.docTransform?.positionV?.posOffset ?? drw?.transform?.top ?? 0;
+    return { left: Number(left) || 0, top: Number(top) || 0 };
   }
 
   setSelectable(selectable: boolean): this {
+    if (this._isReadOnlyLocked()) return this;
     this._patchExtra({ selectable });
     return this;
   }
@@ -4100,6 +4573,7 @@ export class FShape {
   }
 
   private _reorderDrawing(mode: 'forward' | 'front' | 'backward' | 'back'): this {
+    if (this._isReadOnlyLocked()) return this;
     commitFacadeSnapshotMutation(
       this._docModel,
       this._commandService,
@@ -4136,18 +4610,74 @@ export class FShape {
     return this._reorderDrawing('back');
   }
 
-  getAdjustHandles(): Array<Record<string, unknown>> {
-    return [];
+  getAdjustValues(): Record<string, number> {
+    const spec = this._getSpec();
+    const extra = this._getExtra();
+    return {
+      ...(extra.adjustValues ?? {}),
+      ...(spec?.adjustValues ?? {}),
+    };
   }
 
-  getConnectionSites(): Array<{ index: number; x: number; y: number }> {
+  setAdjustValue(name: string, value: number): this {
+    if (!name || !Number.isFinite(value) || this._isReadOnlyLocked()) {
+      return this;
+    }
+    return this.setAdjustValues({ [name]: value });
+  }
+
+  setAdjustValues(values: Record<string, number>): this {
+    if (!values || typeof values !== 'object' || this._isReadOnlyLocked()) {
+      return this;
+    }
+    const next: Record<string, number> = { ...this.getAdjustValues() };
+    for (const [k, v] of Object.entries(values)) {
+      if (typeof v === 'number' && Number.isFinite(v)) {
+        next[k] = v;
+      }
+    }
+    this._patchShape({ adjustValues: next });
+    this._patchExtra({ adjustValues: next });
+    return this;
+  }
+
+  resetAdjustValues(): this {
+    if (this._isReadOnlyLocked()) return this;
+    this._patchShape({ adjustValues: {} });
+    this._patchExtra({ adjustValues: {} });
+    return this;
+  }
+
+  getAdjustHandles(): IDocShapeAdjustHandle[] {
+    const pos = this.getPosition();
+    const size = this.getSize();
+    return computePresetShapeAdjustHandles(
+      this.getShapeType(),
+      { left: pos.left, top: pos.top, width: size.width, height: size.height },
+      this.getAdjustValues()
+    );
+  }
+
+  getConnectionSites(includeCorners = false): IDocShapeConnectionSite[] {
+    const { left, top } = this.getPosition();
     const { width, height } = this.getSize();
-    return [
-      { index: 0, x: width / 2, y: 0 },
-      { index: 1, x: 0, y: height / 2 },
-      { index: 2, x: width / 2, y: height },
-      { index: 3, x: width, y: height / 2 },
+    const lower = this.getShapeType().toLowerCase();
+    const cardinal: IDocShapeConnectionSite[] = [
+      { index: 0, side: 'top', x: left + width / 2, y: top, angle: -90 },
+      { index: 1, side: 'right', x: left + width, y: top + height / 2, angle: 0 },
+      { index: 2, side: 'bottom', x: left + width / 2, y: top + height, angle: 90 },
+      { index: 3, side: 'left', x: left, y: top + height / 2, angle: 180 },
     ];
+    if (includeCorners || lower === 'octagon' || lower === 'star8') {
+      return [
+        ...cardinal,
+        { index: 4, side: 'topLeft', x: left, y: top, angle: -135 },
+        { index: 5, side: 'topRight', x: left + width, y: top, angle: -45 },
+        { index: 6, side: 'bottomRight', x: left + width, y: top + height, angle: 45 },
+        { index: 7, side: 'bottomLeft', x: left, y: top + height, angle: 135 },
+      ];
+    }
+    return cardinal;
   }
 
   getCustomGeometry(): Record<string, unknown> | null {
@@ -4155,6 +4685,7 @@ export class FShape {
   }
 
   setFormula(spec: { formula: string; externalReferences?: Array<Record<string, unknown>> }): this {
+    if (this._isReadOnlyLocked()) return this;
     const cleanExpr = spec.formula.trim().startsWith('=') ? spec.formula.trim() : `=${spec.formula.trim()}`;
     const evaluated = evaluateLiveDocFormula(this._docModel.getSnapshot(), cleanExpr);
     this._patchExtra({ formula: { ...Tools.deepClone(spec), formula: cleanExpr } });
@@ -4194,6 +4725,7 @@ export class FShape {
   }
 
   remove(): boolean {
+    if (this._isReadOnlyLocked()) return false;
     return this._commandService.syncExecuteCommand(RemoveDocShapeCommand.id, {
       unitId: this._docModel.getUnitId(),
       id: this._id,
@@ -4202,426 +4734,259 @@ export class FShape {
 }
 
 export class FConnectorShape extends FShape {
-  override getConnectionSites(): Array<{ index: number; x: number; y: number }> {
-    return [];
-  }
-}
-
-// ============================================================================
-// 10. FDocumentPermission & FDocumentObjectPermission (`FEnterpriseDoc`)
-// ============================================================================
-
-const unitActionPointStore = new WeakMap<DocumentDataModel, Map<string | number, boolean>>();
-
-function getUnitPointMap(docModel: DocumentDataModel): Map<string | number, boolean> {
-  let map = unitActionPointStore.get(docModel);
-  if (!map) {
-    map = new Map();
-    unitActionPointStore.set(docModel, map);
-  }
-  return map;
-}
-
-export class FDocumentPermission {
-  constructor(
-    private readonly _docModel: DocumentDataModel,
-    private readonly _injector: Injector,
-    private readonly _commandService: ICommandService
-  ) {}
-
-  getMode(): DocWorkMode {
-    return this._injector.get(IDocSdtService).getDocMode(this._docModel.getUnitId());
-  }
-
-  setMode(mode: DocWorkMode): boolean {
-    if (mode !== 'view') {
-      lastEditableModeByDocModel.set(this._docModel, mode);
-    }
-    return this._commandService.syncExecuteCommand(SetDocModeCommand.id, {
-      unitId: this._docModel.getUnitId(),
-      mode,
-    });
-  }
-
-  isReadOnly(): boolean {
-    return this.getMode() === 'view' || Boolean(this._docModel.getSnapshot().disabled);
-  }
-
-  canEdit(): boolean {
-    return !this.isReadOnly();
-  }
-
-  async setEditable(editable = true): Promise<void> {
-    this._applyReadOnlyBoolean(!editable);
-  }
-
-  setReadOnly(): Promise<void>;
-  setReadOnly(ro: boolean): boolean;
-  setReadOnly(ro?: boolean): Promise<void> | boolean {
-    if (arguments.length === 0) {
-      this._applyReadOnlyBoolean(true);
-      return Promise.resolve();
-    }
-    return this._applyReadOnlyBoolean(Boolean(ro));
-  }
-
-  private _applyReadOnlyBoolean(ro: boolean): boolean {
-    const curMode = this.getMode();
-    if (ro) {
-      if (curMode !== 'view') {
-        lastEditableModeByDocModel.set(this._docModel, curMode);
-      }
-      return this.setMode('view');
-    }
-    if (curMode !== 'view' && !this._docModel.getSnapshot().disabled) {
-      return true;
-    }
-    const targetMode = lastEditableModeByDocModel.get(this._docModel) ?? 'design';
-    return this.setMode(targetMode);
-  }
-
-  getPoint(action: string | number): boolean {
-    const map = getUnitPointMap(this._docModel);
-    if (map.has(action)) return map.get(action)!;
-    // Action 2 / 'edit' reflects `canEdit()`
-    if (action === 2 || String(action).toLowerCase().includes('edit')) {
-      return this.canEdit();
-    }
+  override isConnectorShape(): boolean {
     return true;
   }
 
-  async setPoint(action: string | number, value: boolean): Promise<void> {
-    getUnitPointMap(this._docModel).set(action, value);
-    if (action === 2 || String(action).toLowerCase().includes('edit')) {
-      this._applyReadOnlyBoolean(!value);
-    }
+  override asConnectorShape(): FConnectorShape {
+    return this;
   }
 
-  async setObjectPermissions(
-    changes: IObjectPermissionChange[]
-  ): Promise<IObjectPermissionBatchResult> {
-    const succeeded: string[] = [];
-    for (const ch of changes ?? []) {
-      const objPerm = this.getObjectPermission(ch.objectId);
-      if (ch.policy === null) {
-        objPerm.setReadOnly(false);
-      } else {
-        objPerm.setReadOnly(ch.policy.edit !== 'all');
-      }
-      succeeded.push(ch.objectId);
-    }
+  private _readConnectorData(): IDocConnectorData {
+    const spec = this._getSpec();
+    const extra = this._getExtra();
+    const fromSpec = spec?.connectorData ?? {};
+    const fromExtra = extra.connectorData ?? {};
     return {
-      succeeded,
-      failed: [],
-    } as IObjectPermissionBatchResult;
+      startConnect:
+        spec?.startConnect !== undefined
+          ? spec.startConnect
+          : fromSpec.startConnect !== undefined
+            ? fromSpec.startConnect
+            : fromExtra.startConnect ?? null,
+      endConnect:
+        spec?.endConnect !== undefined
+          ? spec.endConnect
+          : fromSpec.endConnect !== undefined
+            ? fromSpec.endConnect
+            : fromExtra.endConnect ?? null,
+      startPoint: spec?.startPoint ?? fromSpec.startPoint ?? fromExtra.startPoint,
+      endPoint: spec?.endPoint ?? fromSpec.endPoint ?? fromExtra.endPoint,
+      startArrow: spec?.startArrow ?? fromSpec.startArrow ?? fromExtra.startArrow,
+      endArrow: spec?.endArrow ?? fromSpec.endArrow ?? fromExtra.endArrow,
+    };
   }
 
-  getActiveRole(): string | undefined {
-    return this._injector.get(IDocSdtService).getActiveRole(this._docModel.getUnitId());
-  }
-
-  setActiveRole(role?: string): boolean {
-    return this._commandService.syncExecuteCommand(SetDocActiveRoleCommand.id, {
-      unitId: this._docModel.getUnitId(),
-      role,
+  private _writeConnectorData(nextData: IDocConnectorData): void {
+    if (this._isReadOnlyLocked()) return;
+    const cloned = Tools.deepClone(nextData);
+    this._patchShape({
+      isConnector: true,
+      connectorData: cloned,
+      startConnect: cloned.startConnect ?? null,
+      endConnect: cloned.endConnect ?? null,
+      ...(cloned.startPoint ? { startPoint: cloned.startPoint } : {}),
+      ...(cloned.endPoint ? { endPoint: cloned.endPoint } : {}),
+      ...(cloned.startArrow ? { startArrow: cloned.startArrow } : {}),
+      ...(cloned.endArrow ? { endArrow: cloned.endArrow } : {}),
+    });
+    this._patchExtra({
+      isConnector: true,
+      connectorData: cloned,
     });
   }
 
-  canEditArea(areaId: string): boolean {
-    const globalMode = this.getMode();
-    if (globalMode === 'view' || Boolean(this._docModel.getSnapshot().disabled)) {
-      return false;
-    }
-    const snap = this._docModel.getSnapshot();
-    const area = getDocAreasFromSnapshot(snap).find(
-      (a) => a.id === areaId || a.name === areaId
-    );
-    if (!area || area.hide) {
-      return false;
-    }
-    if (area.mode === 'readonly') {
-      return false;
-    }
-    if (area.mode === 'edit') {
-      return true;
-    }
-    const areaStart = area.startIndex ?? 0;
-    const areaEnd = area.endIndex ?? -1;
-    const controlsInArea = listDocSdtControls(snap).filter(
-      (c) => !c.segmentId && c.startIndex >= areaStart && c.endIndex <= areaEnd
-    );
-    if (controlsInArea.length === 0) {
-      return false;
-    }
-    const activeRole = this.getActiveRole();
-    return controlsInArea.some(
-      (c) =>
-        c.kind !== 'group' &&
-        c.lock !== 'contentLocked' &&
-        c.lock !== 'sdtContentLocked' &&
-        canRoleEditSdtControl(c, globalMode, activeRole)
-    );
+  private _resolveTargetSitePoint(shapeId: string, siteIndex: number): IDocConnectorPoint | null {
+    const exists = listLiveDocShapes(this._docModel.getSnapshot()).some((s) => s.id === shapeId);
+    if (!exists) return null;
+    const target = new FShape(shapeId, this._docModel, this._commandService, this._injector);
+    const sites = target.getConnectionSites(siteIndex >= 4);
+    if (sites.length === 0) return null;
+    const clampedIdx = ((siteIndex % sites.length) + sites.length) % sites.length;
+    const site = sites[clampedIdx]!;
+    return { x: site.x, y: site.y };
   }
 
-  setAreaReadOnly(areaId: string, ro: boolean): boolean {
-    const area = getDocAreasFromSnapshot(this._docModel.getSnapshot()).find(
-      (a) => a.id === areaId || a.name === areaId
-    );
-    const resolvedId = area?.id ?? areaId;
-    return this._commandService.syncExecuteCommand(SetDocAreaPropertiesCommand.id, {
-      unitId: this._docModel.getUnitId(),
-      areaId: resolvedId,
-      patch: { mode: ro ? 'readonly' : 'edit' },
+  private _syncBoundsFromEndpoints(start: IDocConnectorPoint, end: IDocConnectorPoint): void {
+    const minX = Math.min(start.x, end.x);
+    const minY = Math.min(start.y, end.y);
+    const w = Math.max(4, Math.abs(end.x - start.x));
+    const h = Math.max(4, Math.abs(end.y - start.y));
+    this.setAbsolutePosition(minX, minY);
+    this.setSize(w, h);
+  }
+
+  bindStart(targetShapeOrId: FShape | string, siteIndex = 0): this {
+    if (this._isReadOnlyLocked()) return this;
+    const shapeId = typeof targetShapeOrId === 'string' ? targetShapeOrId : targetShapeOrId.getId();
+    const idx = Number.isInteger(siteIndex) ? siteIndex : 0;
+    const cur = this._readConnectorData();
+    const resolvedPoint = this._resolveTargetSitePoint(shapeId, idx) ?? cur.startPoint ?? this.getStartPoint();
+    const endPt = cur.endPoint ?? this.getEndPoint();
+    this._writeConnectorData({
+      ...cur,
+      startConnect: { shapeId, siteIndex: idx },
+      startPoint: resolvedPoint,
     });
+    this._syncBoundsFromEndpoints(resolvedPoint, endPt);
+    return this;
   }
 
-  getObjectPermission(objectId: string): FDocumentObjectPermission {
-    return new FDocumentObjectPermission(
-      objectId,
-      this._docModel,
-      this._injector,
-      this._commandService
-    );
+  bindEnd(targetShapeOrId: FShape | string, siteIndex = 2): this {
+    if (this._isReadOnlyLocked()) return this;
+    const shapeId = typeof targetShapeOrId === 'string' ? targetShapeOrId : targetShapeOrId.getId();
+    const idx = Number.isInteger(siteIndex) ? siteIndex : 2;
+    const cur = this._readConnectorData();
+    const startPt = cur.startPoint ?? this.getStartPoint();
+    const resolvedPoint = this._resolveTargetSitePoint(shapeId, idx) ?? cur.endPoint ?? this.getEndPoint();
+    this._writeConnectorData({
+      ...cur,
+      endConnect: { shapeId, siteIndex: idx },
+      endPoint: resolvedPoint,
+    });
+    this._syncBoundsFromEndpoints(startPt, resolvedPoint);
+    return this;
+  }
+
+  unbindStart(): this {
+    if (this._isReadOnlyLocked()) return this;
+    const cur = this._readConnectorData();
+    const preservedStart = this.getStartPoint();
+    this._writeConnectorData({
+      ...cur,
+      startConnect: null,
+      startPoint: preservedStart,
+    });
+    return this;
+  }
+
+  unbindEnd(): this {
+    if (this._isReadOnlyLocked()) return this;
+    const cur = this._readConnectorData();
+    const preservedEnd = this.getEndPoint();
+    this._writeConnectorData({
+      ...cur,
+      endConnect: null,
+      endPoint: preservedEnd,
+    });
+    return this;
+  }
+
+  getStartConnect(): IDocConnectorEndpointBinding | null {
+    const conn = this._readConnectorData().startConnect;
+    return conn ? Tools.deepClone(conn) : null;
+  }
+
+  getEndConnect(): IDocConnectorEndpointBinding | null {
+    const conn = this._readConnectorData().endConnect;
+    return conn ? Tools.deepClone(conn) : null;
+  }
+
+  setStartPoint(point: IDocConnectorPoint): this;
+  setStartPoint(x: number, y: number): this;
+  setStartPoint(pointOrX: IDocConnectorPoint | number, maybeY?: number): this {
+    if (this._isReadOnlyLocked()) return this;
+    const pt: IDocConnectorPoint =
+      typeof pointOrX === 'number'
+        ? { x: pointOrX, y: Number(maybeY ?? 0) }
+        : { x: Number(pointOrX.x) || 0, y: Number(pointOrX.y) || 0 };
+    const cur = this._readConnectorData();
+    const endPt = cur.endPoint ?? this.getEndPoint();
+    this._writeConnectorData({
+      ...cur,
+      startConnect: null,
+      startPoint: pt,
+      endPoint: endPt,
+    });
+    this._syncBoundsFromEndpoints(pt, endPt);
+    return this;
+  }
+
+  setEndPoint(point: IDocConnectorPoint): this;
+  setEndPoint(x: number, y: number): this;
+  setEndPoint(pointOrX: IDocConnectorPoint | number, maybeY?: number): this {
+    if (this._isReadOnlyLocked()) return this;
+    const pt: IDocConnectorPoint =
+      typeof pointOrX === 'number'
+        ? { x: pointOrX, y: Number(maybeY ?? 0) }
+        : { x: Number(pointOrX.x) || 0, y: Number(pointOrX.y) || 0 };
+    const cur = this._readConnectorData();
+    const startPt = cur.startPoint ?? this.getStartPoint();
+    this._writeConnectorData({
+      ...cur,
+      endConnect: null,
+      startPoint: startPt,
+      endPoint: pt,
+    });
+    this._syncBoundsFromEndpoints(startPt, pt);
+    return this;
+  }
+
+  getStartPoint(): IDocConnectorPoint {
+    const cur = this._readConnectorData();
+    if (cur.startConnect) {
+      const liveSite = this._resolveTargetSitePoint(
+        cur.startConnect.shapeId,
+        cur.startConnect.siteIndex
+      );
+      if (liveSite) return liveSite;
+    }
+    if (cur.startPoint) {
+      return { x: cur.startPoint.x, y: cur.startPoint.y };
+    }
+    const pos = this.getPosition();
+    return { x: pos.left, y: pos.top };
+  }
+
+  getEndPoint(): IDocConnectorPoint {
+    const cur = this._readConnectorData();
+    if (cur.endConnect) {
+      const liveSite = this._resolveTargetSitePoint(
+        cur.endConnect.shapeId,
+        cur.endConnect.siteIndex
+      );
+      if (liveSite) return liveSite;
+    }
+    if (cur.endPoint) {
+      return { x: cur.endPoint.x, y: cur.endPoint.y };
+    }
+    const pos = this.getPosition();
+    const size = this.getSize();
+    return { x: pos.left + size.width, y: pos.top + size.height };
+  }
+
+  setStartArrow(
+    arrowType: ShapeArrowTypeEnum | number | string,
+    size: ShapeArrowSizeEnum | number | string = ShapeArrowSizeEnum.Medium
+  ): this {
+    if (this._isReadOnlyLocked()) return this;
+    const cur = this._readConnectorData();
+    this._writeConnectorData({
+      ...cur,
+      startArrow: { type: arrowType, size },
+    });
+    return this;
+  }
+
+  setEndArrow(
+    arrowType: ShapeArrowTypeEnum | number | string,
+    size: ShapeArrowSizeEnum | number | string = ShapeArrowSizeEnum.Medium
+  ): this {
+    if (this._isReadOnlyLocked()) return this;
+    const cur = this._readConnectorData();
+    this._writeConnectorData({
+      ...cur,
+      endArrow: { type: arrowType, size },
+    });
+    return this;
+  }
+
+  getStartArrow(): IDocConnectorArrowSpec {
+    const cur = this._readConnectorData();
+    return cur.startArrow
+      ? Tools.deepClone(cur.startArrow)
+      : { type: ShapeArrowTypeEnum.None };
+  }
+
+  getEndArrow(): IDocConnectorArrowSpec {
+    const cur = this._readConnectorData();
+    return cur.endArrow
+      ? Tools.deepClone(cur.endArrow)
+      : { type: ShapeArrowTypeEnum.None };
   }
 }
 
-export class FDocumentObjectPermission {
-  private readonly _docPerm: FDocumentPermission;
-
-  constructor(
-    private readonly _objectId: string,
-    private readonly _docModel: DocumentDataModel,
-    private readonly _injector: Injector,
-    private readonly _commandService: ICommandService
-  ) {
-    this._docPerm = new FDocumentPermission(_docModel, _injector, _commandService);
-  }
-
-  getObjectId(): string {
-    return this._objectId;
-  }
-
-  getActiveRole(): string | undefined {
-    return this._docPerm.getActiveRole();
-  }
-
-  setActiveRole(role?: string): boolean {
-    return this._docPerm.setActiveRole(role);
-  }
-
-  canEditArea(areaId: string): boolean {
-    return this._docPerm.canEditArea(areaId);
-  }
-
-  isReadOnly(): boolean {
-    if (this._docPerm.isReadOnly()) {
-      return true;
-    }
-    const snap = this._docModel.getSnapshot();
-    const globalMode = this._docPerm.getMode();
-    const activeRole = this._docPerm.getActiveRole();
-
-    const sdt = listDocSdtControls(snap, { includeSegments: true }).find(
-      (c) => c.id === this._objectId || c.tag === this._objectId
-    );
-    if (sdt) {
-      if (
-        sdt.kind === 'group' ||
-        sdt.lock === 'contentLocked' ||
-        sdt.lock === 'sdtContentLocked'
-      ) {
-        return true;
-      }
-      if (!canRoleEditSdtControl(sdt, globalMode, activeRole)) {
-        return true;
-      }
-      if (!sdt.segmentId && isOffsetReadonlyByArea(snap, sdt.startIndex, globalMode)) {
-        return true;
-      }
-      return false;
-    }
-
-    const area = getDocAreasFromSnapshot(snap).find(
-      (a) => a.id === this._objectId || a.name === this._objectId
-    );
-    if (area) {
-      return !this._docPerm.canEditArea(area.id);
-    }
-
-    const title = getDocTitleEntriesFromSnapshot(snap).find(
-      (t) =>
-        t.id === this._objectId ||
-        t.conceptId === this._objectId ||
-        t.paragraphId === this._objectId
-    );
-    if (title) {
-      return Boolean(title.disabled);
-    }
-
-    const fallback = getFallbackObjectLockMap(this._docModel).get(this._objectId);
-    if (fallback) {
-      if (fallback.readOnly) return true;
-      if (fallback.editableRoles && fallback.editableRoles.length > 0) {
-        if (!activeRole || !fallback.editableRoles.includes(activeRole)) {
-          return true;
-        }
-      }
-    }
-    return false;
-  }
-
-  canEdit(): boolean {
-    return !this.isReadOnly();
-  }
-
-  canDelete(): boolean {
-    if (this._docPerm.isReadOnly()) {
-      return false;
-    }
-    const snap = this._docModel.getSnapshot();
-    const globalMode = this._docPerm.getMode();
-
-    const sdt = listDocSdtControls(snap, { includeSegments: true }).find(
-      (c) => c.id === this._objectId || c.tag === this._objectId
-    );
-    if (sdt) {
-      if (
-        sdt.deletable === false ||
-        sdt.lock === 'sdtLocked' ||
-        sdt.lock === 'sdtContentLocked'
-      ) {
-        return false;
-      }
-      if (!sdt.segmentId && isOffsetReadonlyByArea(snap, sdt.startIndex, globalMode)) {
-        return false;
-      }
-      return true;
-    }
-
-    const area = getDocAreasFromSnapshot(snap).find(
-      (a) => a.id === this._objectId || a.name === this._objectId
-    );
-    if (area) {
-      return area.deletable !== false;
-    }
-
-    const title = getDocTitleEntriesFromSnapshot(snap).find(
-      (t) =>
-        t.id === this._objectId ||
-        t.conceptId === this._objectId ||
-        t.paragraphId === this._objectId
-    );
-    if (title) {
-      return title.deletable !== false;
-    }
-
-    return !this.isReadOnly();
-  }
-
-  async setEditable(editable = true): Promise<void> {
-    this._applyObjectReadOnly(!editable);
-  }
-
-  setReadOnly(): Promise<void>;
-  setReadOnly(ro: boolean): boolean;
-  setReadOnly(ro?: boolean): Promise<void> | boolean {
-    if (arguments.length === 0) {
-      this._applyObjectReadOnly(true);
-      return Promise.resolve();
-    }
-    return this._applyObjectReadOnly(Boolean(ro));
-  }
-
-  private _applyObjectReadOnly(ro: boolean): boolean {
-    if (this._docPerm.isReadOnly()) {
-      return false;
-    }
-    const snap = this._docModel.getSnapshot();
-    const unitId = this._docModel.getUnitId();
-
-    const sdt = listDocSdtControls(snap, { includeSegments: true }).find(
-      (c) => c.id === this._objectId || c.tag === this._objectId
-    );
-    if (sdt) {
-      return this._commandService.syncExecuteCommand(UpdateDocSdtPropertiesCommand.id, {
-        unitId,
-        controlId: sdt.id,
-        segmentId: sdt.segmentId,
-        patch: { lock: ro ? 'contentLocked' : 'unlocked' },
-      });
-    }
-
-    const area = getDocAreasFromSnapshot(snap).find(
-      (a) => a.id === this._objectId || a.name === this._objectId
-    );
-    if (area) {
-      return this._commandService.syncExecuteCommand(SetDocAreaPropertiesCommand.id, {
-        unitId,
-        areaId: area.id,
-        patch: { mode: ro ? 'readonly' : 'edit' },
-      });
-    }
-
-    const title = getDocTitleEntriesFromSnapshot(snap).find(
-      (t) =>
-        t.id === this._objectId ||
-        t.conceptId === this._objectId ||
-        t.paragraphId === this._objectId
-    );
-    if (title) {
-      return this._commandService.syncExecuteCommand(SetDocTitlePropertiesCommand.id, {
-        unitId,
-        idOrConceptId: title.id,
-        patch: { disabled: ro },
-      });
-    }
-
-    const lockMap = getFallbackObjectLockMap(this._docModel);
-    const prev = lockMap.get(this._objectId);
-    lockMap.set(this._objectId, {
-      ...(prev ?? {}),
-      readOnly: ro,
-    });
-    return true;
-  }
-
-  getEditableRoles(): string[] {
-    const snap = this._docModel.getSnapshot();
-    const sdt = listDocSdtControls(snap, { includeSegments: true }).find(
-      (c) => c.id === this._objectId || c.tag === this._objectId
-    );
-    if (sdt) {
-      return [...(sdt.editableRoles ?? [])];
-    }
-    const fallback = getFallbackObjectLockMap(this._docModel).get(this._objectId);
-    return [...(fallback?.editableRoles ?? [])];
-  }
-
-  setEditableRoles(roles: string[]): boolean {
-    if (this._docPerm.isReadOnly()) {
-      return false;
-    }
-    const snap = this._docModel.getSnapshot();
-    const sdt = listDocSdtControls(snap, { includeSegments: true }).find(
-      (c) => c.id === this._objectId || c.tag === this._objectId
-    );
-    if (sdt) {
-      return this._commandService.syncExecuteCommand(UpdateDocSdtPropertiesCommand.id, {
-        unitId: this._docModel.getUnitId(),
-        controlId: sdt.id,
-        segmentId: sdt.segmentId,
-        patch: { editableRoles: [...roles] },
-      });
-    }
-    const lockMap = getFallbackObjectLockMap(this._docModel);
-    const prev = lockMap.get(this._objectId);
-    lockMap.set(this._objectId, {
-      readOnly: prev?.readOnly ?? false,
-      editableRoles: [...roles],
-    });
-    return true;
-  }
-}
+export { FDocumentObjectPermission, FDocumentPermission };
 
 export { DashStyleType, DocsTableBorderPreset };
 export type {

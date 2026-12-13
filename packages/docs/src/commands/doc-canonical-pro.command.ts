@@ -71,7 +71,7 @@ function commitCanonicalSnapshotUpdate(
 }
 
 // ============================================================================
-// 1. Canonical SDT Commands (`@univerjs-pro/docs-sdt` & `@univerjs-pro/docs-sdt-ui`)
+// 1. Canonical SDT Commands (`docs-sdt` & `docs-sdt-ui`)
 // ============================================================================
 
 export interface IInsertSdtCommandParams {
@@ -803,7 +803,7 @@ export const DeleteTableOfContentsCommand: ICommand<IDeleteTableOfContentsComman
 };
 
 // ============================================================================
-// 3. Canonical Table Alignment Command (`@univerjs-pro/docs-table`)
+// 3. Canonical Table Alignment Command (`docs-table`)
 // ============================================================================
 
 export interface IDocsTableSetTableAlignCommandParams {

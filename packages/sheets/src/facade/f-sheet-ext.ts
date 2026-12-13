@@ -146,12 +146,20 @@ import {
   UngroupSheetOutlineCommand,
   validateSheetFillForm,
   validateSheetFillFormAsync,
+  YUDAO_SHEETS_FILTER_VIEWS,
   YUDAO_SHEETS_NAMED_FUNCTIONS,
   YUDAO_SHEETS_SLICERS,
   YUDAO_SHEETS_SPARKLINES,
   YUDAO_SHEETS_TIMELINES,
 } from '@yudaocode/univer-sheets';
 
+import {
+  collectWorkbookFilterViewsWithResourceFallback,
+} from './f-filter-view-pro';
+import {
+  type CustomDataFieldManager,
+  resolveCustomDataFieldManager,
+} from './f-generic-pivot';
 import {
   collectWorkbookChartsWithResourceFallback,
   collectWorkbookPivotConfigs,
@@ -199,6 +207,10 @@ export class FEnterpriseWorkbook {
     return this._commandService;
   }
 
+  asEnterpriseWorkbook(): FEnterpriseWorkbook {
+    return this;
+  }
+
   private _syncMetadataResources(): void {
     const internalSnap = (this._workbook as unknown as { _snapshot?: IWorkbookData })._snapshot;
     if (!internalSnap) return;
@@ -207,6 +219,7 @@ export class FEnterpriseWorkbook {
       YUDAO_SHEETS_SLICERS,
       YUDAO_SHEETS_TIMELINES,
       YUDAO_SHEETS_NAMED_FUNCTIONS,
+      YUDAO_SHEETS_FILTER_VIEWS,
     ]);
     if (meta.sparklines !== undefined) {
       managed.add(YUDAO_SHEETS_SPARKLINES);
@@ -222,10 +235,30 @@ export class FEnterpriseWorkbook {
     if (meta.namedFunctions && meta.namedFunctions.length > 0) {
       next.push({ name: YUDAO_SHEETS_NAMED_FUNCTIONS, data: JSON.stringify(meta.namedFunctions) });
     }
+    if (meta.filterViews && meta.filterViews.length > 0) {
+      const activeMap = meta.activeFilterViewBySheet ?? {};
+      const enrichedViews = meta.filterViews.map((fv) => ({
+        ...fv,
+        ...(activeMap[fv.sheetId] !== undefined
+          ? { isActive: activeMap[fv.sheetId] === fv.id }
+          : fv.isActive !== undefined
+            ? { isActive: Boolean(fv.isActive) }
+            : {}),
+      }));
+      next.push({ name: YUDAO_SHEETS_FILTER_VIEWS, data: JSON.stringify(enrichedViews) });
+    }
     if (meta.sparklines && Object.keys(meta.sparklines).length > 0) {
       next.push({ name: YUDAO_SHEETS_SPARKLINES, data: JSON.stringify(meta.sparklines) });
     }
     internalSnap.resources = next;
+    const snapWithInlineMeta = internalSnap as unknown as Record<string, any>;
+    if (snapWithInlineMeta.__templateMetadata && typeof snapWithInlineMeta.__templateMetadata === 'object') {
+      snapWithInlineMeta.__templateMetadata = {
+        ...snapWithInlineMeta.__templateMetadata,
+        filterViews: Tools.deepClone(meta.filterViews ?? []),
+        activeFilterViewBySheet: Tools.deepClone(meta.activeFilterViewBySheet ?? {}),
+      };
+    }
   }
 
   save(): IWorkbookData {
@@ -297,11 +330,39 @@ export class FEnterpriseWorkbook {
     });
   }
 
-  generatePivotTable(pivotConfig: ISheetPivotConfig, sourceSubUnitId?: string): boolean {
+  generatePivotTable(
+    pivotConfig: ISheetPivotConfig,
+    sourceSubUnitId?: string,
+    customDataFieldManager?: CustomDataFieldManager | unknown
+  ): boolean {
+    const existing = pivotConfig.id
+      ? collectWorkbookPivotConfigs(this).find((p) => p.id === pivotConfig.id)
+      : undefined;
+    const managerInput =
+      customDataFieldManager ?? (pivotConfig as Record<string, any>).customDataFieldManager;
+    const managerCalcFields = managerInput
+      ? resolveCustomDataFieldManager(managerInput).toCalculatedFields()
+      : [];
+    const mergedCalcMap = new Map<string, NonNullable<ISheetPivotConfig['calculatedFields']>[number]>();
+    for (const cf of [
+      ...(existing?.calculatedFields ?? []),
+      ...(pivotConfig.calculatedFields ?? []),
+      ...managerCalcFields,
+    ]) {
+      if (cf?.name && cf.formula !== undefined) {
+        mergedCalcMap.set(cf.name.trim().toLowerCase(), cf);
+      }
+    }
+    const effectiveConfig: ISheetPivotConfig = {
+      ...pivotConfig,
+      ...(mergedCalcMap.size > 0
+        ? { calculatedFields: Array.from(mergedCalcMap.values()) }
+        : {}),
+    };
     return this._commandService.syncExecuteCommand(GenerateSheetPivotCommand.id, {
       unitId: this.getId(),
       sourceSubUnitId,
-      pivotConfig,
+      pivotConfig: effectiveConfig,
     });
   }
 
@@ -585,10 +646,12 @@ export class FEnterpriseWorkbook {
     return trimmed;
   }
 
-  compareWith(other: Partial<IWorkbookData> | FEnterpriseWorkbook): ISheetWorkbookDiffResult {
+  compareWith(
+    other: Partial<IWorkbookData> | FEnterpriseWorkbook | { save(): IWorkbookData }
+  ): ISheetWorkbookDiffResult {
     const otherSnap =
-      other && typeof (other as FEnterpriseWorkbook).save === 'function'
-        ? (other as FEnterpriseWorkbook).save()
+      other && typeof (other as { save?: () => IWorkbookData }).save === 'function'
+        ? (other as { save(): IWorkbookData }).save()
         : (other as Partial<IWorkbookData>);
     return compareWorkbooks(this.save(), otherSnap);
   }
@@ -1146,8 +1209,7 @@ export class FEnterpriseWorkbook {
   }
 
   getFilterViews(sheetId?: string): ISheetFilterView[] {
-    const all = this.getTemplateMetadata().filterViews ?? [];
-    return sheetId ? all.filter((v) => v.sheetId === sheetId) : all;
+    return collectWorkbookFilterViewsWithResourceFallback(this, sheetId);
   }
 
   evaluateFilterViewVisibleRows(viewOrId: string | ISheetFilterView): IFilterViewEvalResult {
@@ -1166,9 +1228,10 @@ export class FEnterpriseWorkbook {
     );
   }
 
-  applyFilterView(viewId: string): boolean {
+  applyFilterView(viewId: string | null, sheetId?: string): boolean {
     return this._commandService.syncExecuteCommand(ApplySheetFilterViewCommand.id, {
       unitId: this.getId(),
+      sheetId,
       viewId,
     });
   }

@@ -14,6 +14,7 @@ export {
   ImportSheetFileOperation,
   type IOpenSheetModalOperationParams,
   type IOpenSheetModalOptions,
+  OpenSheetDataCleanOperation,
   openSheetInspectorSidebar,
   OpenSheetIoModalOperation,
   OpenSheetModalOperation,

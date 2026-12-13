@@ -9,6 +9,7 @@ import {
   type VerticalAlign,
   type Workbook,
 } from '@univerjs/core';
+import { FBase } from '@univerjs/core/facade';
 import {
   AddOrUpdateSheetShapeCommand,
   anchorCellToSheetPx,
@@ -50,6 +51,7 @@ import {
   SmartArtCategoryEnum,
   SmartArtDirectionEnum,
   SmartArtInsertPositionEnum,
+  SmartArtNodeRoleEnum,
   YUDAO_SHEETS_SHAPES,
 } from '@yudaocode/univer-sheets';
 import type { IFSheetFacadeHost } from './f-slicer-timeline-chart';
@@ -202,12 +204,15 @@ function syncOwnProps<T extends object>(instance: Record<string, any>, nextCfg: 
     configurable: true,
   });
   for (const key of Object.keys(instance)) {
+    if (key.startsWith('_')) {
+      continue;
+    }
     if (!(key in cloned)) {
       delete instance[key];
     }
   }
   for (const [key, val] of Object.entries(cloned)) {
-    if (hasReadonlyPrototypeMember(instance, key)) {
+    if (key.startsWith('_') || hasReadonlyPrototypeMember(instance, key)) {
       continue;
     }
     instance[key] = val;
@@ -548,7 +553,7 @@ export class FShapeText {
 
 export interface FShape extends ISheetFloatingShape {}
 
-export class FShape {
+export class FShape extends FBase {
   declare protected readonly _host: IFSheetFacadeHost;
   declare protected readonly _shapeId: string;
   declare protected readonly _facadeMode: 'enterprise' | 'pro';
@@ -558,6 +563,17 @@ export class FShape {
     initialConfig: ISheetFloatingShape,
     facadeMode: 'enterprise' | 'pro' = 'enterprise'
   ) {
+    super();
+    for (const internalKey of ['_disposed', '_collection']) {
+      if (Object.prototype.hasOwnProperty.call(this, internalKey)) {
+        Object.defineProperty(this, internalKey, {
+          value: (this as Record<string, unknown>)[internalKey],
+          enumerable: false,
+          writable: true,
+          configurable: true,
+        });
+      }
+    }
     Object.defineProperty(this, '_host', {
       value: host,
       enumerable: false,
@@ -588,6 +604,7 @@ export class FShape {
       ...(((this as Record<string, any>)._rawConfigSnapshot as Record<string, any>) ?? {}),
     };
     for (const k of Object.keys(this)) {
+      if (k.startsWith('_')) continue;
       fallback[k] = (this as Record<string, any>)[k];
     }
     return fallback as ISheetFloatingShape;
@@ -614,6 +631,10 @@ export class FShape {
 
   getId(): string {
     return this._shapeId;
+  }
+
+  public override ensureNotDisposed(): void {
+    super.ensureNotDisposed();
   }
 
   getHostType(): 'sheets' {
@@ -1248,17 +1269,31 @@ export class FShape {
     };
     const posStr = String(options.position ?? '');
     if (
-      (options.position === SmartArtInsertPositionEnum.Child || posStr === 'child') &&
+      (options.position === SmartArtInsertPositionEnum.Child ||
+        options.position === SmartArtInsertPositionEnum.Below ||
+        options.position === SmartArtInsertPositionEnum.Assistant ||
+        posStr === 'child' ||
+        posStr === 'below' ||
+        posStr === 'assistant') &&
       options.targetNodeId
     ) {
       newNode.parentId = options.targetNodeId;
+      if (
+        (options.position === SmartArtInsertPositionEnum.Assistant || posStr === 'assistant') &&
+        !newNode.role
+      ) {
+        newNode.role = SmartArtNodeRoleEnum.Assistant;
+      }
     }
     const idx = options.targetNodeId
       ? cur.nodes.findIndex((n) => n.id === options.targetNodeId)
       : -1;
     if (
       idx >= 0 &&
-      (options.position === SmartArtInsertPositionEnum.Before || posStr === 'before')
+      (options.position === SmartArtInsertPositionEnum.Before ||
+        options.position === SmartArtInsertPositionEnum.Above ||
+        posStr === 'before' ||
+        posStr === 'above')
     ) {
       cur.nodes.splice(idx, 0, newNode);
     } else if (idx >= 0) {
@@ -1287,15 +1322,27 @@ export class FShape {
     if (nodeIdx < 0) return this;
     const [moved] = cur.nodes.splice(nodeIdx, 1);
     const movePos = String(options.position ?? '');
-    if (options.position === SmartArtInsertPositionEnum.Child || movePos === 'child') {
+    if (
+      options.position === SmartArtInsertPositionEnum.Child ||
+      options.position === SmartArtInsertPositionEnum.Below ||
+      options.position === SmartArtInsertPositionEnum.Assistant ||
+      movePos === 'child' ||
+      movePos === 'below' ||
+      movePos === 'assistant'
+    ) {
       moved.parentId = options.targetNodeId;
+      if (options.position === SmartArtInsertPositionEnum.Assistant || movePos === 'assistant') {
+        moved.role = SmartArtNodeRoleEnum.Assistant;
+      }
     }
     const targetIdx = cur.nodes.findIndex((n) => n.id === options.targetNodeId);
     if (targetIdx < 0) {
       cur.nodes.push(moved);
     } else if (
       options.position === SmartArtInsertPositionEnum.Before ||
-      movePos === 'before'
+      options.position === SmartArtInsertPositionEnum.Above ||
+      movePos === 'before' ||
+      movePos === 'above'
     ) {
       cur.nodes.splice(targetIdx, 0, moved);
     } else {

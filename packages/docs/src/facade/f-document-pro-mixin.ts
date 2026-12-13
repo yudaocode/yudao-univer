@@ -20,28 +20,38 @@ import { DocSelectionManagerService } from '@univerjs/docs';
 import {
   FDocument,
   FDocumentParagraph,
+  type FDocumentPermission as CoreFDocumentPermission,
   FDocumentTextRange,
   isParagraphFacade,
 } from '@univerjs/docs/facade';
 import {
   ensureDocsExtCoreBootstrapped,
+  type IDocAuthorityCitation,
+  type IDocConnectorData,
   type IDocEmbeddedChart,
   type IDocEmbeddedShape,
   type IDocInlineFormula,
   type IDocInsertLatexFormulaSpec,
+  type IDocInsertTableOfAuthoritiesOptions,
+  type IDocMarkAuthorityCitationOptions,
   InsertDocChartCommand,
   InsertDocLatexFormulaCommand,
   InsertDocLiveFormulaCommand,
   InsertDocShapeCommand,
+  InsertDocTableOfAuthoritiesCommand,
   insertDocNoteIntoSnapshot,
+  listDocAuthorityCitations,
   listDocInlineFormulas,
   listLiveDocCharts,
   listLiveDocShapes,
   listLiveLatexFormulas,
+  MarkDocAuthorityCitationCommand,
   readDocTemplateMetadataFromSnapshot,
+  RemoveDocAuthorityCitationCommand,
   renumberDocNotesInPlace,
   spliceDocumentBodySpan,
   spliceMultiParagraphBodySpan,
+  UpdateDocTableOfAuthoritiesCommand,
   writeDocTemplateMetadataToSnapshot,
 } from '@yudaocode/univer-docs';
 import {
@@ -55,13 +65,17 @@ import {
   FDocumentLatex,
   FDocumentList,
   FDocumentListItem,
+  FDocumentObjectPermission,
+  FDocumentPermission,
   FDocumentQuote,
   FDocumentTable,
   type IDocsCodeUpdateFacadeOptions,
   type IDocumentChartInfo,
   type IPersistedShapeExtra,
+  isConnectorShapeSpec,
   FShape,
 } from './f-doc-blocks';
+import { FEnterpriseDoc } from './f-doc-ext';
 import {
   ChartTypeString,
   DocShapeAnchorPosition,
@@ -243,6 +257,9 @@ export interface IDocShapeCreateInput {
   shapeType?: ShapeTypeEnum | string;
   name?: string;
   description?: string;
+  isConnector?: boolean;
+  adjustValues?: Record<string, number>;
+  connectorData?: IDocConnectorData;
   placement?: {
     wrappingStyle?: number | string;
     anchor?: {
@@ -263,13 +280,16 @@ export interface IDocShapeCreateInput {
   };
   shapeData?: {
     text?: string;
+    isConnector?: boolean;
+    adjustValues?: Record<string, number>;
+    connectorData?: IDocConnectorData;
     fill?: {
-      fillType?: string;
+      fillType?: string | number;
       color?: string;
       opacity?: number;
     };
     stroke?: {
-      lineStrokeType?: string;
+      lineStrokeType?: string | number;
       color?: string;
       width?: number;
       dashType?: string | number;
@@ -558,6 +578,87 @@ export class FDocumentProMixin extends FDocument {
 
   private _rootModel(): DocumentDataModel {
     return this.getDocumentDataModel('');
+  }
+
+  override save(): IDocumentData {
+    const liveSnap = this._rootModel().getSnapshot();
+    let baseSaved: IDocumentData;
+    try {
+      const parentSave = Object.getPrototypeOf(FDocumentProMixin.prototype)?.save;
+      baseSaved =
+        typeof parentSave === 'function' && parentSave !== this.save
+          ? (parentSave.call(this) as IDocumentData)
+          : Tools.deepClone(liveSnap);
+    } catch {
+      baseSaved = Tools.deepClone(liveSnap);
+    }
+    if (liveSnap.resources?.length) {
+      const existingNames = new Set((baseSaved.resources ?? []).map((r) => r.name));
+      const mergedResources = [...(baseSaved.resources ?? [])];
+      for (const r of liveSnap.resources) {
+        if (!existingNames.has(r.name)) {
+          mergedResources.push(Tools.deepClone(r));
+          existingNames.add(r.name);
+        }
+      }
+      baseSaved.resources = mergedResources;
+    }
+    return baseSaved;
+  }
+
+  override asEnterpriseDoc(): FEnterpriseDoc {
+    ensureDocsExtCoreBootstrapped(this._injector);
+    return new FEnterpriseDoc(this._rootModel(), this._injector, this._cmd());
+  }
+
+  override getPermission(): CoreFDocumentPermission {
+    ensureDocsExtCoreBootstrapped(this._injector);
+    return new FDocumentPermission(
+      this._rootModel(),
+      this._injector,
+      this._cmd()
+    ) as unknown as CoreFDocumentPermission;
+  }
+
+  getDocumentPermission(): FDocumentPermission {
+    ensureDocsExtCoreBootstrapped(this._injector);
+    return new FDocumentPermission(this._rootModel(), this._injector, this._cmd());
+  }
+
+  override getObjectPermission(objectId: string): FDocumentObjectPermission {
+    ensureDocsExtCoreBootstrapped(this._injector);
+    return new FDocumentObjectPermission(objectId, this._rootModel(), this._injector, this._cmd());
+  }
+
+  override markAuthorityCitation(options: IDocMarkAuthorityCitationOptions): IDocAuthorityCitation {
+    return this.asEnterpriseDoc().markAuthorityCitation(options);
+  }
+
+  override getAuthorityCitations(): IDocAuthorityCitation[] {
+    return listDocAuthorityCitations(this._rootModel().getSnapshot());
+  }
+
+  override removeAuthorityCitation(id: string): boolean {
+    ensureDocsExtCoreBootstrapped(this._injector);
+    return this._cmd().syncExecuteCommand(RemoveDocAuthorityCitationCommand.id, {
+      unitId: this.getId(),
+      id,
+    });
+  }
+
+  override insertTableOfAuthorities(options?: IDocInsertTableOfAuthoritiesOptions): boolean {
+    ensureDocsExtCoreBootstrapped(this._injector);
+    return this._cmd().syncExecuteCommand(InsertDocTableOfAuthoritiesCommand.id, {
+      unitId: this.getId(),
+      options,
+    });
+  }
+
+  override updateTableOfAuthorities(): boolean {
+    ensureDocsExtCoreBootstrapped(this._injector);
+    return this._cmd().syncExecuteCommand(UpdateDocTableOfAuthoritiesCommand.id, {
+      unitId: this.getId(),
+    });
   }
 
   // ---- Selection (`@univerjs/docs-ui/facade` parity in headless & UI) ----
@@ -1856,10 +1957,19 @@ export class FDocumentProMixin extends FDocument {
     }
 
     const rawType = String(input.shapeType ?? ShapeTypeEnum.Rect);
-    const isConnector = rawType.toLowerCase().includes('connector') || rawType.toLowerCase() === 'line';
+    const initAdjustValues = input.adjustValues ?? input.shapeData?.adjustValues;
+    const initConnectorData = input.connectorData ?? input.shapeData?.connectorData;
+    const isConnector = isConnectorShapeSpec(
+      rawType,
+      {
+        isConnector: input.isConnector ?? input.shapeData?.isConnector,
+        connectorData: initConnectorData,
+      }
+    );
     const id = input.id || `shape_${generateRandomId(6)}`;
     const spec: IDocEmbeddedShape = {
       id,
+      presetShapeType: rawType,
       shape: isConnector
         ? 'line'
         : rawType.toLowerCase().includes('round')
@@ -1868,10 +1978,10 @@ export class FDocumentProMixin extends FDocument {
             ? 'ellipse'
             : rawType.toLowerCase().includes('diamond')
               ? 'diamond'
-              : rawType.toLowerCase().includes('arrow')
-                ? 'arrowRight'
-                : rawType.toLowerCase().includes('callout')
-                  ? 'calloutBox'
+              : rawType.toLowerCase().includes('callout')
+                ? 'calloutBox'
+                : rawType.toLowerCase().includes('arrow')
+                  ? 'arrowRight'
                   : 'rect',
       text: input.shapeData?.text,
       width: input.transform?.width ?? 180,
@@ -1879,6 +1989,31 @@ export class FDocumentProMixin extends FDocument {
       fillColor: input.shapeData?.fill?.color ?? '#EEF2FF',
       strokeColor: input.shapeData?.stroke?.color ?? '#2C53F1',
       strokeWidth: input.shapeData?.stroke?.width ?? 1.5,
+      ...(isConnector ? { isConnector: true } : {}),
+      ...(initAdjustValues ? { adjustValues: Tools.deepClone(initAdjustValues) } : {}),
+      ...(initConnectorData
+        ? {
+            connectorData: Tools.deepClone(initConnectorData),
+            ...(initConnectorData.startConnect !== undefined
+              ? { startConnect: Tools.deepClone(initConnectorData.startConnect) }
+              : {}),
+            ...(initConnectorData.endConnect !== undefined
+              ? { endConnect: Tools.deepClone(initConnectorData.endConnect) }
+              : {}),
+            ...(initConnectorData.startPoint
+              ? { startPoint: Tools.deepClone(initConnectorData.startPoint) }
+              : {}),
+            ...(initConnectorData.endPoint
+              ? { endPoint: Tools.deepClone(initConnectorData.endPoint) }
+              : {}),
+            ...(initConnectorData.startArrow
+              ? { startArrow: Tools.deepClone(initConnectorData.startArrow) }
+              : {}),
+            ...(initConnectorData.endArrow
+              ? { endArrow: Tools.deepClone(initConnectorData.endArrow) }
+              : {}),
+          }
+        : {}),
     };
 
     const ok = cmd.syncExecuteCommand(InsertDocShapeCommand.id, {
@@ -1894,6 +2029,9 @@ export class FDocumentProMixin extends FDocument {
 
     const extra: Partial<IPersistedShapeExtra> = {
       shapeType: rawType,
+      ...(isConnector ? { isConnector: true } : {}),
+      ...(initAdjustValues ? { adjustValues: Tools.deepClone(initAdjustValues) } : {}),
+      ...(initConnectorData ? { connectorData: Tools.deepClone(initConnectorData) } : {}),
       ...(input.name ? { name: input.name } : {}),
       ...(input.description ? { description: input.description } : {}),
       ...(input.transform?.rotation !== undefined ? { rotation: input.transform.rotation } : {}),
@@ -1916,8 +2054,9 @@ export class FDocumentProMixin extends FDocument {
       docModel.getSnapshot(),
       'DOCS_SHAPE_EXTRA_PLUGIN'
     );
-    const rawType = String(extraMap[shapeId]?.shapeType ?? hit.shape);
-    const isConnector = rawType.toLowerCase().includes('connector') || hit.shape === 'line';
+    const extra = extraMap[shapeId];
+    const rawType = String(extra?.shapeType ?? hit.presetShapeType ?? hit.shape ?? hit.shapeType ?? '');
+    const isConnector = isConnectorShapeSpec(rawType, hit, extra);
     return isConnector
       ? new FConnectorShape(shapeId, docModel, this._cmd(), this._injector)
       : new FShape(shapeId, docModel, this._cmd(), this._injector);
@@ -1976,7 +2115,8 @@ export class FDocumentProMixin extends FDocument {
             ? 'area'
             : info.chartType === ChartTypeString.Pie
               ? 'pie'
-              : info.chartType === ChartTypeString.Doughnut
+              : info.chartType === ChartTypeString.Donut ||
+                  (info.chartType as string) === 'doughnut'
                 ? 'doughnut'
                 : info.chartType === ChartTypeString.Radar
                   ? 'radar'
@@ -2191,11 +2331,36 @@ export class FDocumentTextRangeProMixin extends FDocumentTextRange {
 }
 
 FDocument.extend(FDocumentProMixin);
+
+// Mix all non-conflicting `FEnterpriseDoc` convenience methods onto `FDocument.prototype`
+// so `univerAPI.getActiveDocument()` exposes them directly while keeping `asEnterpriseDoc()` intact.
+const enterpriseConvenienceMixinProto: Record<string, unknown> = {};
+for (const methodName of Object.getOwnPropertyNames(FEnterpriseDoc.prototype)) {
+  if (methodName === 'constructor' || methodName.startsWith('_')) continue;
+  if (methodName in FDocument.prototype) continue;
+  const descriptor = Object.getOwnPropertyDescriptor(FEnterpriseDoc.prototype, methodName);
+  if (!descriptor || typeof descriptor.value !== 'function') continue;
+  enterpriseConvenienceMixinProto[methodName] = function (this: FDocument, ...args: unknown[]) {
+    const ent = this.asEnterpriseDoc();
+    return (ent as unknown as Record<string, (...a: unknown[]) => unknown>)[methodName]!(...args);
+  };
+}
+Object.assign(FDocument.prototype, enterpriseConvenienceMixinProto);
+
 FDocumentParagraph.extend(FDocumentParagraphProMixin);
 FDocumentTextRange.extend(FDocumentTextRangeProMixin);
 
-export interface IFDocumentProMixin {
+export interface IFDocumentProMixinOwn {
   setSelection(startOffset: number, endOffset: number): void;
+  asEnterpriseDoc(): FEnterpriseDoc;
+  getObjectPermission(objectId: string): FDocumentObjectPermission;
+
+  // Table of Authorities (`TA` / `TOA`)
+  markAuthorityCitation(options: IDocMarkAuthorityCitationOptions): IDocAuthorityCitation;
+  getAuthorityCitations(): IDocAuthorityCitation[];
+  removeAuthorityCitation(id: string): boolean;
+  insertTableOfAuthorities(options?: IDocInsertTableOfAuthoritiesOptions): boolean;
+  updateTableOfAuthorities(): boolean;
 
   // Callout
   insertCallout(
@@ -2360,6 +2525,25 @@ export interface IFDocumentProMixin {
   getCharts(): FDocumentChart[];
 }
 
+type ConflictingEnterpriseDocKeys =
+  | keyof IFDocumentProMixinOwn
+  | 'getId'
+  | 'getTitle'
+  | 'getPermission'
+  | 'insertSectionBreak'
+  | 'save'
+  | 'appendText'
+  | 'insertText'
+  | 'replaceText'
+  | 'getComments'
+  | 'addComment'
+  | 'replyComment'
+  | 'resolveComment'
+  | 'deleteComment';
+
+export type IFDocumentProMixin = IFDocumentProMixinOwn &
+  Pick<FEnterpriseDoc, Exclude<keyof FEnterpriseDoc, ConflictingEnterpriseDocKeys>>;
+
 export interface IFDocumentParagraphProMixin {
   appendFormula(
     formula: string,
@@ -2399,9 +2583,20 @@ export interface IFDocumentTextRangeProMixin {
   ): FDocumentLatex | null;
 }
 
+export type IFDocsPermissionProMixin = Omit<
+  Pick<FDocumentPermission, keyof FDocumentPermission>,
+  'setReadOnly'
+>;
+
 declare module '@univerjs/docs/facade' {
   // eslint-disable-next-line ts/naming-convention
   interface FDocument extends IFDocumentProMixin {}
+  // eslint-disable-next-line ts/naming-convention
+  interface FDocumentPermission extends IFDocsPermissionProMixin {
+    setReadOnly(ro: boolean): boolean;
+    getPoint(action: string | number): boolean;
+    setPoint(action: string | number, value: boolean): Promise<void>;
+  }
   // eslint-disable-next-line ts/naming-convention
   interface FDocumentParagraph extends IFDocumentParagraphProMixin {}
   // eslint-disable-next-line ts/naming-convention

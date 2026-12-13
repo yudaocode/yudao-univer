@@ -1,5 +1,8 @@
-import { Tools } from '@univerjs/core';
+import { generateRandomId, Tools } from '@univerjs/core';
 import {
+  colIndexToLetter,
+  evaluatePivotCalculatedFormula,
+  type ISheetPivotCalculatedField,
   parseFlexibleSheetDate,
   PivotDataFieldDataTypeEnum,
   PivotFilterOperatorEnum,
@@ -9,6 +12,175 @@ import {
   PivotSubtotalTypeEnum,
   PivotTableFiledAreaEnum,
 } from '@yudaocode/univer-sheets';
+
+export interface ICustomDataFieldInput {
+  id?: string;
+  name: string;
+  formula: string;
+  numberFormat?: string;
+  description?: string;
+}
+
+export interface ICustomDataFieldConfig extends ICustomDataFieldInput {
+  id: string;
+}
+
+export class CustomDataFieldManager {
+  private _fields: ICustomDataFieldConfig[] = [];
+  private readonly _onChange?: (fields: ICustomDataFieldConfig[]) => void;
+
+  constructor(
+    initialFields?: ReadonlyArray<ICustomDataFieldInput | ISheetPivotCalculatedField>,
+    onChange?: (fields: ICustomDataFieldConfig[]) => void
+  ) {
+    this._onChange = onChange;
+    if (Array.isArray(initialFields)) {
+      for (const item of initialFields) {
+        if (item?.name && item?.formula !== undefined) {
+          const inp = item as ICustomDataFieldInput;
+          this._fields.push({
+            id: inp.id?.trim() || `custom_field_${generateRandomId(6)}`,
+            name: String(inp.name).trim(),
+            formula: String(inp.formula).trim(),
+            ...(inp.numberFormat ? { numberFormat: inp.numberFormat } : {}),
+            ...(inp.description ? { description: inp.description } : {}),
+          });
+        }
+      }
+    }
+  }
+
+  private _notify(): void {
+    this._onChange?.(this.getCustomDataFields());
+  }
+
+  addCustomDataField(
+    fieldOrName: string | ICustomDataFieldInput,
+    maybeFormula?: string,
+    maybeOptions?: Omit<ICustomDataFieldInput, 'name' | 'formula'>
+  ): ICustomDataFieldConfig {
+    const rawInput: ICustomDataFieldInput =
+      typeof fieldOrName === 'string'
+        ? {
+            name: fieldOrName,
+            formula: String(maybeFormula ?? ''),
+            ...(maybeOptions ?? {}),
+          }
+        : fieldOrName;
+    const cleanName = String(rawInput?.name ?? '').trim();
+    const cleanFormula = String(rawInput?.formula ?? '').trim();
+    if (!cleanName) {
+      throw new Error('Custom data field name is required.');
+    }
+    const existingIdx = this._fields.findIndex(
+      (f) =>
+        (rawInput.id && f.id === rawInput.id) ||
+        f.name.toLowerCase() === cleanName.toLowerCase()
+    );
+    const entry: ICustomDataFieldConfig = {
+      id:
+        rawInput.id?.trim() ||
+        (existingIdx >= 0 ? this._fields[existingIdx].id : `custom_field_${generateRandomId(6)}`),
+      name: cleanName,
+      formula: cleanFormula,
+      ...(rawInput.numberFormat ? { numberFormat: rawInput.numberFormat } : {}),
+      ...(rawInput.description ? { description: rawInput.description } : {}),
+    };
+    if (existingIdx >= 0) {
+      this._fields[existingIdx] = entry;
+    } else {
+      this._fields.push(entry);
+    }
+    this._notify();
+    return Tools.deepClone(entry);
+  }
+
+  updateCustomDataField(
+    idOrName: string,
+    patch: Partial<ICustomDataFieldInput> | string
+  ): boolean {
+    const key = String(idOrName ?? '').trim().toLowerCase();
+    const idx = this._fields.findIndex(
+      (f) => f.id.toLowerCase() === key || f.name.toLowerCase() === key
+    );
+    if (idx < 0) return false;
+    const prev = this._fields[idx];
+    const patchObj: Partial<ICustomDataFieldInput> =
+      typeof patch === 'string' ? { formula: patch } : patch;
+    this._fields[idx] = {
+      ...prev,
+      ...(patchObj.name !== undefined ? { name: String(patchObj.name).trim() } : {}),
+      ...(patchObj.formula !== undefined ? { formula: String(patchObj.formula).trim() } : {}),
+      ...(patchObj.numberFormat !== undefined ? { numberFormat: patchObj.numberFormat } : {}),
+      ...(patchObj.description !== undefined ? { description: patchObj.description } : {}),
+    };
+    this._notify();
+    return true;
+  }
+
+  removeCustomDataField(idOrName: string): boolean {
+    const key = String(idOrName ?? '').trim().toLowerCase();
+    const before = this._fields.length;
+    this._fields = this._fields.filter(
+      (f) => f.id.toLowerCase() !== key && f.name.toLowerCase() !== key
+    );
+    if (this._fields.length !== before) {
+      this._notify();
+      return true;
+    }
+    return false;
+  }
+
+  getCustomDataField(idOrName: string): ICustomDataFieldConfig | undefined {
+    const key = String(idOrName ?? '').trim().toLowerCase();
+    const hit = this._fields.find(
+      (f) => f.id.toLowerCase() === key || f.name.toLowerCase() === key
+    );
+    return hit ? Tools.deepClone(hit) : undefined;
+  }
+
+  getCustomDataFields(): ICustomDataFieldConfig[] {
+    return Tools.deepClone(this._fields);
+  }
+
+  toCalculatedFields(): ISheetPivotCalculatedField[] {
+    return this._fields.map((f) => ({
+      name: f.name,
+      formula: f.formula,
+      ...(f.numberFormat ? { numberFormat: f.numberFormat } : {}),
+    }));
+  }
+
+  clear(): void {
+    if (this._fields.length === 0) return;
+    this._fields = [];
+    this._notify();
+  }
+}
+
+export function resolveCustomDataFieldManager(
+  input?: CustomDataFieldManager | ReadonlyArray<ICustomDataFieldInput | ISheetPivotCalculatedField> | unknown
+): CustomDataFieldManager {
+  if (input instanceof CustomDataFieldManager) {
+    return input;
+  }
+  if (Array.isArray(input)) {
+    return new CustomDataFieldManager(input as ReadonlyArray<ICustomDataFieldInput>);
+  }
+  if (input && typeof input === 'object') {
+    const anyMgr = input as {
+      getCustomDataFields?: () => ICustomDataFieldInput[];
+      toCalculatedFields?: () => ISheetPivotCalculatedField[];
+    };
+    if (typeof anyMgr.getCustomDataFields === 'function') {
+      return new CustomDataFieldManager(anyMgr.getCustomDataFields());
+    }
+    if (typeof anyMgr.toCalculatedFields === 'function') {
+      return new CustomDataFieldManager(anyMgr.toCalculatedFields());
+    }
+  }
+  return new CustomDataFieldManager();
+}
 
 export type IDataFieldDataArray = Array<Array<unknown>>;
 
@@ -166,6 +338,7 @@ export function computePivotSubtotal(
 
 export class FGenericPivotTable {
   private readonly _sourceData: IDataFieldDataArray;
+  private readonly _customDataFieldManager: CustomDataFieldManager;
   private _layout: PivotLayoutTypeEnum = PivotLayoutTypeEnum.tabular;
   private _options: Record<string, unknown> = {};
   private _rowFields: IPivotGenericFieldInstance[] = [];
@@ -174,8 +347,19 @@ export class FGenericPivotTable {
   private _filterFields: IPivotGenericFieldInstance[] = [];
   private _disposed = false;
 
-  constructor(sourceData: IDataFieldDataArray) {
+  constructor(
+    sourceData: IDataFieldDataArray,
+    customDataFieldManager?:
+      | CustomDataFieldManager
+      | ReadonlyArray<ICustomDataFieldInput | ISheetPivotCalculatedField>
+      | unknown
+  ) {
     this._sourceData = sourceData;
+    this._customDataFieldManager = resolveCustomDataFieldManager(customDataFieldManager);
+  }
+
+  getCustomDataFieldManager(): CustomDataFieldManager {
+    return this._customDataFieldManager;
   }
 
   private _findColumnIndexByName(name: string): number {
@@ -386,10 +570,69 @@ export class FGenericPivotTable {
       )
     );
 
-    const valFields =
-      this._valFields.length > 0
-        ? this._valFields
-        : [];
+    const customFields = this._customDataFieldManager.getCustomDataFields();
+    const findCustomField = (fieldOrName: string): ICustomDataFieldConfig | undefined => {
+      const key = fieldOrName.trim().toLowerCase();
+      return customFields.find(
+        (cf) => cf.id.toLowerCase() === key || cf.name.toLowerCase() === key
+      );
+    };
+
+    const explicitCustomIds = new Set<string>();
+    for (const vf of this._valFields) {
+      const matched = findCustomField(vf.name) ?? findCustomField(vf.displayName);
+      if (matched) explicitCustomIds.add(matched.id);
+    }
+
+    const autoCustomHandles: IPivotGenericFieldInstance[] = customFields
+      .filter((cf) => !explicitCustomIds.has(cf.id))
+      .map((cf, idx) => ({
+        id: cf.id,
+        sourceFieldIndex: -1 - idx,
+        name: cf.name,
+        displayName: cf.name,
+        area: PivotTableFiledAreaEnum.Value,
+        subtotal: PivotSubtotalTypeEnum.sum,
+        rename: () => {},
+        setSubtotalType: () => {},
+      }));
+
+    const valFields: IPivotGenericFieldInstance[] = [...this._valFields, ...autoCustomHandles];
+
+    const headerNames = this._sourceData[0] ?? [];
+    const buildGroupFieldSums = (subsetRows: unknown[][]): Map<string, number> => {
+      const sums = new Map<string, number>();
+      for (let c = 0; c < headerNames.length; c++) {
+        const sum = computePivotSubtotal(
+          subsetRows.map((r) => r[c]),
+          PivotSubtotalTypeEnum.sum
+        );
+        const hKey = String(headerNames[c] ?? '').trim().toLowerCase();
+        if (hKey) sums.set(hKey, sum);
+        sums.set(`col_${c}`, sum);
+        sums.set(colIndexToLetter(c).toLowerCase(), sum);
+      }
+      for (const cf of customFields) {
+        const val = evaluatePivotCalculatedFormula(cf.formula, sums);
+        sums.set(cf.name.trim().toLowerCase(), val);
+        sums.set(cf.id.toLowerCase(), val);
+      }
+      return sums;
+    };
+
+    const evaluateValueFieldForRows = (
+      vf: IPivotGenericFieldInstance,
+      subsetRows: unknown[][],
+      cachedSums?: Map<string, number>
+    ): number => {
+      const cf = findCustomField(vf.name) ?? findCustomField(vf.displayName);
+      if (cf) {
+        const sums = cachedSums ?? buildGroupFieldSums(subsetRows);
+        return sums.get(cf.id.toLowerCase()) ?? evaluatePivotCalculatedFormula(cf.formula, sums);
+      }
+      const vals = subsetRows.map((r) => r[vf.sourceFieldIndex]);
+      return computePivotSubtotal(vals, vf.subtotal);
+    };
 
     // Collect ordered unique row keys and column keys
     const rowKeys: string[][] = [];
@@ -453,16 +696,17 @@ export class FGenericPivotTable {
         const cellRows = matchingRowSubset.filter((row) =>
           this._colFields.every((cf, idx) => String(row[cf.sourceFieldIndex] ?? '') === ck[idx])
         );
+        const cellSums = customFields.length > 0 ? buildGroupFieldSums(cellRows) : undefined;
         for (const vf of valFields) {
-          const vals = cellRows.map((r) => r[vf.sourceFieldIndex]);
-          outRow.push(computePivotSubtotal(vals, vf.subtotal));
+          outRow.push(evaluateValueFieldForRows(vf, cellRows, cellSums));
         }
       }
 
       if (config.showColumnGrandTotal && this._colFields.length > 0 && valFields.length > 0) {
+        const rowSums =
+          customFields.length > 0 ? buildGroupFieldSums(matchingRowSubset) : undefined;
         for (const vf of valFields) {
-          const vals = matchingRowSubset.map((r) => r[vf.sourceFieldIndex]);
-          outRow.push(computePivotSubtotal(vals, vf.subtotal));
+          outRow.push(evaluateValueFieldForRows(vf, matchingRowSubset, rowSums));
         }
       }
       bodyRows.push(outRow);
@@ -474,15 +718,15 @@ export class FGenericPivotTable {
         const colRows = filteredRows.filter((row) =>
           this._colFields.every((cf, idx) => String(row[cf.sourceFieldIndex] ?? '') === ck[idx])
         );
+        const colSums = customFields.length > 0 ? buildGroupFieldSums(colRows) : undefined;
         for (const vf of valFields) {
-          const vals = colRows.map((r) => r[vf.sourceFieldIndex]);
-          grandRow.push(computePivotSubtotal(vals, vf.subtotal));
+          grandRow.push(evaluateValueFieldForRows(vf, colRows, colSums));
         }
       }
       if (config.showColumnGrandTotal && this._colFields.length > 0) {
+        const totalSums = customFields.length > 0 ? buildGroupFieldSums(filteredRows) : undefined;
         for (const vf of valFields) {
-          const vals = filteredRows.map((r) => r[vf.sourceFieldIndex]);
-          grandRow.push(computePivotSubtotal(vals, vf.subtotal));
+          grandRow.push(evaluateValueFieldForRows(vf, filteredRows, totalSums));
         }
       }
       bodyRows.push(grandRow);

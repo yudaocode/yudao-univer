@@ -27,10 +27,12 @@ import {
   ConvertTableToTextCommand,
   ConvertTextToTableCommand,
   DeleteDocAreaCommand,
+  DeleteDocColumnGroupCommand,
   DeleteDocNoteCommand,
   DeleteDocSdtCommand,
   DeleteDocTableColumnCommand,
   DeleteDocTableRowCommand,
+  DOC_CITATION_STYLES,
   type DocAreaMode,
   type DocCaptionCategory,
   type DocCrossRefDisplayMode,
@@ -49,6 +51,7 @@ import {
   EvaluateDocTableFormulasCommand,
   exportDocxBytes,
   FindAndReplaceDocTextCommand,
+  getColumnGroupConfigFromSnapshot,
   getDocAreasFromSnapshot,
   getDocCascadeRulesFromSnapshot,
   getDocCitationStyleFromSnapshot,
@@ -61,6 +64,7 @@ import {
   HighlightInvalidDocSdtCommand,
   type IDocAiRiskFinding,
   IDocAiCopilotService,
+  type IDocAuthorityCitation,
   type IDocCitationSource,
   type IDocDatasetGroup,
   IDocIoService,
@@ -72,6 +76,7 @@ import {
   InsertDocBookmarkCommand,
   InsertDocCaptionCommand,
   InsertDocCitationCommand,
+  InsertDocColumnGroupCommand,
   InsertDocCrossRefCommand,
   InsertDocEndnoteCommand,
   InsertDocFootnoteCommand,
@@ -79,9 +84,11 @@ import {
   InsertDocLiveFormulaCommand,
   InsertDocSdtCommand,
   InsertDocTableColumnCommand,
+  InsertDocTableOfAuthoritiesCommand,
   InsertDocTableRowCommand,
   InsertDocTermIndexCommand,
   InsertHorizontalDividerCommand,
+  listDocAuthorityCitations,
   listDocBookmarks,
   listDocCaptions,
   listDocCitations,
@@ -94,6 +101,7 @@ import {
   listDocTables,
   listLiveDocCharts,
   listLiveSmartArts,
+  MarkDocAuthorityCitationCommand,
   MarkDocIndexEntryCommand,
   MergeDocTableCellsCommand,
   parseDateRangePair,
@@ -105,6 +113,7 @@ import {
   RefreshDocCaptionsAndCrossRefsCommand,
   RefreshDocCitationsAndBibliographyCommand,
   RefreshDocTermIndexCommand,
+  RemoveDocAuthorityCitationCommand,
   RemoveDocBookmarkCommand,
   RemoveDocCascadeRuleCommand,
   RemoveDocLiveFormulaCommand,
@@ -116,6 +125,7 @@ import {
   SetDocActiveRoleCommand,
   SetDocAreaPropertiesCommand,
   SetDocCitationStyleCommand,
+  SetDocColumnsCommand,
   SetDocLineNumberingCommand,
   SetDocModeCommand,
   SetDocNoteSettingsCommand,
@@ -134,9 +144,11 @@ import {
   SortDocTableCommand,
   SplitDocTableCellCommand,
   UpdateAllDocFieldsCommand,
+  UpdateDocColumnGroupCommand,
   UpdateDocNoteCommand,
   UpdateDocSdtPropertiesCommand,
   UpdateDocSdtValueCommand,
+  UpdateDocTableOfAuthoritiesCommand,
   validateDocForm,
   verifyDocSnapshotSignature,
 } from '@yudaocode/univer-docs';
@@ -284,6 +296,12 @@ export const DocInspectorPanel: React.FC = () => {
   const [citVenueInput, setCitVenueInput] = useState('软件学报');
   const [citYearInput, setCitYearInput] = useState('2026');
   const [citSourceType, setCitSourceType] = useState<'J' | 'M' | 'C' | 'EB/OL' | 'S'>('J');
+  const [toaShortInput, setToaShortInput] = useState('民法典第509条');
+  const [toaLongInput, setToaLongInput] = useState('《中华人民共和国民法典》第五百零九条');
+  const [toaCategoryInput, setToaCategoryInput] =
+    useState<IDocAuthorityCitation['category']>('statutes');
+  const [toaPassimInput, setToaPassimInput] = useState(false);
+  const [colGapUnit, setColGapUnit] = useState<'pt' | 'mm'>('pt');
   const [indexTermInput, setIndexTermInput] = useState('数据透视表');
   const [indexCrossRefInput, setIndexCrossRefInput] = useState('');
   const [docxPasswordInput, setDocxPasswordInput] = useState('');
@@ -351,6 +369,8 @@ export const DocInspectorPanel: React.FC = () => {
   const crossRefs = listDocCrossRefs(snapshot);
   const citations = listDocCitations(snapshot);
   const citationStyle = getDocCitationStyleFromSnapshot(snapshot);
+  const authorityCitations = listDocAuthorityCitations(snapshot);
+  const columnGroupConfig = getColumnGroupConfigFromSnapshot(snapshot);
   const indexEntries = listDocIndexEntries(snapshot);
   const lineNumbering = getDocLineNumberingFromSnapshot(snapshot);
   const docNotes = listDocNotesFromSnapshot(snapshot);
@@ -2221,6 +2241,233 @@ export const DocInspectorPanel: React.FC = () => {
         </div>
         )}
 
+        {/* Multi-Column (`多栏分栏`) Layout Configuration Card */}
+        {(() => {
+          const activeColCount = columnGroupConfig?.columnCount ?? 1;
+          const activeGapPt = columnGroupConfig?.gapPt ?? 24;
+          const activeSepLine = Boolean(columnGroupConfig?.separatorLine);
+          const activeRatios = columnGroupConfig?.widthRatios ?? [];
+          const isLeftNarrow =
+            activeColCount === 2 &&
+            !columnGroupConfig?.equalWidth &&
+            activeRatios.length === 2 &&
+            activeRatios[0]! < activeRatios[1]!;
+          const isRightNarrow =
+            activeColCount === 2 &&
+            !columnGroupConfig?.equalWidth &&
+            activeRatios.length === 2 &&
+            activeRatios[0]! > activeRatios[1]!;
+          const displayedGap =
+            colGapUnit === 'mm'
+              ? Number((activeGapPt / 2.83465).toFixed(1))
+              : Number(activeGapPt.toFixed(1));
+
+          const applyColumnPreset = (
+            count: 1 | 2 | 3 | 4,
+            ratios?: number[],
+            equalWidth = true
+          ) => {
+            if (count === 1) {
+              commandService.syncExecuteCommand(SetDocColumnsCommand.id, {
+                unitId: unit.getUnitId(),
+                columnCount: 1,
+              });
+              return;
+            }
+            const opts = {
+              gapPt: activeGapPt,
+              widthRatios:
+                ratios ?? Array.from({ length: count }, () => Number((1 / count).toFixed(4))),
+              equalWidth,
+              separatorLine: activeSepLine,
+            };
+            commandService.syncExecuteCommand(InsertDocColumnGroupCommand.id, {
+              unitId: unit.getUnitId(),
+              columnCount: count,
+              options: opts,
+            });
+          };
+
+          return (
+            <div className="yudao-doc-section" data-testid="yudao-multi-column-card">
+              <div className="yudao-doc-section-title">
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                  <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                    <rect x="2" y="2.5" width="5" height="11" rx="1" stroke="#2c53f1" strokeWidth="1.3" />
+                    <rect x="9" y="2.5" width="5" height="11" rx="1" stroke="#2c53f1" strokeWidth="1.3" />
+                  </svg>
+                  {t('yudaoDocs.proPanel.multiColumnTitle', '多栏分栏版式配置')}
+                </span>
+                <span
+                  data-testid="yudao-multi-column-status"
+                  style={{
+                    fontSize: 10.5,
+                    padding: '1px 6px',
+                    borderRadius: 999,
+                    background: activeColCount > 1 ? '#f3f5ff' : '#eeeff1',
+                    color: activeColCount > 1 ? '#2c53f1' : '#7d8698',
+                    fontWeight: 500,
+                  }}
+                >
+                  {activeColCount > 1 ? `${activeColCount} 栏` : '单栏'}
+                </span>
+              </div>
+              <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  data-testid="yudao-column-preset-1"
+                  className={`yudao-doc-mini-btn ${activeColCount === 1 ? 'is-soft-primary' : ''}`}
+                  onClick={() => applyColumnPreset(1)}
+                >
+                  {t('yudaoDocs.proPanel.colSingle', '单栏 (1)')}
+                </button>
+                <button
+                  type="button"
+                  data-testid="yudao-column-preset-2"
+                  className={`yudao-doc-mini-btn ${activeColCount === 2 && !isLeftNarrow && !isRightNarrow ? 'is-soft-primary' : ''}`}
+                  onClick={() => applyColumnPreset(2)}
+                >
+                  {t('yudaoDocs.proPanel.colDouble', '双栏 (2)')}
+                </button>
+                <button
+                  type="button"
+                  data-testid="yudao-column-preset-3"
+                  className={`yudao-doc-mini-btn ${activeColCount === 3 ? 'is-soft-primary' : ''}`}
+                  onClick={() => applyColumnPreset(3)}
+                >
+                  {t('yudaoDocs.proPanel.colTriple', '三栏 (3)')}
+                </button>
+                <button
+                  type="button"
+                  data-testid="yudao-column-preset-4"
+                  className={`yudao-doc-mini-btn ${activeColCount === 4 ? 'is-soft-primary' : ''}`}
+                  onClick={() => applyColumnPreset(4)}
+                >
+                  {t('yudaoDocs.proPanel.colQuad', '四栏 (4)')}
+                </button>
+                <button
+                  type="button"
+                  data-testid="yudao-column-preset-left-narrow"
+                  className={`yudao-doc-mini-btn ${isLeftNarrow ? 'is-soft-primary' : ''}`}
+                  onClick={() => applyColumnPreset(2, [0.35, 0.65], false)}
+                >
+                  {t('yudaoDocs.proPanel.colLeftNarrow', '偏左双栏')}
+                </button>
+                <button
+                  type="button"
+                  data-testid="yudao-column-preset-right-narrow"
+                  className={`yudao-doc-mini-btn ${isRightNarrow ? 'is-soft-primary' : ''}`}
+                  onClick={() => applyColumnPreset(2, [0.65, 0.35], false)}
+                >
+                  {t('yudaoDocs.proPanel.colRightNarrow', '偏右双栏')}
+                </button>
+              </div>
+              <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 11 }}>
+                  <span style={{ color: '#4e5565', whiteSpace: 'nowrap' }}>
+                    {t('yudaoDocs.proPanel.colGapLabel', '栏间距')}
+                  </span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={144}
+                    step={colGapUnit === 'mm' ? 0.5 : 2}
+                    data-testid="yudao-column-gap-input"
+                    value={displayedGap}
+                    onChange={(e) => {
+                      const raw = Math.max(0, Number(e.target.value) || 0);
+                      const nextGapPt =
+                        colGapUnit === 'mm' ? Number((raw * 2.83465).toFixed(2)) : raw;
+                      if (columnGroupConfig) {
+                        commandService.syncExecuteCommand(UpdateDocColumnGroupCommand.id, {
+                          unitId: unit.getUnitId(),
+                          patch: { gapPt: nextGapPt },
+                        });
+                      } else {
+                        commandService.syncExecuteCommand(InsertDocColumnGroupCommand.id, {
+                          unitId: unit.getUnitId(),
+                          columnCount: 2,
+                          options: { gapPt: nextGapPt, separatorLine: activeSepLine },
+                        });
+                      }
+                    }}
+                    style={{
+                      width: 54,
+                      fontSize: 11,
+                      padding: '2px 4px',
+                      border: '1px solid #e3e5ea',
+                      borderRadius: 4,
+                      background: '#ffffff',
+                    }}
+                  />
+                  <select
+                    data-testid="yudao-column-gap-unit-select"
+                    value={colGapUnit}
+                    onChange={(e) => setColGapUnit(e.target.value as 'pt' | 'mm')}
+                    style={{
+                      fontSize: 10.5,
+                      padding: '2px 4px',
+                      border: '1px solid #e3e5ea',
+                      borderRadius: 4,
+                      background: '#ffffff',
+                    }}
+                  >
+                    <option value="pt">pt</option>
+                    <option value="mm">mm</option>
+                  </select>
+                </label>
+                <label
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 4,
+                    fontSize: 11,
+                    color: '#31363f',
+                    cursor: 'pointer',
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    data-testid="yudao-column-separator-checkbox"
+                    checked={activeSepLine}
+                    onChange={(e) => {
+                      const nextSep = e.target.checked;
+                      if (columnGroupConfig) {
+                        commandService.syncExecuteCommand(UpdateDocColumnGroupCommand.id, {
+                          unitId: unit.getUnitId(),
+                          patch: { separatorLine: nextSep },
+                        });
+                      } else {
+                        commandService.syncExecuteCommand(InsertDocColumnGroupCommand.id, {
+                          unitId: unit.getUnitId(),
+                          columnCount: 2,
+                          options: { gapPt: activeGapPt, separatorLine: nextSep },
+                        });
+                      }
+                    }}
+                  />
+                  <span>{t('yudaoDocs.proPanel.colSeparatorLine', '栏间分隔线')}</span>
+                </label>
+                {columnGroupConfig && (
+                  <button
+                    type="button"
+                    data-testid="yudao-remove-column-group-btn"
+                    className="yudao-doc-mini-btn"
+                    style={{ marginLeft: 'auto', fontSize: 10.5, padding: '2px 6px' }}
+                    onClick={() =>
+                      commandService.syncExecuteCommand(DeleteDocColumnGroupCommand.id, {
+                        unitId: unit.getUnitId(),
+                      })
+                    }
+                  >
+                    {t('yudaoDocs.proPanel.removeColumnsBtn', '取消分栏')}
+                  </button>
+                )}
+              </div>
+            </div>
+          );
+        })()}
+
         {/* Page Borders & Binding Gutter (`<w:pgBorders>` & `<w:pgMar w:gutter>`) */}
         <div className="yudao-doc-section" data-testid="yudao-page-border-gutter-card">
           <div className="yudao-doc-section-title">
@@ -2943,10 +3190,27 @@ export const DocInspectorPanel: React.FC = () => {
                 color: '#1b1c1f',
               }}
             >
-              <option value="GBT7714">GB/T 7714</option>
-              <option value="APA">APA</option>
-              <option value="IEEE">IEEE</option>
-              <option value="MLA">MLA</option>
+              {DOC_CITATION_STYLES.map((styleKey) => {
+                const styleLabels: Record<CitationStyle, string> = {
+                  GBT7714: 'GB/T 7714',
+                  APA: 'APA (7th)',
+                  IEEE: 'IEEE',
+                  MLA: 'MLA (9th)',
+                  Chicago: 'Chicago',
+                  Harvard: 'Harvard',
+                  Vancouver: 'Vancouver',
+                  AMA: 'AMA',
+                  Turabian: 'Turabian',
+                  Bluebook: 'Bluebook',
+                  OSCOLA: 'OSCOLA',
+                  ACS: 'ACS',
+                };
+                return (
+                  <option key={styleKey} value={styleKey}>
+                    {styleLabels[styleKey] || styleKey}
+                  </option>
+                );
+              })}
             </select>
           </div>
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4 }}>
@@ -3047,6 +3311,175 @@ export const DocInspectorPanel: React.FC = () => {
               刷新引文格式
             </button>
           </div>
+        </div>
+
+        <div className="yudao-doc-section" data-testid="yudao-table-of-authorities-card">
+          <div className="yudao-doc-section-title">
+            <span>
+              {t('yudaoDocs.proPanel.toaTitle', '法规判例引证表 (TA / TOA)')} ({authorityCitations.length})
+            </span>
+            <button
+              type="button"
+              data-testid="yudao-update-toa-btn"
+              className="yudao-doc-mini-btn"
+              style={{ padding: '2px 6px', fontSize: 10.5 }}
+              onClick={() =>
+                commandService.syncExecuteCommand(UpdateDocTableOfAuthoritiesCommand.id, {
+                  unitId: unit.getUnitId(),
+                })
+              }
+            >
+              {t('yudaoDocs.proPanel.updateToaBtn', '刷新引证表')}
+            </button>
+          </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+            <div style={{ display: 'flex', gap: 4 }}>
+              <input
+                type="text"
+                data-testid="yudao-toa-short-input"
+                placeholder={t('yudaoDocs.proPanel.toaShortPlaceholder', '简称引证（如 民法典第509条）')}
+                value={toaShortInput}
+                onChange={(e) => setToaShortInput(e.target.value)}
+                style={{ flex: 1, fontSize: 11, padding: '3px 6px', border: '1px solid #e3e5ea', borderRadius: 5 }}
+              />
+              <select
+                data-testid="yudao-toa-category-select"
+                value={toaCategoryInput}
+                onChange={(e) =>
+                  setToaCategoryInput(e.target.value as IDocAuthorityCitation['category'])
+                }
+                style={{ width: 132, fontSize: 10.5, padding: '2px 4px', border: '1px solid #e3e5ea', borderRadius: 5 }}
+              >
+                <option value="cases">{t('yudaoDocs.proPanel.toaCategoryCases', '判例与裁判文书 (cases)')}</option>
+                <option value="statutes">{t('yudaoDocs.proPanel.toaCategoryStatutes', '法律与法规 (statutes)')}</option>
+                <option value="otherAuthorities">{t('yudaoDocs.proPanel.toaCategoryOther', '其他权威引证 (otherAuthorities)')}</option>
+                <option value="rules">{t('yudaoDocs.proPanel.toaCategoryRules', '规则与司法解释 (rules)')}</option>
+                <option value="treatises">{t('yudaoDocs.proPanel.toaCategoryTreatises', '专著与学术文献 (treatises)')}</option>
+                <option value="regulations">{t('yudaoDocs.proPanel.toaCategoryRegulations', '规章与标准规范 (regulations)')}</option>
+                <option value="constitutionalProvisions">{t('yudaoDocs.proPanel.toaCategoryConstitutional', '宪法性条款 (constitutionalProvisions)')}</option>
+              </select>
+            </div>
+            <input
+              type="text"
+              data-testid="yudao-toa-long-input"
+              placeholder={t('yudaoDocs.proPanel.toaLongPlaceholder', '完整引证（如 《中华人民共和国民法典》第509条）')}
+              value={toaLongInput}
+              onChange={(e) => setToaLongInput(e.target.value)}
+              style={{ fontSize: 11, padding: '3px 6px', border: '1px solid #e3e5ea', borderRadius: 5 }}
+            />
+          </div>
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+            <button
+              type="button"
+              data-testid="yudao-mark-authority-btn"
+              className="yudao-doc-mini-btn"
+              onClick={() => {
+                if (!toaShortInput.trim()) return;
+                commandService.syncExecuteCommand(MarkDocAuthorityCitationCommand.id, {
+                  unitId: unit.getUnitId(),
+                  options: {
+                    shortCitation: toaShortInput.trim(),
+                    longCitation: toaLongInput.trim() || toaShortInput.trim(),
+                    category: toaCategoryInput,
+                    passim: toaPassimInput,
+                  },
+                });
+              }}
+            >
+              {t('yudaoDocs.proPanel.markAuthorityBtn', '+ 标记引证 (TA)')}
+            </button>
+            <button
+              type="button"
+              data-testid="yudao-insert-toa-btn"
+              className="yudao-doc-mini-btn is-soft-primary"
+              onClick={() =>
+                commandService.syncExecuteCommand(InsertDocTableOfAuthoritiesCommand.id, {
+                  unitId: unit.getUnitId(),
+                  options: {
+                    category: 'all',
+                    includePassim: true,
+                    leader: 'dot',
+                  },
+                })
+              }
+            >
+              {t('yudaoDocs.proPanel.insertToaBtn', '插入引证表')}
+            </button>
+            <label
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 4,
+                fontSize: 10.5,
+                color: '#4e5565',
+                cursor: 'pointer',
+                marginLeft: 'auto',
+              }}
+            >
+              <input
+                type="checkbox"
+                data-testid="yudao-toa-passim-checkbox"
+                checked={toaPassimInput}
+                onChange={(e) => setToaPassimInput(e.target.checked)}
+              />
+              <span>{t('yudaoDocs.proPanel.toaPassimLabel', 'passim')}</span>
+            </label>
+          </div>
+          {authorityCitations.length > 0 && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+              {authorityCitations.map((entry) => (
+                <div
+                  key={entry.id}
+                  data-testid="yudao-toa-entry-item"
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: 6,
+                    padding: '4px 7px',
+                    borderRadius: 5,
+                    background: '#ffffff',
+                    border: '1px solid #e3e5ea',
+                    fontSize: 11,
+                  }}
+                >
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={{ fontWeight: 600, color: '#1b1c1f' }}>
+                      {entry.shortCitation}
+                      <span style={{ color: '#7d8698', fontWeight: 400, marginLeft: 5, fontSize: 10 }}>
+                        [{entry.category}]
+                      </span>
+                    </div>
+                    <div
+                      style={{
+                        color: '#4e5565',
+                        fontSize: 10.5,
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {entry.longCitation}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="yudao-remove-authority-btn"
+                    className="yudao-doc-mini-btn"
+                    style={{ padding: '1px 5px', fontSize: 10 }}
+                    onClick={() =>
+                      commandService.syncExecuteCommand(RemoveDocAuthorityCitationCommand.id, {
+                        unitId: unit.getUnitId(),
+                        id: entry.id,
+                      })
+                    }
+                  >
+                    {t('yudaoDocs.proPanel.removeAuthorityBtn', '移除')}
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
 
         <div className="yudao-doc-section" data-testid="yudao-term-index-card">

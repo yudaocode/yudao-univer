@@ -1,6 +1,13 @@
-import type { Injector } from '@univerjs/core';
+import {
+  ICommandService,
+  type Injector,
+  IUniverInstanceService,
+  UniverInstanceType,
+  type Workbook,
+} from '@univerjs/core';
 import { FEnum, FEventName, type FUniver, type IEventBase } from '@univerjs/core/facade';
 import {
+  AddOrUpdateSheetShapeCommand,
   ChartAggregationTarget,
   ChartAllSeriesStyleTarget,
   ChartAppearanceTarget,
@@ -52,6 +59,8 @@ import {
   FormulaReferenceType,
   FormulaShapeResultStatus,
   ImageFillModeEnum,
+  isFormulaErrorToken,
+  ISheetTemplateService,
   PivotCallbackEnum,
   PivotCellStyleTypeEnum,
   PivotChartSourceKind,
@@ -84,6 +93,8 @@ import {
   PrintPaperSize,
   PrintScale,
   RecordValueType,
+  RemoveSheetShapeCommand,
+  resolveShapeDisplayText,
   SectionType,
   ShapeArrowSizeEnum,
   ShapeArrowTypeEnum,
@@ -487,10 +498,28 @@ export interface ISheetSparklineChangedEventParams extends IEventBase {
   [key: string]: unknown;
 }
 
+export interface IFormulaShapeResultChangedEventParams extends IEventBase {
+  unitId: string;
+  subUnitId: string;
+  shapeId: string;
+  formula: string;
+  previousDisplayText?: string;
+  displayText: string;
+  previousText?: string;
+  text: string;
+  result: {
+    status: FormulaShapeResultStatus;
+    value: unknown;
+    displayText: string;
+  };
+  [key: string]: unknown;
+}
+
 export interface IFSheetsProEventNameMixin {
   readonly ChartAdded: 'ChartAdded';
   readonly ChartChanged: 'ChartChanged';
   readonly ChartRemoved: 'ChartRemoved';
+  readonly FormulaShapeResultChanged: 'FormulaShapeResultChanged';
   readonly BeforePivotTableAdd: 'BeforePivotTableAdd';
   readonly PivotTableAdded: 'PivotTableAdded';
   readonly BeforePivotTableMove: 'BeforePivotTableMove';
@@ -537,6 +566,7 @@ export interface ISheetsProEventParamConfig {
   ChartAdded: ISheetChartEventParams;
   ChartChanged: ISheetChartEventParams;
   ChartRemoved: ISheetChartEventParams;
+  FormulaShapeResultChanged: IFormulaShapeResultChangedEventParams;
   BeforePivotTableAdd: IPivotTableAddEventParams;
   PivotTableAdded: IPivotTableAddEventParams;
   BeforePivotTableMove: IPivotTableMoveEventParams;
@@ -623,6 +653,7 @@ export class FSheetsProEventNameMixin extends FEventName implements IFSheetsProE
   override get TimelineChanged(): 'TimelineChanged' { return 'TimelineChanged'; }
   override get TimelineRemoved(): 'TimelineRemoved' { return 'TimelineRemoved'; }
   override get SheetSparklineChanged(): 'SheetSparklineChanged' { return 'SheetSparklineChanged'; }
+  override get FormulaShapeResultChanged(): 'FormulaShapeResultChanged' { return 'FormulaShapeResultChanged' as const; }
 }
 
 FEventName.extend(FSheetsProEventNameMixin);
@@ -642,6 +673,158 @@ declare module '@univerjs/core/facade' {
 // ============================================================================
 
 const FUNIVER_EVENT_TARGETS = new WeakMap<Injector, Set<FUniver>>();
+const FORMULA_SHAPE_WATCHERS = new WeakSet<Injector>();
+
+function buildFormulaShapeResultPayload(displayText: string): {
+  status: FormulaShapeResultStatus;
+  value: unknown;
+  displayText: string;
+} {
+  if (!displayText) {
+    return { status: FormulaShapeResultStatus.EMPTY, value: null, displayText: '' };
+  }
+  if (isFormulaErrorToken(displayText)) {
+    return { status: FormulaShapeResultStatus.ERROR, value: displayText, displayText };
+  }
+  const asNum = Number(displayText);
+  const value = !Number.isNaN(asNum) && displayText.trim() !== '' ? asNum : displayText;
+  return {
+    status: FormulaShapeResultStatus.SUCCESS,
+    value,
+    displayText,
+  };
+}
+
+function attachFormulaShapeResultWatcher(injector: Injector, api: FUniver): void {
+  if (FORMULA_SHAPE_WATCHERS.has(injector)) return;
+  FORMULA_SHAPE_WATCHERS.add(injector);
+
+  try {
+    if (!injector.has(ICommandService) || !injector.has(IUniverInstanceService)) {
+      return;
+    }
+    const commandService = injector.get(ICommandService);
+    const instanceService = injector.get(IUniverInstanceService);
+    const displayCache = new Map<string, string>();
+
+    const evaluateUnitFormulaShapes = (wb: Workbook, emitChanges: boolean) => {
+      if (!injector.has(ISheetTemplateService)) return;
+      const tplSvc = injector.get(ISheetTemplateService);
+      const unitId = wb.getUnitId();
+      const shapes = tplSvc.getShapes(unitId);
+      if (!shapes || shapes.length === 0) return;
+
+      for (const sh of shapes) {
+        const fbFormula = (sh.shapeData as { formulaBinding?: { formula?: string } } | undefined)
+          ?.formulaBinding?.formula;
+        const formula = sh.formula ?? fbFormula;
+        const cacheKey = `${unitId}::${sh.id}`;
+        if (!formula) {
+          displayCache.delete(cacheKey);
+          continue;
+        }
+        const sheet =
+          wb.getSheetBySheetId(sh.sheetId) ??
+          wb.getSheetBySheetName(sh.sheetId) ??
+          wb.getActiveSheet() ??
+          wb.getSheets()[0];
+        const nextText = sheet ? resolveShapeDisplayText(sheet.getConfig(), sh) : (sh.text ?? '');
+        const prevText = displayCache.get(cacheKey);
+        displayCache.set(cacheKey, nextText);
+        if (emitChanges && (prevText === undefined || prevText !== nextText)) {
+          fireSheetsProEvent(injector, 'FormulaShapeResultChanged', {
+            unitId,
+            subUnitId: sh.sheetId,
+            shapeId: sh.id,
+            formula,
+            ...(prevText !== undefined
+              ? { previousDisplayText: prevText, previousText: prevText }
+              : {}),
+            displayText: nextText,
+            text: nextText,
+            result: buildFormulaShapeResultPayload(nextText),
+          });
+        }
+      }
+    };
+
+    const resolveTargetWorkbooks = (params?: Record<string, unknown>): Workbook[] => {
+      const explicitId = typeof params?.unitId === 'string' ? params.unitId : undefined;
+      if (explicitId) {
+        const direct = instanceService.getUnit<Workbook>(
+          explicitId,
+          UniverInstanceType.UNIVER_SHEET
+        );
+        return direct ? [direct] : [];
+      }
+      const all = instanceService.getAllUnitsForType<Workbook>(UniverInstanceType.UNIVER_SHEET);
+      if (all && all.length > 0) return all;
+      const cur = instanceService.getCurrentUnitOfType<Workbook>(UniverInstanceType.UNIVER_SHEET);
+      return cur ? [cur] : [];
+    };
+
+    const beforeDisp = commandService.beforeCommandExecuted((info) => {
+      if (info.id === 'sheet.operation.set-selections') return;
+      for (const wb of resolveTargetWorkbooks(info.params as Record<string, unknown> | undefined)) {
+        evaluateUnitFormulaShapes(wb, false);
+      }
+    });
+
+    const afterDisp = commandService.onCommandExecuted((info) => {
+      if (info.id === 'sheet.operation.set-selections') return;
+      const params = (info.params ?? {}) as Record<string, unknown>;
+      if (info.id === RemoveSheetShapeCommand.id && typeof params.shapeId === 'string') {
+        for (const wb of resolveTargetWorkbooks(params)) {
+          displayCache.delete(`${wb.getUnitId()}::${params.shapeId}`);
+        }
+        return;
+      }
+      const isAddOrUpdateShape = info.id === AddOrUpdateSheetShapeCommand.id;
+      for (const wb of resolveTargetWorkbooks(params)) {
+        if (isAddOrUpdateShape) {
+          const shapeParam = params.shape as {
+            id?: string;
+            sheetId?: string;
+            formula?: string;
+            shapeData?: { formulaBinding?: { formula?: string } };
+          } | undefined;
+          const formula = shapeParam?.formula ?? shapeParam?.shapeData?.formulaBinding?.formula;
+          if (shapeParam?.id && formula && injector.has(ISheetTemplateService)) {
+            const tplSvc = injector.get(ISheetTemplateService);
+            const cacheKey = `${wb.getUnitId()}::${shapeParam.id}`;
+            if (!displayCache.has(cacheKey)) {
+              const live = tplSvc.getShapes(wb.getUnitId()).find((s) => s.id === shapeParam.id);
+              if (live) {
+                const sheet =
+                  wb.getSheetBySheetId(live.sheetId) ??
+                  wb.getActiveSheet() ??
+                  wb.getSheets()[0];
+                const nextText = sheet ? resolveShapeDisplayText(sheet.getConfig(), live) : '';
+                displayCache.set(cacheKey, nextText);
+                fireSheetsProEvent(injector, 'FormulaShapeResultChanged', {
+                  unitId: wb.getUnitId(),
+                  subUnitId: live.sheetId,
+                  shapeId: live.id,
+                  formula,
+                  displayText: nextText,
+                  text: nextText,
+                  result: buildFormulaShapeResultPayload(nextText),
+                });
+                continue;
+              }
+            }
+          }
+        }
+        evaluateUnitFormulaShapes(wb, true);
+      }
+    });
+
+    api.disposeWithMe(beforeDisp);
+    api.disposeWithMe(afterDisp);
+  } catch {
+    // Ignore in bare test harnesses without full DI bindings
+  }
+}
 
 export function registerFacadeInstanceForEvents(injector: Injector, api: FUniver): void {
   let set = FUNIVER_EVENT_TARGETS.get(injector);
@@ -650,6 +833,7 @@ export function registerFacadeInstanceForEvents(injector: Injector, api: FUniver
     FUNIVER_EVENT_TARGETS.set(injector, set);
   }
   set.add(api);
+  attachFormulaShapeResultWatcher(injector, api);
   api.disposeWithMe({
     dispose: () => {
       set?.delete(api);

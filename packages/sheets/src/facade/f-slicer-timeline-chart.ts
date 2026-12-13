@@ -19,6 +19,7 @@ import {
   compileTimelineCondition,
   compileTimelineRange,
   excelSerialToIsoDate,
+  exportWorkbookChartPngDataUrl,
   exportWorkbookChartSvg,
   extractSlicerMemberItems,
   extractTimelineBuckets,
@@ -3089,7 +3090,7 @@ export class FChart {
     return this._reorderAmongSiblings(index);
   }
 
-  exportSvg(): string {
+  exportSvg(options?: { width?: number; height?: number }): string {
     const cfg = this._syncFromStore();
     const tplSvc = this._host.getInjector().get(ISheetTemplateService);
     const allCharts = tplSvc.getCharts(this._host.getId());
@@ -3098,16 +3099,106 @@ export class FChart {
       this._host.getWorkbook().save(),
       list,
       cfg.sheetId || this._host.getWorkbook().getActiveSheet()?.getSheetId() || '',
-      cfg.id
+      cfg.id,
+      options
     );
   }
 
-  async exportImage(_options?: {
+  async exportImage(options?: {
     format?: 'svg' | 'png' | string;
     width?: number;
     height?: number;
   }): Promise<string> {
-    const svg = this.exportSvg();
+    const cfg = this._syncFromStore();
+    const fmt = String(options?.format ?? 'svg').trim().toLowerCase();
+    const targetWidth =
+      options?.width !== undefined && Number.isFinite(options.width) && options.width > 0
+        ? Math.max(1, Math.round(options.width))
+        : Math.max(1, Math.round(cfg.width || 480));
+    const targetHeight =
+      options?.height !== undefined && Number.isFinite(options.height) && options.height > 0
+        ? Math.max(1, Math.round(options.height))
+        : Math.max(1, Math.round(cfg.height || 288));
+
+    if (fmt === 'png') {
+      const tplSvc = this._host.getInjector().get(ISheetTemplateService);
+      const allCharts = tplSvc.getCharts(this._host.getId());
+      const list = allCharts.some((c) => c.id === cfg.id) ? allCharts : [...allCharts, cfg];
+      const sheetId =
+        cfg.sheetId || this._host.getWorkbook().getActiveSheet()?.getSheetId() || '';
+      const svgForPng = exportWorkbookChartSvg(this._host.getWorkbook().save(), list, sheetId, cfg.id, {
+        width: targetWidth,
+        height: targetHeight,
+      });
+
+      const isHeadlessDom =
+        typeof navigator !== 'undefined' &&
+        /jsdom|happy-dom/i.test(String(navigator.userAgent ?? ''));
+      if (
+        !isHeadlessDom &&
+        typeof document !== 'undefined' &&
+        typeof Image !== 'undefined' &&
+        svgForPng
+      ) {
+        try {
+          const canvas = document.createElement('canvas');
+          canvas.width = targetWidth;
+          canvas.height = targetHeight;
+          const ctx = canvas.getContext('2d');
+          if (ctx) {
+            const canvasUri = await new Promise<string | null>((resolve) => {
+              let settled = false;
+              const finish = (val: string | null) => {
+                if (!settled) {
+                  settled = true;
+                  resolve(val);
+                }
+              };
+              const timer = setTimeout(() => finish(null), 150);
+              const img = new Image();
+              img.onload = () => {
+                clearTimeout(timer);
+                try {
+                  ctx.fillStyle = '#FFFFFF';
+                  ctx.fillRect(0, 0, targetWidth, targetHeight);
+                  ctx.drawImage(img, 0, 0, targetWidth, targetHeight);
+                  const out = canvas.toDataURL('image/png');
+                  finish(out && out.startsWith('data:image/png;base64,') ? out : null);
+                } catch {
+                  finish(null);
+                }
+              };
+              img.onerror = () => {
+                clearTimeout(timer);
+                finish(null);
+              };
+              img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgForPng)}`;
+            });
+            if (canvasUri) {
+              return canvasUri;
+            }
+          }
+        } catch {
+          // Fall through to pure-TS PNG encoder
+        }
+      }
+
+      return exportWorkbookChartPngDataUrl(
+        this._host.getWorkbook().save(),
+        list,
+        sheetId,
+        cfg.id,
+        {
+          width: targetWidth,
+          height: targetHeight,
+        }
+      );
+    }
+
+    const svg = this.exportSvg({
+      width: options?.width,
+      height: options?.height,
+    });
     return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
   }
 

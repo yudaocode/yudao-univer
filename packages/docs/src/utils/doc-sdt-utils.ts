@@ -53,6 +53,7 @@ import {
   type IDocMiniSheet,
   type IDocNoteEntry,
   type IDocParsedBindingKey,
+  type IDocPermissionConfig,
   type IDocQuoteBlock,
   type IDocResolvedSdtControl,
   type IDocRiskAlertItem,
@@ -80,6 +81,7 @@ import {
   YUDAO_DOCS_FOOTNOTES,
   YUDAO_DOCS_LINE_NUMBERING,
   YUDAO_DOCS_MINI_SHEETS,
+  YUDAO_DOCS_PERMISSION_CONFIG_RESOURCE,
   YUDAO_DOCS_REVISIONS,
   YUDAO_DOCS_SMARTART,
   YUDAO_DOCS_TEMPLATE_RESOURCE,
@@ -357,6 +359,25 @@ export function readDocTemplateMetadataFromSnapshot(
     base.crossRefs = crossRefsRes;
   }
 
+  const permissionConfigRes = parseNamedDocResourceObject<IDocPermissionConfig>(
+    resources,
+    YUDAO_DOCS_PERMISSION_CONFIG_RESOURCE
+  );
+  if (permissionConfigRes) {
+    base.permissionConfig = {
+      ...(base.permissionConfig ?? {}),
+      ...permissionConfigRes,
+      points: {
+        ...(base.permissionConfig?.points ?? {}),
+        ...(permissionConfigRes.points ?? {}),
+      },
+      objectLocks: {
+        ...(base.permissionConfig?.objectLocks ?? {}),
+        ...(permissionConfigRes.objectLocks ?? {}),
+      },
+    };
+  }
+
   return base;
 }
 
@@ -372,6 +393,7 @@ const SYNCED_NAMED_DOC_RESOURCES = new Set<string>([
   YUDAO_DOCS_LINE_NUMBERING,
   YUDAO_DOCS_CAPTIONS,
   YUDAO_DOCS_CROSS_REFS,
+  YUDAO_DOCS_PERMISSION_CONFIG_RESOURCE,
 ]);
 
 export function writeDocTemplateMetadataToSnapshot<T extends Partial<IDocumentData>>(
@@ -449,7 +471,10 @@ export function writeDocTemplateMetadataToSnapshot<T extends Partial<IDocumentDa
     Boolean(metadata.signatureSeal) ||
     Boolean(metadata.citationStyle) ||
     Boolean(metadata.indexEntries?.length) ||
-    Boolean(metadata.termIndexConfig);
+    Boolean(metadata.termIndexConfig) ||
+    Boolean(metadata.permissionConfig && Object.keys(metadata.permissionConfig).length > 0) ||
+    Boolean(metadata.authorityCitations?.length) ||
+    Boolean(metadata.toaConfig);
 
   if (hasContent) {
     resources.push({
@@ -526,6 +551,13 @@ export function writeDocTemplateMetadataToSnapshot<T extends Partial<IDocumentDa
       id: YUDAO_DOCS_CROSS_REFS,
       name: YUDAO_DOCS_CROSS_REFS,
       data: JSON.stringify(metadata.crossRefs),
+    });
+  }
+  if (metadata.permissionConfig && Object.keys(metadata.permissionConfig).length > 0) {
+    resources.push({
+      id: YUDAO_DOCS_PERMISSION_CONFIG_RESOURCE,
+      name: YUDAO_DOCS_PERMISSION_CONFIG_RESOURCE,
+      data: JSON.stringify(metadata.permissionConfig),
     });
   }
   snapshot.resources = resources;

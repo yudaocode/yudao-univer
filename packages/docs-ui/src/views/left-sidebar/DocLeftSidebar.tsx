@@ -39,6 +39,7 @@ import {
   InsertDocSdtCommand,
   InsertDocShapeCommand,
   InsertDocSmartArtCommand,
+  InsertDocTableOfAuthoritiesCommand,
   InsertDocTableOfContentsCommand,
   InsertStyledSeparatorCommand,
   listDocSdtControls,
@@ -789,6 +790,19 @@ export const DocLeftSidebar: React.FC = () => {
                   }
                 >
                   + 自动目录
+                </button>
+                <button
+                  type="button"
+                  data-testid="yudao-sidebar-insert-toa-btn"
+                  className="yudao-doc-mini-btn"
+                  onClick={() =>
+                    commandService.syncExecuteCommand(InsertDocTableOfAuthoritiesCommand.id, {
+                      unitId: unit.getUnitId(),
+                      options: { category: 'all', includePassim: true, leader: 'dot' },
+                    })
+                  }
+                >
+                  + 法规引证表
                 </button>
                 <button
                   type="button"

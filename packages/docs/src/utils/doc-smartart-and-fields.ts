@@ -25,6 +25,8 @@ import type {
   DocFieldType,
   DocMailMergeBatchFormat,
   DocSmartArtLayout,
+  DocTableOfAuthoritiesLeader,
+  IDocAuthorityCitation,
   IDocAuthorityEntry,
   IDocBuildingBlockEntry,
   IDocCaptionEntry,
@@ -33,9 +35,12 @@ import type {
   IDocFieldContext,
   IDocFieldEntry,
   IDocImageTransformSpec,
+  IDocInsertTableOfAuthoritiesOptions,
   IDocMailMergeBatchResultItem,
+  IDocMarkAuthorityCitationOptions,
   IDocSmartArtNode,
   IDocSmartArtSpec,
+  IDocTableOfAuthoritiesBlockConfig,
   IDocTableOfAuthoritiesOptions,
   IDocTableOfAuthoritiesResult,
   IDocTableOfAuthoritiesSection,
@@ -3352,11 +3357,31 @@ export function refreshCitationsAndBibliographyInSnapshot(
   return workingSnapshot;
 }
 
+export function normalizeCitationStyle(style: string | undefined): CitationStyle {
+  const key = String(style || 'GBT7714').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+  if (key === 'gb7714' || key === 'gbt7714') return 'GBT7714';
+  if (key === 'apa') return 'APA';
+  if (key === 'ieee') return 'IEEE';
+  if (key === 'mla') return 'MLA';
+  if (key === 'chicago') return 'Chicago';
+  if (key === 'harvard') return 'Harvard';
+  if (key === 'vancouver') return 'Vancouver';
+  if (key === 'ama') return 'AMA';
+  if (key === 'turabian') return 'Turabian';
+  if (key === 'bluebook') return 'Bluebook';
+  if (key === 'oscola') return 'OSCOLA';
+  if (key === 'acs') return 'ACS';
+  return 'GBT7714';
+}
+
 export function setDocCitationStyleInSnapshot(
   sourceSnapshot: IDocumentData,
-  style: CitationStyle
+  style: CitationStyle | string
 ): IDocumentData {
-  return refreshCitationsAndBibliographyInSnapshot(sourceSnapshot, style);
+  return refreshCitationsAndBibliographyInSnapshot(
+    sourceSnapshot,
+    normalizeCitationStyle(style)
+  );
 }
 
 // ============================================================================
@@ -3433,75 +3458,263 @@ export async function runMailMergeBatchOnSnapshot(
 }
 
 // ============================================================================
-// 6. Table of Authorities (`generateDocTableOfAuthorities`)
+// 6. Table of Authorities (`TA` / `TOA`, `generateDocTableOfAuthorities`)
 // ============================================================================
+
+export type CanonicalAuthorityCategory = IDocAuthorityCitation['category'];
 
 const AUTHORITY_CATEGORY_ORDER: readonly DocAuthorityCategory[] = [
   'cases',
   'statutes',
-  'regulations',
+  'otherAuthorities',
+  'rules',
   'treatises',
+  'regulations',
+  'constitutionalProvisions',
   'other',
 ];
 
 const AUTHORITY_CATEGORY_LABELS_ZH: Record<DocAuthorityCategory, string> = {
   cases: '判例与裁判文书',
   statutes: '法律与法规',
-  regulations: '规章与标准规范',
+  otherAuthorities: '其他权威引证',
+  rules: '规则与司法解释',
   treatises: '专著与学术文献',
+  regulations: '规章与标准规范',
+  constitutionalProvisions: '宪法性条款',
   other: '其他权威引证',
 };
 
 const AUTHORITY_CATEGORY_LABELS_EN: Record<DocAuthorityCategory, string> = {
   cases: 'Cases',
   statutes: 'Statutes',
-  regulations: 'Regulations & Standards',
+  otherAuthorities: 'Other Authorities',
+  rules: 'Rules',
   treatises: 'Treatises & Articles',
+  regulations: 'Regulations & Standards',
+  constitutionalProvisions: 'Constitutional Provisions',
   other: 'Other Authorities',
 };
 
-function inferAuthorityCategoryFromSource(source: Partial<IDocCitationSource>, rawCode?: number): DocAuthorityCategory {
-  if (source.authorityCategory && AUTHORITY_CATEGORY_ORDER.includes(source.authorityCategory)) {
-    return source.authorityCategory;
+export function authorityCategoryToWordCode(category?: string): number {
+  const normalized = normalizeAuthorityCategory(category);
+  switch (normalized) {
+    case 'cases':
+      return 1;
+    case 'statutes':
+      return 2;
+    case 'otherAuthorities':
+      return 3;
+    case 'rules':
+      return 4;
+    case 'treatises':
+      return 5;
+    case 'regulations':
+      return 6;
+    case 'constitutionalProvisions':
+      return 7;
+    default:
+      return 3;
   }
-  if (rawCode === 1) return 'cases';
-  if (rawCode === 2) return 'statutes';
-  if (rawCode === 3) return 'other';
-  if (rawCode === 4 || rawCode === 6) return 'regulations';
-  if (rawCode === 5) return 'treatises';
+}
+
+export function wordCodeToAuthorityCategory(code?: number): CanonicalAuthorityCategory {
+  switch (code) {
+    case 1:
+      return 'cases';
+    case 2:
+      return 'statutes';
+    case 3:
+      return 'otherAuthorities';
+    case 4:
+      return 'rules';
+    case 5:
+      return 'treatises';
+    case 6:
+      return 'regulations';
+    case 7:
+      return 'constitutionalProvisions';
+    default:
+      return 'otherAuthorities';
+  }
+}
+
+export function normalizeAuthorityCategory(
+  rawCategory?: string,
+  fallbackTitle?: string,
+  rawCode?: number
+): CanonicalAuthorityCategory {
+  const cleaned = String(rawCategory || '').trim().toLowerCase();
+  if (cleaned === 'cases' || cleaned === 'case' || cleaned === '1') return 'cases';
+  if (cleaned === 'statutes' || cleaned === 'statute' || cleaned === '2') return 'statutes';
+  if (
+    cleaned === 'otherauthorities' ||
+    cleaned === 'other' ||
+    cleaned === 'other_authorities' ||
+    cleaned === '3'
+  ) {
+    return 'otherAuthorities';
+  }
+  if (cleaned === 'rules' || cleaned === 'rule' || cleaned === '4') return 'rules';
+  if (cleaned === 'treatises' || cleaned === 'treatise' || cleaned === '5') return 'treatises';
+  if (cleaned === 'regulations' || cleaned === 'regulation' || cleaned === '6') {
+    return 'regulations';
+  }
+  if (
+    cleaned === 'constitutionalprovisions' ||
+    cleaned === 'constitutional' ||
+    cleaned === 'constitution' ||
+    cleaned === '7'
+  ) {
+    return 'constitutionalProvisions';
+  }
+  if (typeof rawCode === 'number' && rawCode >= 1 && rawCode <= 7) {
+    return wordCodeToAuthorityCategory(rawCode);
+  }
+  if (fallbackTitle) {
+    const inferred = inferAuthorityCategoryFromSource({ title: fallbackTitle }, rawCode);
+    return inferred === 'other' ? 'otherAuthorities' : (inferred as CanonicalAuthorityCategory);
+  }
+  return 'cases';
+}
+
+function inferAuthorityCategoryFromSource(
+  source: Partial<IDocCitationSource>,
+  rawCode?: number
+): DocAuthorityCategory {
+  if (source.authorityCategory && AUTHORITY_CATEGORY_ORDER.includes(source.authorityCategory)) {
+    return source.authorityCategory === 'other' ? 'otherAuthorities' : source.authorityCategory;
+  }
+  if (typeof rawCode === 'number' && rawCode >= 1 && rawCode <= 7) {
+    return wordCodeToAuthorityCategory(rawCode);
+  }
 
   const t = String(source.type || source.sourceType || '').toLowerCase();
   if (t === 'case') return 'cases';
   if (t === 'statute') return 'statutes';
   if (t === 'regulation' || t === 'standard' || t === 's') return 'regulations';
-  if (t === 'treatise' || t === 'book' || t === 'journal' || t === 'm' || t === 'j') return 'treatises';
+  if (t === 'treatise' || t === 'book' || t === 'journal' || t === 'm' || t === 'j') {
+    return 'treatises';
+  }
 
   const titleText = `${source.title || ''} ${source.journal || ''}`;
+  if (/宪法|\bU\.S\.\s*Const\b|\bAmend\.\b/i.test(titleText)) return 'constitutionalProvisions';
+  if (/司法解释|诉讼规则|Fed\.\s*R\.|Rule\s+\d+/i.test(titleText)) return 'rules';
   if (/\bv\.\s|\bvs\.\s|判决书|裁定书|指导案例|公报案例/i.test(titleText)) return 'cases';
   if (/法》|民法典|刑法|公司法|U\.S\.C\.|Stat\.|Act\b/i.test(titleText)) return 'statutes';
   if (/条例|规定|办法|标准|GB\/T|C\.F\.R\./i.test(titleText)) return 'regulations';
   if (source.author || source.journal || source.publisher) return 'treatises';
-  return 'other';
+  return 'otherAuthorities';
+}
+
+export function buildTaFieldInstrText(spec: {
+  shortCitation: string;
+  longCitation?: string;
+  category?: string;
+  passim?: boolean;
+}): string {
+  const shortCit = (spec.shortCitation || spec.longCitation || '').trim();
+  const longCit = (spec.longCitation || shortCit).trim();
+  const code = authorityCategoryToWordCode(
+    normalizeAuthorityCategory(spec.category, longCit)
+  );
+  const esc = (s: string) => s.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+  return `TA \\l "${esc(longCit)}" \\s "${esc(shortCit)}" \\c ${code}${spec.passim ? ' \\p' : ''}`;
+}
+
+export function parseTaFieldInstrText(instr: string): {
+  longCitation?: string;
+  shortCitation?: string;
+  categoryCode?: number;
+  category?: CanonicalAuthorityCategory;
+  passim?: boolean;
+} | null {
+  const trimmed = String(instr || '').trim();
+  if (!/^TA\b/i.test(trimmed)) return null;
+  const unesc = (s: string | undefined) =>
+    s ? s.replace(/\\"/g, '"').replace(/\\\\/g, '\\').trim() : undefined;
+  const lMatch =
+    trimmed.match(/\\l\s+"((?:\\"|[^"])*)"/i) ?? trimmed.match(/\\l\s+(\S+)/i);
+  const sMatch =
+    trimmed.match(/\\s\s+"((?:\\"|[^"])*)"/i) ?? trimmed.match(/\\s\s+(\S+)/i);
+  const cMatch = trimmed.match(/\\c\s+"?(\d+)"?/i);
+  const hasPassim = /(?:^|\s)\\p(?:\s|$)/i.test(trimmed);
+  const longCitation = unesc(lMatch?.[1]);
+  const shortCitation = unesc(sMatch?.[1]) ?? longCitation;
+  const categoryCode = cMatch ? Number(cMatch[1]) : undefined;
+  if (!longCitation && !shortCitation) return null;
+  return {
+    longCitation: longCitation ?? shortCitation,
+    shortCitation: shortCitation ?? longCitation,
+    categoryCode,
+    category: normalizeAuthorityCategory(undefined, longCitation ?? shortCitation, categoryCode),
+    ...(hasPassim ? { passim: true } : {}),
+  };
 }
 
 function parseTaFieldInstruction(instr: string): {
   longCitation?: string;
   shortCitation?: string;
   categoryCode?: number;
+  passim?: boolean;
 } {
-  const lMatch = instr.match(/\\l\s+"([^"]+)"/i) ?? instr.match(/\\l\s+(\S+)/i);
-  const sMatch = instr.match(/\\s\s+"([^"]+)"/i) ?? instr.match(/\\s\s+(\S+)/i);
-  const cMatch = instr.match(/\\c\s+(\d+)/i);
+  const full = parseTaFieldInstrText(instr.trim().toUpperCase().startsWith('TA') ? instr : `TA ${instr}`);
   return {
-    longCitation: lMatch?.[1]?.trim(),
-    shortCitation: sMatch?.[1]?.trim(),
-    categoryCode: cMatch ? Number(cMatch[1]) : undefined,
+    longCitation: full?.longCitation,
+    shortCitation: full?.shortCitation,
+    categoryCode: full?.categoryCode,
+    passim: full?.passim,
+  };
+}
+
+export function buildToaFieldInstrText(options?: {
+  category?: string | 'all';
+  includePassim?: boolean;
+  leader?: DocTableOfAuthoritiesLeader;
+}): string {
+  const cat = options?.category && options.category !== 'all'
+    ? String(authorityCategoryToWordCode(options.category))
+    : '0';
+  const passimSwitch = options?.includePassim !== false ? ' \\p' : '';
+  const leaderSwitch =
+    options?.leader === 'hyphen'
+      ? ' \\e "----"'
+      : options?.leader === 'none'
+        ? ' \\e " "'
+        : '';
+  return `TOA \\h \\c "${cat}"${passimSwitch}${leaderSwitch}`;
+}
+
+export function parseToaFieldInstrText(instr: string): {
+  category: CanonicalAuthorityCategory | 'all';
+  categoryCode: number;
+  includePassim: boolean;
+  leader: DocTableOfAuthoritiesLeader;
+} {
+  const trimmed = String(instr || '').trim();
+  const cMatch = trimmed.match(/\\c\s+(?:&quot;|")?(\d+)(?:&quot;|")?/i);
+  const code = cMatch ? Number(cMatch[1]) : 0;
+  const category: CanonicalAuthorityCategory | 'all' =
+    code >= 1 && code <= 7 ? wordCodeToAuthorityCategory(code) : 'all';
+  const includePassim = /(?:^|\s)\\p(?:\s|$)/i.test(trimmed);
+  const eMatch = trimmed.match(/\\e\s+(?:&quot;|")([^"&]*)(?:&quot;|")/i);
+  const leaderRaw = eMatch?.[1] ?? '';
+  const leader: DocTableOfAuthoritiesLeader = leaderRaw.includes('-')
+    ? 'hyphen'
+    : eMatch && !leaderRaw.trim()
+      ? 'none'
+      : 'dot';
+  return {
+    category,
+    categoryCode: code,
+    includePassim,
+    leader,
   };
 }
 
 export function generateDocTableOfAuthorities(
   sourceSnapshot: IDocumentData,
-  options?: IDocTableOfAuthoritiesOptions
+  options?: IDocTableOfAuthoritiesOptions & { leader?: DocTableOfAuthoritiesLeader }
 ): IDocTableOfAuthoritiesResult {
   const workingSnap = Tools.deepClone(sourceSnapshot);
   const locale = options?.locale ?? (/^[A-Za-z\s]+$/.test(options?.title ?? '') && options?.title ? 'en-US' : 'zh-CN');
@@ -3509,6 +3722,9 @@ export function generateDocTableOfAuthorities(
     options?.title?.trim() || (locale === 'en-US' ? 'Table of Authorities' : '引证目录');
   const usePassim = options?.usePassim !== false;
   const passimThreshold = Math.max(2, options?.passimThreshold ?? 5);
+  const leaderStyle: DocTableOfAuthoritiesLeader = options?.leader ?? 'dot';
+  const leaderSeparator =
+    leaderStyle === 'hyphen' ? ' ---- ' : leaderStyle === 'none' ? ' ' : ' .... ';
   const labels = locale === 'en-US' ? AUTHORITY_CATEGORY_LABELS_EN : AUTHORITY_CATEGORY_LABELS_ZH;
 
   const groupedByKey = new Map<
@@ -3520,6 +3736,7 @@ export function generateDocTableOfAuthorities(
       category: DocAuthorityCategory;
       pages: Set<number>;
       occurrences: number;
+      forcePassim: boolean;
     }
   >();
 
@@ -3531,12 +3748,14 @@ export function generateDocTableOfAuthorities(
       longCitation: string;
       category: DocAuthorityCategory;
       pages: number[];
+      forcePassim?: boolean;
     }
   ) => {
     const existing = groupedByKey.get(key);
     if (existing) {
       info.pages.forEach((p) => existing.pages.add(Math.max(1, Math.floor(p))));
       existing.occurrences += Math.max(1, info.pages.length);
+      if (info.forcePassim) existing.forcePassim = true;
       return;
     }
     groupedByKey.set(key, {
@@ -3546,6 +3765,7 @@ export function generateDocTableOfAuthorities(
       category: info.category,
       pages: new Set(info.pages.map((p) => Math.max(1, Math.floor(p)))),
       occurrences: Math.max(1, info.pages.length),
+      forcePassim: Boolean(info.forcePassim),
     });
   };
 
@@ -3579,22 +3799,35 @@ export function generateDocTableOfAuthorities(
       const instr = String(props.instruction ?? props.fieldInstr ?? '').trim();
       if (/^TA\b/i.test(instr) || props.fieldType === 'TA' || props.yudaoBlockKind === 'taEntry') {
         const parsed = parseTaFieldInstruction(instr);
+        const savedCit = (props.authorityCitation ?? {}) as Partial<IDocAuthorityCitation>;
         const longCit =
           parsed.longCitation ||
+          savedCit.longCitation ||
           String(props.longCitation ?? '') ||
-          body.dataStream.slice(cr.startIndex, cr.endIndex + 1).replace(/[\r\n\u0000-\u001F]/g, '').trim();
+          body.dataStream
+            .slice(cr.startIndex, cr.endIndex + 1)
+            .replace(/[\r\n\u200B\u0000-\u001F]/g, '')
+            .trim();
         if (!longCit) continue;
-        const shortCit = parsed.shortCitation || String(props.shortCitation ?? longCit);
-        const cat =
-          (props.category as DocAuthorityCategory | undefined) ??
-          inferAuthorityCategoryFromSource({ title: longCit }, parsed.categoryCode);
+        const shortCit =
+          parsed.shortCitation ||
+          savedCit.shortCitation ||
+          String(props.shortCitation ?? longCit);
+        const rawPropCat = (props.category ?? savedCit.category) as string | undefined;
+        const cat: DocAuthorityCategory = rawPropCat
+          ? normalizeAuthorityCategory(rawPropCat, longCit, parsed.categoryCode)
+          : inferAuthorityCategoryFromSource({ title: longCit }, parsed.categoryCode);
         const pg = estimateDocOffsetPageNumber(workingSnap, cr.startIndex);
+        const forcePassim = Boolean(
+          props.passim === true || savedCit.passim === true || parsed.passim === true
+        );
         recordOccurrence(`${cat}::${shortCit.toLowerCase()}`, {
           id: cr.rangeId,
           shortCitation: shortCit,
           longCitation: longCit,
           category: cat,
           pages: [pg],
+          forcePassim,
         });
         continue;
       }
@@ -3658,7 +3891,7 @@ export function generateDocTableOfAuthorities(
     const sectionEntries: IDocAuthorityEntry[] = catItems.map((item) => {
       const sortedPages = Array.from(item.pages).sort((a, b) => a - b);
       const pageLabel =
-        usePassim && sortedPages.length >= passimThreshold
+        usePassim && (item.forcePassim || sortedPages.length >= passimThreshold)
           ? 'passim'
           : sortedPages.join(', ');
       const entry: IDocAuthorityEntry = {
@@ -3682,7 +3915,7 @@ export function generateDocTableOfAuthorities(
     });
     lines.push(heading);
     for (const entry of sectionEntries) {
-      lines.push(`${entry.longCitation} .... ${entry.pageLabel}`);
+      lines.push(`${entry.longCitation}${leaderSeparator}${entry.pageLabel}`);
     }
   }
 
@@ -3731,5 +3964,401 @@ export function generateDocTableOfAuthorities(
     lines,
     text: lines.join('\n'),
     snapshot: workingSnap,
+  };
+}
+
+function applyToaTitleRun(body: IDocumentBody, blockStart: number, titleLen: number): void {
+  const titleEnd = blockStart + titleLen;
+  if (titleEnd <= blockStart) return;
+  body.textRuns = [
+    ...(body.textRuns ?? []).filter((r) => r.ed <= blockStart || r.st >= titleEnd),
+    { st: blockStart, ed: titleEnd, ts: { bl: BooleanNumber.TRUE, fs: 13, cl: { rgb: '#1B1C1F' } } },
+  ].sort((a, b) => a.st - b.st || a.ed - b.ed);
+}
+
+export function listDocAuthorityCitations(
+  snapshot: Partial<IDocumentData> | null | undefined
+): IDocAuthorityCitation[] {
+  const body = snapshot?.body;
+  const out: IDocAuthorityCitation[] = [];
+
+  for (const cr of body?.customRanges ?? []) {
+    const props = (cr.properties ?? {}) as Record<string, any>;
+    const instr = String(
+      props.fieldInstr ?? props.instruction ?? props.field?.instrText ?? ''
+    ).trim();
+    const isTa =
+      props.yudaoBlockKind === 'taEntry' ||
+      props.fieldType === 'TA' ||
+      props.field?.fieldType === 'TA' ||
+      /^TA\b/i.test(instr);
+    if (!isTa) continue;
+
+    const saved = (props.authorityCitation ?? {}) as Partial<IDocAuthorityCitation>;
+    const parsed = parseTaFieldInstrText(
+      /^TA\b/i.test(instr) ? instr : `TA ${instr}`
+    );
+    const shortCitation =
+      (saved.shortCitation || parsed?.shortCitation || props.shortCitation || '').trim();
+    const longCitation =
+      (saved.longCitation || parsed?.longCitation || props.longCitation || shortCitation).trim();
+    if (!shortCitation && !longCitation) continue;
+
+    const effectiveShort = shortCitation || longCitation;
+    const effectiveLong = longCitation || effectiveShort;
+    const category = normalizeAuthorityCategory(
+      (saved.category ?? props.category) as string | undefined,
+      effectiveLong,
+      parsed?.categoryCode
+    );
+    const passim = Boolean(
+      saved.passim === true || props.passim === true || parsed?.passim === true
+    );
+    const fullInstr = /^TA\b/i.test(instr)
+      ? instr
+      : buildTaFieldInstrText({
+          shortCitation: effectiveShort,
+          longCitation: effectiveLong,
+          category,
+          passim,
+        });
+
+    out.push({
+      id: cr.rangeId,
+      shortCitation: effectiveShort,
+      longCitation: effectiveLong,
+      category,
+      ...(passim ? { passim: true } : {}),
+      offset: cr.startIndex,
+      instrText: fullInstr,
+      pageNumber: snapshot ? estimateDocOffsetPageNumber(snapshot, cr.startIndex) : 1,
+      startIndex: cr.startIndex,
+      endIndex: cr.endIndex,
+    });
+  }
+
+  if (out.length > 0) {
+    return out.sort((a, b) => (a.startIndex ?? 0) - (b.startIndex ?? 0));
+  }
+
+  const meta = readDocTemplateMetadataFromSnapshot(snapshot);
+  if (body?.customRanges) return [];
+  return Tools.deepClone(meta.authorityCitations ?? []);
+}
+
+export function markAuthorityCitationInSnapshot(
+  sourceSnapshot: IDocumentData,
+  options: IDocMarkAuthorityCitationOptions
+): { snapshot: IDocumentData; entry: IDocAuthorityCitation; endOffset: number } | null {
+  if (!sourceSnapshot.body || !options?.shortCitation?.trim()) {
+    return null;
+  }
+
+  const nextSnapshot = Tools.deepClone(sourceSnapshot);
+  const body = nextSnapshot.body!;
+  const id = options.id || `ta_${generateRandomId(6)}`;
+  const shortCitation = options.shortCitation.trim();
+  const longCitation = (options.longCitation?.trim() || shortCitation).trim();
+  const category = normalizeAuthorityCategory(options.category, longCitation);
+  const passim = Boolean(options.passim);
+  const instrText = buildTaFieldInstrText({
+    shortCitation,
+    longCitation,
+    category,
+    passim,
+  });
+
+  const maxOffset = Math.max(0, body.dataStream.length - 2);
+  const insertAt =
+    typeof options.offset === 'number'
+      ? Math.min(Math.max(0, options.offset), maxOffset)
+      : clampSafeInsertOffset(body, undefined);
+
+  const markerChar = '\u200B';
+  const spliced = spliceDocumentBodySpan(body, insertAt, insertAt - 1, markerChar);
+  const pageNumber = estimateDocOffsetPageNumber(nextSnapshot, insertAt);
+
+  const entry: IDocAuthorityCitation = {
+    id,
+    shortCitation,
+    longCitation,
+    category,
+    ...(passim ? { passim: true } : {}),
+    offset: insertAt,
+    instrText,
+    pageNumber,
+    startIndex: insertAt,
+    endIndex: insertAt,
+  };
+
+  if (!spliced.customRanges) spliced.customRanges = [];
+  spliced.customRanges.push({
+    rangeId: id,
+    rangeType: CustomRangeType.CUSTOM,
+    startIndex: insertAt,
+    endIndex: insertAt,
+    properties: {
+      yudaoBlockKind: 'taEntry',
+      fieldType: 'TA',
+      fieldInstr: instrText,
+      instruction: instrText,
+      shortCitation,
+      longCitation,
+      category,
+      ...(passim ? { passim: true } : {}),
+      authorityCitation: Tools.deepClone(entry),
+    },
+  });
+  spliced.customRanges.sort((a, b) => a.startIndex - b.startIndex || a.endIndex - b.endIndex);
+  nextSnapshot.body = spliced;
+
+  const meta = readDocTemplateMetadataFromSnapshot(nextSnapshot);
+  writeDocTemplateMetadataToSnapshot(nextSnapshot, {
+    ...meta,
+    authorityCitations: listDocAuthorityCitations(nextSnapshot),
+  });
+
+  return {
+    snapshot: nextSnapshot,
+    entry: listDocAuthorityCitations(nextSnapshot).find((e) => e.id === id) ?? entry,
+    endOffset: insertAt + 1,
+  };
+}
+
+export function removeAuthorityCitationFromSnapshot(
+  sourceSnapshot: IDocumentData,
+  id: string
+): { snapshot: IDocumentData; removed: boolean } {
+  if (!sourceSnapshot.body || !id) {
+    return { snapshot: sourceSnapshot, removed: false };
+  }
+
+  const nextSnapshot = Tools.deepClone(sourceSnapshot);
+  let body = nextSnapshot.body!;
+  const targetIdx = (body.customRanges ?? []).findIndex((cr) => {
+    if (cr.rangeId !== id) return false;
+    const props = (cr.properties ?? {}) as Record<string, any>;
+    const instr = String(
+      props.fieldInstr ?? props.instruction ?? props.field?.instrText ?? ''
+    ).trim();
+    return (
+      props.yudaoBlockKind === 'taEntry' ||
+      props.fieldType === 'TA' ||
+      props.field?.fieldType === 'TA' ||
+      /^TA\b/i.test(instr)
+    );
+  });
+  if (targetIdx < 0) {
+    return { snapshot: sourceSnapshot, removed: false };
+  }
+
+  const target = body.customRanges![targetIdx]!;
+  body.customRanges!.splice(targetIdx, 1);
+
+  if (
+    target.startIndex === target.endIndex &&
+    body.dataStream[target.startIndex] === '\u200B'
+  ) {
+    body = spliceDocumentBodySpan(body, target.startIndex, target.endIndex, '');
+  }
+  nextSnapshot.body = body;
+
+  const meta = readDocTemplateMetadataFromSnapshot(nextSnapshot);
+  writeDocTemplateMetadataToSnapshot(nextSnapshot, {
+    ...meta,
+    authorityCitations: listDocAuthorityCitations(nextSnapshot),
+  });
+
+  return { snapshot: nextSnapshot, removed: true };
+}
+
+export function insertTableOfAuthoritiesIntoSnapshot(
+  sourceSnapshot: IDocumentData,
+  options?: IDocInsertTableOfAuthoritiesOptions
+): {
+  snapshot: IDocumentData;
+  toaConfig: IDocTableOfAuthoritiesBlockConfig;
+  endOffset: number;
+} | null {
+  if (!sourceSnapshot.body) return null;
+
+  const nextSnapshot = Tools.deepClone(sourceSnapshot);
+  const categoryOption =
+    options?.category && options.category !== 'all'
+      ? normalizeAuthorityCategory(options.category)
+      : 'all';
+  const includePassim = options?.includePassim !== false;
+  const leader: DocTableOfAuthoritiesLeader = options?.leader ?? 'dot';
+  const instrText = buildToaFieldInstrText({
+    category: categoryOption,
+    includePassim,
+    leader,
+  });
+
+  const generated = generateDocTableOfAuthorities(nextSnapshot, {
+    title: options?.title,
+    locale: options?.locale,
+    categories: categoryOption === 'all' ? undefined : [categoryOption],
+    usePassim: includePassim,
+    leader,
+    insertIntoSnapshot: false,
+  });
+
+  const lines = generated.lines;
+  const toaStream = lines.join(DataStreamTreeTokenType.PARAGRAPH);
+  const body = nextSnapshot.body!;
+  const existingRange = (body.customRanges ?? []).find(
+    (r) => (r.properties as any)?.yudaoBlockKind === 'tableOfAuthorities'
+  );
+
+  if (existingRange && options?.offset === undefined) {
+    const id = existingRange.rangeId;
+    const blockStart = existingRange.startIndex;
+    const blockEndInclusive = blockStart + Math.max(0, toaStream.length - 1);
+    const toaConfig: IDocTableOfAuthoritiesBlockConfig = {
+      id,
+      category: categoryOption,
+      includePassim,
+      leader,
+      title: generated.title,
+      instrText,
+      startIndex: blockStart,
+      endIndex: blockEndInclusive,
+    };
+
+    const updatedBody = spliceMultiParagraphBodySpan(
+      body,
+      existingRange.startIndex,
+      existingRange.endIndex,
+      toaStream,
+      {
+        targetRangeId: id,
+        updatedRangeProperties: {
+          fieldType: 'TOA',
+          instruction: instrText,
+          fieldInstr: instrText,
+          yudaoBlockKind: 'tableOfAuthorities',
+          title: generated.title,
+          toaConfig: Tools.deepClone(toaConfig),
+        },
+        textStyle: { fs: 10, cl: { rgb: '#31363F' } },
+      }
+    );
+    applyToaTitleRun(updatedBody, blockStart, lines[0]!.length);
+    nextSnapshot.body = updatedBody;
+
+    const meta = readDocTemplateMetadataFromSnapshot(nextSnapshot);
+    writeDocTemplateMetadataToSnapshot(nextSnapshot, {
+      ...meta,
+      authorityCitations: listDocAuthorityCitations(nextSnapshot),
+      toaConfig,
+    });
+
+    return {
+      snapshot: nextSnapshot,
+      toaConfig,
+      endOffset: blockStart + toaStream.length,
+    };
+  }
+
+  const insertAt = clampSafeInsertOffset(body, options?.offset);
+  const sortedParas = [...(body.paragraphs ?? [])].sort((a, b) => a.startIndex - b.startIndex);
+  const hostIdx = sortedParas.findIndex((p) => p.startIndex >= insertAt);
+  const hostStart = hostIdx > 0 ? sortedParas[hostIdx - 1]!.startIndex + 1 : 0;
+  const needsLeadingBreak = insertAt > hostStart;
+
+  const fullChunk =
+    (needsLeadingBreak ? DataStreamTreeTokenType.PARAGRAPH : '') +
+    toaStream +
+    DataStreamTreeTokenType.PARAGRAPH;
+
+  const updatedBody = spliceMultiParagraphBodySpan(body, insertAt, insertAt - 1, fullChunk, {
+    textStyle: { fs: 10, cl: { rgb: '#31363F' } },
+  });
+
+  const blockStart = needsLeadingBreak ? insertAt + 1 : insertAt;
+  const blockEndInclusive = blockStart + Math.max(0, toaStream.length - 1);
+  applyToaTitleRun(updatedBody, blockStart, lines[0]!.length);
+
+  const id = existingRange?.rangeId || `toa_${generateRandomId(6)}`;
+  if (existingRange) {
+    updatedBody.customRanges = (updatedBody.customRanges ?? []).filter(
+      (r) => r.rangeId !== existingRange.rangeId
+    );
+  }
+  const toaConfig: IDocTableOfAuthoritiesBlockConfig = {
+    id,
+    category: categoryOption,
+    includePassim,
+    leader,
+    title: generated.title,
+    instrText,
+    startIndex: blockStart,
+    endIndex: blockEndInclusive,
+  };
+
+  if (!updatedBody.customRanges) updatedBody.customRanges = [];
+  updatedBody.customRanges.push({
+    rangeId: id,
+    rangeType: CustomRangeType.CUSTOM,
+    startIndex: blockStart,
+    endIndex: blockEndInclusive,
+    properties: {
+      fieldType: 'TOA',
+      instruction: instrText,
+      fieldInstr: instrText,
+      yudaoBlockKind: 'tableOfAuthorities',
+      title: generated.title,
+      toaConfig: Tools.deepClone(toaConfig),
+    },
+  });
+  updatedBody.customRanges.sort((a, b) => a.startIndex - b.startIndex || a.endIndex - b.endIndex);
+  nextSnapshot.body = updatedBody;
+
+  const meta = readDocTemplateMetadataFromSnapshot(nextSnapshot);
+  writeDocTemplateMetadataToSnapshot(nextSnapshot, {
+    ...meta,
+    authorityCitations: listDocAuthorityCitations(nextSnapshot),
+    toaConfig,
+  });
+
+  return {
+    snapshot: nextSnapshot,
+    toaConfig,
+    endOffset: Math.min(Math.max(0, updatedBody.dataStream.length - 2), blockEndInclusive + 2),
+  };
+}
+
+export function updateTableOfAuthoritiesInSnapshot(
+  sourceSnapshot: IDocumentData
+): { snapshot: IDocumentData; toaConfig: IDocTableOfAuthoritiesBlockConfig } | null {
+  const body = sourceSnapshot.body;
+  if (!body) return null;
+
+  const existingRange = (body.customRanges ?? []).find(
+    (r) => (r.properties as any)?.yudaoBlockKind === 'tableOfAuthorities'
+  );
+  if (!existingRange) return null;
+
+  const props = (existingRange.properties ?? {}) as Record<string, any>;
+  const savedCfg = (props.toaConfig ?? {}) as Partial<IDocTableOfAuthoritiesBlockConfig>;
+  const parsedInstr = parseToaFieldInstrText(
+    String(props.fieldInstr ?? props.instruction ?? savedCfg.instrText ?? '')
+  );
+
+  const refreshed = insertTableOfAuthoritiesIntoSnapshot(sourceSnapshot, {
+    category: savedCfg.category ?? parsedInstr.category,
+    includePassim:
+      savedCfg.includePassim !== undefined
+        ? savedCfg.includePassim
+        : parsedInstr.includePassim,
+    leader: savedCfg.leader ?? parsedInstr.leader,
+    title: savedCfg.title ?? props.title,
+  });
+  if (!refreshed) return null;
+
+  return {
+    snapshot: refreshed.snapshot,
+    toaConfig: refreshed.toaConfig,
   };
 }

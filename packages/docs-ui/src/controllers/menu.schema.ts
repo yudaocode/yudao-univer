@@ -6,6 +6,7 @@ import {
   RibbonInsertGroup,
   RibbonStartGroup,
 } from '@univerjs/ui';
+import { InsertDocTableOfAuthoritiesCommand } from '@yudaocode/univer-docs';
 import { map } from 'rxjs';
 import {
   FillDocSampleDatasetOperation,
@@ -28,6 +29,7 @@ const MENU_SDT_TEXT = 'yudao-docs-ui.menu.sdt-text';
 const MENU_SDT_DATE = 'yudao-docs-ui.menu.sdt-date';
 const MENU_SDT_SELECT = 'yudao-docs-ui.menu.sdt-select';
 const MENU_SDT_CHECKBOX = 'yudao-docs-ui.menu.sdt-checkbox';
+const MENU_INSERT_TOA = 'yudao-docs-ui.menu.insert-toa';
 
 function hideWhenSdtDisabled(accessor: IAccessor) {
   return accessor.get(IDocsUIFeatureService).features$.pipe(map((f) => !f.sdtControls));
@@ -162,6 +164,17 @@ export const yudaoDocsMenuSchema: MenuSchemaType = {
         title: 'yudaoDocs.ribbon.sdtCheckbox',
         tooltip: 'yudaoDocs.ribbon.sdtCheckboxTip',
         hidden$: hideWhenSdtDisabled(accessor),
+      }),
+    },
+    [MENU_INSERT_TOA]: {
+      order: 44,
+      menuItemFactory: (): IMenuButtonItem => ({
+        id: MENU_INSERT_TOA,
+        commandId: InsertDocTableOfAuthoritiesCommand.id,
+        type: MenuItemType.BUTTON,
+        icon: 'yudao-doc-icon-form-check',
+        title: 'yudaoDocs.ribbon.insertToa',
+        tooltip: 'yudaoDocs.ribbon.insertToaTip',
       }),
     },
   },
