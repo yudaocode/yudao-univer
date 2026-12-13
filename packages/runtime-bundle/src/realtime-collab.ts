@@ -1432,7 +1432,7 @@ export class FCollaboration {
     );
   }
 
-  async flush(unitId?: string, _options?: { timeoutMs?: number }): Promise<boolean> {
+  async flush(unitId?: string, options?: { timeoutMs?: number }): Promise<boolean> {
     const targetId = this._resolveEffectiveUnitId(unitId);
     if (!targetId) return true;
     const entry = this._units.get(targetId);
@@ -1444,6 +1444,44 @@ export class FCollaboration {
     if (entry.status === CollaborationStatus.OFFLINE || entry.status === CollaborationStatus.CONFLICT) {
       return false;
     }
+
+    if (entry.boundClient) {
+      const clientAny = entry.boundClient as IRealtimeCollabClient & {
+        flush?: () => Promise<unknown>;
+      };
+      const drainClient = async (): Promise<boolean> => {
+        if (typeof clientAny.flush === 'function') {
+          await clientAny.flush();
+        }
+        if (entry.boundClient!.getPendingCount() === 0) {
+          return true;
+        }
+        return new Promise<boolean>((resolve) => {
+          const unsub = entry.boundClient!.onStatusChange((st) => {
+            if (st.offline) {
+              unsub();
+              resolve(false);
+            } else if (st.pendingCount === 0) {
+              unsub();
+              resolve(true);
+            }
+          });
+        });
+      };
+
+      const timeoutMs = options?.timeoutMs;
+      const drained =
+        typeof timeoutMs === 'number' && timeoutMs >= 0
+          ? await Promise.race<boolean>([
+              drainClient(),
+              new Promise<boolean>((resolve) => setTimeout(() => resolve(false), timeoutMs)),
+            ])
+          : await drainClient();
+      if (!drained) {
+        return false;
+      }
+    }
+
     if (entry.status !== CollaborationStatus.NOT_COLLAB) {
       this.setUnitStatus(targetId, CollaborationStatus.SYNCED, { pendingWrites: 0 });
     }

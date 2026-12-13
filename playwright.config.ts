@@ -19,6 +19,9 @@ function resolveLocalChromiumLaunchOptions(): { channel?: string; executablePath
   return {};
 }
 
+const playgroundPort = Number(process.env.PLAYGROUND_PORT || 5188);
+const playgroundOrigin = process.env.PLAYWRIGHT_BASE_URL || `http://localhost:${playgroundPort}`;
+
 export default defineConfig({
   testDir: './e2e',
   fullyParallel: false,
@@ -31,7 +34,7 @@ export default defineConfig({
   },
   reporter: [['list']],
   use: {
-    baseURL: process.env.PLAYWRIGHT_BASE_URL || 'http://localhost:5188',
+    baseURL: playgroundOrigin,
     actionTimeout: 15_000,
     navigationTimeout: 30_000,
     trace: 'retain-on-failure',
@@ -48,9 +51,9 @@ export default defineConfig({
     },
   ],
   webServer: {
-    command: 'pnpm --filter @yudaocode/univer-playground exec vite --port 5188 --strictPort',
-    url: 'http://localhost:5188',
-    reuseExistingServer: true,
+    command: `pnpm --filter @yudaocode/univer-playground exec vite --port ${playgroundPort} --strictPort`,
+    url: playgroundOrigin,
+    reuseExistingServer: !process.env.PLAYGROUND_PORT,
     timeout: 60_000,
   },
 });

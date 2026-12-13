@@ -10,6 +10,7 @@ import DesignEnUS from '@univerjs/design/locale/en-US';
 import DesignZhCN from '@univerjs/design/locale/zh-CN';
 import { DocSelectionManagerService, UniverDocsPlugin } from '@univerjs/docs';
 import '@univerjs/docs/facade';
+import '@univerjs/docs-drawing/facade';
 import { UniverDocsHyperLinkPlugin } from '@univerjs/docs-hyper-link';
 import { UniverDocsHyperLinkUIPlugin } from '@univerjs/docs-hyper-link-ui';
 import DocsHyperLinkUIEnUS from '@univerjs/docs-hyper-link-ui/locale/en-US';
@@ -86,6 +87,7 @@ import {
 } from '@yudaocode/univer-docs';
 import '@yudaocode/univer-docs/facade';
 import { defaultTheme, resolveUniverLocale, resolveUniverTheme } from '../src/collab-and-automation';
+import { ensureDocsFindReplaceProviderRegistered } from '../src/docs-find-replace-provider';
 import { installSharedRuntimeFacade } from '../src/runtime-facade';
 import {
   BROWSER_RUNTIME_VERSION,
@@ -418,6 +420,7 @@ export async function mountDocument(
       ...(resolvedIoAdapter ? { io: resolvedIoAdapter } : {}),
     });
 
+    ensureDocsFindReplaceProviderRegistered(univer);
     const injector = univer.__getInjector();
     const drawingSyncDisp = drawingMod.bindDocDrawingImportRender(injector);
     installSharedRuntimeFacade();

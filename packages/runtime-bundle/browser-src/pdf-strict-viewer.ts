@@ -1,3 +1,5 @@
+import { ICommandService, Univer } from '@univerjs/core';
+import { FUniver } from '@univerjs/core/facade';
 import { PDFArray, PDFDict, PDFDocument, PDFName } from 'pdf-lib';
 import {
   applyPdfPrintBoxesAndPdfX,
@@ -46,12 +48,16 @@ import {
   PdfRenderError,
   type PdfTablePaginationMode,
   type PdfZebraParityMode,
+  ReplacePdfSnapshotCommand,
   sanitizePdfBytes,
   sanitizePdfUnit,
   splitPdfBytesByRanges,
   splitPdfUnitByRanges,
   UNIVER_PDF_SCHEMA,
+  UniverPdfsPlugin,
 } from '@yudaocode/univer-pdfs';
+import '@yudaocode/univer-pdfs/facade';
+import { installSharedRuntimeFacade } from '../src/runtime-facade';
 import {
   configureBrowserPdfjs,
   createTrackedCMapReaderFactory,
@@ -876,10 +882,54 @@ export async function mountStrictPdfView(
 
   const baselineScope = createDirtyBaselineScope({ readOnly: true });
 
+  installSharedRuntimeFacade();
+  const headlessUniver = new Univer();
+  headlessUniver.registerPlugin(UniverPdfsPlugin, {
+    defaultDisplayUnit: 'mm',
+    defaultIoTarget: options.defaultIoTarget,
+  });
+  const headlessUniverAPI = FUniver.newAPI(headlessUniver) as any;
+  const initialHeadlessData = cloneSnapshot(
+    state.snapshot ?? createDefaultPdfUnitData({ id: 'pdf-view-1', name: '' })
+  );
+  initialHeadlessData.editState = {
+    ...(initialHeadlessData.editState ?? { elementsByPage: {}, elementOrderByPage: {} }),
+    interactionMode: 'pan',
+  } as IPdfUnitData['editState'];
+  const headlessPdf = headlessUniverAPI.createPdf(initialHeadlessData);
+  headlessPdf?.setInteractionMode?.('pan');
+  const headlessUnitId: string = headlessPdf?.getId?.() ?? initialHeadlessData.id;
+  const syncHeadlessPdfSnapshot = (nextSnap: IPdfUnitData | null) => {
+    if (!nextSnap) return;
+    try {
+      const synced = cloneSnapshot(nextSnap);
+      synced.editState = {
+        ...(synced.editState ?? { elementsByPage: {}, elementOrderByPage: {} }),
+        interactionMode: 'pan',
+      } as IPdfUnitData['editState'];
+      headlessUniver.__getInjector().get(ICommandService).syncExecuteCommand(
+        ReplacePdfSnapshotCommand.id,
+        {
+          unitId: headlessUnitId,
+          snapshot: synced,
+        }
+      );
+      headlessUniverAPI.getActivePdf?.()?.setInteractionMode?.('pan');
+    } catch {
+      // Ignore sync failure on detached/raw bytes view
+    }
+  };
+
   const handle = {
     type: 'pdf' as const,
     get mode() {
       return 'view' as const;
+    },
+    get univer() {
+      return headlessUniver;
+    },
+    get univerAPI() {
+      return headlessUniverAPI;
     },
     getSnapshot: () => cloneSnapshot(state.snapshot),
     getSnapshotWithSaveToken: (): ISnapshotWithSaveToken<IPdfUnitData | null> => ({
@@ -900,6 +950,7 @@ export async function mountStrictPdfView(
       });
       await viewer.show(next.bytes);
       Object.assign(state, next);
+      syncHeadlessPdfSnapshot(state.snapshot);
       return cloneSnapshot(state.snapshot);
     },
     async loadPdf(pdf: Uint8Array | ArrayBuffer | Blob | string, snapshot?: IPdfUnitData) {
@@ -911,6 +962,7 @@ export async function mountStrictPdfView(
       });
       await viewer.show(next.bytes);
       Object.assign(state, next);
+      syncHeadlessPdfSnapshot(state.snapshot);
       return viewer.getPageCount();
     },
     inspect() {
@@ -995,7 +1047,14 @@ export async function mountStrictPdfView(
     setZoom: (value: number) => viewer.setZoom(value),
     getZoom: () => viewer.getZoom(),
     getPageCount: () => viewer.getPageCount(),
-    dispose: createIdempotentDispose(() => viewer.dispose()),
+    dispose: createIdempotentDispose(async () => {
+      await viewer.dispose();
+      try {
+        headlessUniver.dispose();
+      } catch {
+        // Ignore idempotent Univer disposal errors
+      }
+    }),
   };
 
   Object.defineProperty(handle, '_prepared', {

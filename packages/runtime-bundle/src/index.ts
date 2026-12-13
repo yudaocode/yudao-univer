@@ -131,6 +131,7 @@ export * from './embed-block-ui';
 export * from './resource-catalog';
 export * from './unit-screenshot-and-lint';
 export * from './runtime-facade';
+export * from './runtime-presets';
 
 /**
  * Dynamically loads only the requested engine chunk (`excel` | `word` | `pdf` | `bases` | `slides` | `boards`)

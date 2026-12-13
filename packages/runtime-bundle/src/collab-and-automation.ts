@@ -1,4 +1,4 @@
-import { Inject, Injector, LocaleType, Plugin, UniverInstanceType, type Univer } from '@univerjs/core';
+import { createIdentifier, Inject, Injector, LocaleType, Plugin, UniverInstanceType, type Univer } from '@univerjs/core';
 import { Observable } from 'rxjs';
 import { deepCloneSnapshot } from './history-compare';
 import type { IWebSocketLike } from './realtime-collab';
@@ -2454,17 +2454,38 @@ export class FNetwork {
   }
 }
 
+export const IRuntimeNetworkService = createIdentifier<FNetwork>('yudao.runtime.network.service');
+
+export interface IUniverNetworkPluginConfig {
+  fetchImpl?: FetchLike;
+}
+
 export class UniverNetworkPlugin extends Plugin {
   static override pluginName = 'UNIVER_NETWORK_PLUGIN';
   static override type = UniverInstanceType.UNIVER_UNKNOWN;
 
+  private readonly _network: FNetwork;
+
   constructor(
-    _config: Record<string, unknown> = {},
+    config: IUniverNetworkPluginConfig = {},
     @Inject(Injector) protected override readonly _injector: Injector
   ) {
     super();
+    this._network = new FNetwork(config.fetchImpl);
+  }
+
+  override onStarting(): void {
+    if (!this._injector.has(IRuntimeNetworkService)) {
+      this._injector.add([IRuntimeNetworkService, { useValue: this._network }]);
+    }
+  }
+
+  getNetwork(): FNetwork {
+    return this._network;
   }
 }
+
+const loopbackPeersByUrl = new Map<string, Set<LocalLoopbackSocket>>();
 
 class LocalLoopbackSocket implements IWebSocketLike {
   readyState = 1;
@@ -2473,8 +2494,12 @@ class LocalLoopbackSocket implements IWebSocketLike {
   onclose: ((event: any) => void) | null = null;
   onerror: ((event: any) => void) | null = null;
   private readonly _listeners = new Map<string, Set<(event: any) => void>>();
+  private readonly _sentMessages: string[] = [];
 
   constructor(public readonly url: string) {
+    const room = loopbackPeersByUrl.get(url) ?? new Set<LocalLoopbackSocket>();
+    room.add(this);
+    loopbackPeersByUrl.set(url, room);
     queueMicrotask(() => {
       if (this.readyState === 1) {
         this._emit('open', { type: 'open', target: this });
@@ -2492,16 +2517,38 @@ class LocalLoopbackSocket implements IWebSocketLike {
     this._listeners.get(type)?.delete(listener);
   }
 
+  getSentMessages(): string[] {
+    return [...this._sentMessages];
+  }
+
   send(data: string): void {
     if (this.readyState !== 1) {
       throw new Error('WebSocket is closed.');
     }
-    void data;
+    this._sentMessages.push(data);
+    const room = loopbackPeersByUrl.get(this.url);
+    if (!room) return;
+    const peers = Array.from(room).filter((peer) => peer !== this && peer.readyState === 1);
+    const targets = peers.length > 0 ? peers : this.url.includes('echo') ? [this] : [];
+    for (const peer of targets) {
+      queueMicrotask(() => {
+        if (peer.readyState === 1) {
+          peer._emit('message', { type: 'message', data, target: peer });
+        }
+      });
+    }
   }
 
   close(code = 1000, reason = 'Normal closure'): void {
     if (this.readyState === 3) return;
     this.readyState = 3;
+    const room = loopbackPeersByUrl.get(this.url);
+    if (room) {
+      room.delete(this);
+      if (room.size === 0) {
+        loopbackPeersByUrl.delete(this.url);
+      }
+    }
     this._emit('close', { type: 'close', code, reason, target: this });
   }
 

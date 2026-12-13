@@ -1,4 +1,4 @@
-import { Inject, Injector, Plugin, UniverInstanceType } from '@univerjs/core';
+import { createIdentifier, Inject, Injector, Plugin, UniverInstanceType } from '@univerjs/core';
 import {
   BOARD_RESOURCE_STENCIL_PACKS,
   type IBoardResourceStencilItem,
@@ -504,7 +504,7 @@ export function resetSharedStaticResourceCatalog(): IStaticResourceCatalog {
 }
 
 // ============================================================================
-// Cross-Document Data Resource References (`@univerjs-pro/resources` Parity)
+// Cross-Document Data Resource References (`resources` Parity)
 // ============================================================================
 
 export const RESOURCE_REF_FILE_KIND = {
@@ -1015,15 +1015,36 @@ export class ChartDataSourceRuntimeService {
   }
 }
 
+export const IStaticResourceCatalogService = createIdentifier<IStaticResourceCatalog>(
+  'yudao.runtime.static-resource-catalog'
+);
+
+export const IChartDataSourceRuntimeService = createIdentifier<ChartDataSourceRuntimeService>(
+  'yudao.runtime.chart-datasource-service'
+);
+
 export class UniverResourcesPlugin extends Plugin {
   static override pluginName = 'UNIVER_RESOURCES_PLUGIN';
   static override type = UniverInstanceType.UNIVER_UNKNOWN;
 
+  private readonly _catalog: IStaticResourceCatalog;
+
   constructor(
-    _config: Record<string, unknown> = {},
+    config: IStaticResourceCatalogOptions = {},
     @Inject(Injector) protected override readonly _injector: Injector
   ) {
     super();
+    this._catalog = createStaticResourceCatalog(config);
+  }
+
+  override onStarting(): void {
+    if (!this._injector.has(IStaticResourceCatalogService)) {
+      this._injector.add([IStaticResourceCatalogService, { useValue: this._catalog }]);
+    }
+  }
+
+  getCatalog(): IStaticResourceCatalog {
+    return this._catalog;
   }
 }
 
@@ -1038,6 +1059,12 @@ export class UniverChartEmbedPlugin extends Plugin {
     @Inject(Injector) protected override readonly _injector: Injector
   ) {
     super();
+  }
+
+  override onStarting(): void {
+    if (!this._injector.has(IChartDataSourceRuntimeService)) {
+      this._injector.add([IChartDataSourceRuntimeService, { useValue: this._runtimeService }]);
+    }
   }
 
   getRuntimeService(): ChartDataSourceRuntimeService {

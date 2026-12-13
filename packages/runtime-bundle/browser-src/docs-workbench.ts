@@ -11,6 +11,7 @@ import DesignEnUS from '@univerjs/design/locale/en-US';
 import DesignZhCN from '@univerjs/design/locale/zh-CN';
 import { DocSelectionManagerService, UniverDocsPlugin } from '@univerjs/docs';
 import '@univerjs/docs/facade';
+import '@univerjs/docs-drawing/facade';
 import { UniverDocsHyperLinkPlugin } from '@univerjs/docs-hyper-link';
 import { UniverDocsHyperLinkUIPlugin } from '@univerjs/docs-hyper-link-ui';
 import DocsHyperLinkUIEnUS from '@univerjs/docs-hyper-link-ui/locale/en-US';
@@ -79,6 +80,7 @@ import {
 import YudaoDocsUIEnUS from '@yudaocode/univer-docs-ui/locale/en-US';
 import YudaoDocsUIZhCN from '@yudaocode/univer-docs-ui/locale/zh-CN';
 import { defaultTheme, resolveUniverLocale, resolveUniverTheme } from '../src/collab-and-automation';
+import { ensureDocsFindReplaceProviderRegistered } from '../src/docs-find-replace-provider';
 import { installSharedRuntimeFacade } from '../src/runtime-facade';
 import {
   assertValidDocSnapshot,
@@ -288,6 +290,7 @@ export async function mountWorkbench(
       ...(options.ioModal ? { ioModal: options.ioModal } : {}),
     });
 
+    ensureDocsFindReplaceProviderRegistered(univer);
     const injector = univer.__getInjector();
     const drawingSyncDisp = drawingMod.bindDocDrawingImportRender(injector);
     const commandService = injector.get(ICommandService);

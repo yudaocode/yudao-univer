@@ -10,8 +10,7 @@ import DesignZhCN from '@univerjs/design/locale/zh-CN';
 import { UniverRenderEnginePlugin } from '@univerjs/engine-render';
 import { ISidebarService, UniverUIPlugin } from '@univerjs/ui';
 import UIEnUS from '@univerjs/ui/locale/en-US';
-import UIZhCN from '@univerjs/ui/locale/en-US';
-import UIZhCNReal from '@univerjs/ui/locale/zh-CN';
+import UIZhCN from '@univerjs/ui/locale/zh-CN';
 import '@univerjs/ui/facade';
 import {
   createDefaultPdfUnitData,
@@ -106,8 +105,6 @@ import '@yudaocode/univer-pdfs-ui/styles.css';
 import './pdf-strict-viewer.css';
 
 installSharedRuntimeFacade();
-
-void UIZhCN;
 
 export const RUNTIME = Object.freeze({
   univer: UNIVER_BASE_VERSION,
@@ -331,7 +328,7 @@ export async function mountPdf(
       theme: resolveUniverTheme((options as any).theme) ?? defaultTheme,
       locale: options.locale ? resolveUniverLocale(options.locale) : LocaleType.ZH_CN,
       locales: {
-        [LocaleType.ZH_CN]: mergeLocales(DesignZhCN, UIZhCNReal, YudaoPdfsUIZhCN),
+        [LocaleType.ZH_CN]: mergeLocales(DesignZhCN, UIZhCN, YudaoPdfsUIZhCN),
         [LocaleType.EN_US]: mergeLocales(DesignEnUS, UIEnUS, YudaoPdfsUIEnUS),
       },
     });
@@ -774,10 +771,10 @@ export async function mountPdf(
       return mode;
     },
     get univer() {
-      return mode === 'workbench' ? (current.univer ?? null) : null;
+      return current.univer ?? null;
     },
     get univerAPI() {
-      return mode === 'workbench' ? (current.univerAPI ?? null) : null;
+      return current.univerAPI ?? null;
     },
     getSnapshot: () => current.getSnapshot(),
     getSnapshotWithSaveToken: (): ISnapshotWithSaveToken<IPdfUnitData | null> => ({

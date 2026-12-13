@@ -1,6 +1,6 @@
 # `yudao-univer` End-to-End (E2E) 自动化回归测试套件
 
-本目录基于 **Playwright (`@playwright/test`) + 真实 Chromium 浏览器** 对 `yudao-univer` 六大核心办公引擎（**Sheets · Docs · Slides · Bases · Boards · PDFs**）、**十态演练场工作台**、**自包含 CDN `browser/` 十二路分发入口**及**前后端双通道 IO (`browser` / `server`)** 进行 **20 套共 47 项** 端到端真实渲染与交互回归保障。
+本目录基于 **Playwright (`@playwright/test`) + 真实 Chromium 浏览器** 对 `yudao-univer` 六大核心办公引擎（**Sheets · Docs · Slides · Bases · Boards · PDFs**）、**十态演练场工作台**、**自包含 CDN `browser/` 十二路分发入口**及**前后端双通道 IO (`browser` / `server`)** 进行 **21 套共 53 项** 端到端真实渲染与交互回归保障。
 
 ## 快速运行
 
@@ -8,7 +8,7 @@
 # 1. 运行全量无头 Chromium E2E 回归测试（自动复用或拉起 5188 端口 Playground）
 pnpm test:e2e
 
-# 2. 零重试严格模式校验（验证单次零抖动通过率）
+# 2. 零重试严格模式校验（验证单次零抖动通过率；若本地 5188 端口被占用可通过 PLAYGROUND_PORT=5198 指定独立端口）
 pnpm exec playwright test --retries=0
 
 # 3. 运行指定套件的 E2E 用例
@@ -26,7 +26,7 @@ pnpm exec playwright test --ui
 2. **演练场无刷新 IO 热切换**：演练场六大套件切换 `frontend` / `backend` IO 钩子时通过 `postMessage` 实时替换适配器，不触发 `iframe` 重载。
 3. **本地回环服务长连接即时回收（`startBrowserBundleServer`）**：自动追踪并主动销毁浏览器 HTTP/1.1 `keep-alive` 套接字，确保 `server.close()` 毫秒级释放，零挂起超时。
 
-## 测试分层覆盖矩阵（20 套 / 47 项）
+## 测试分层覆盖矩阵（21 套 / 53 项）
 
 | 用例文件 | 核心覆盖范围 |
 | :--- | :--- |
@@ -50,3 +50,4 @@ pnpm exec playwright test --ui
 | `18-runtime-lifecycle-concurrency-and-style-isolation.spec.ts` | 六端乱序并发 `saveToken` 保护、异常载荷原子回滚、多实例工作台 CSS 引用计数回收与幂等 `dispose()` |
 | `19-multi-tab-retry-and-host-resilience.spec.ts` | 外置加载器 503 瞬断恢复与规避 `ModuleMap` 负缓存重试、双浏览器页签并发隔离及双宿主高频切换韧性 |
 | `20-v16302-six-suite-facade-and-workbench-parity.spec.ts` | 六大套件浏览器工作台标准编程门面与全量枚举验证（表格构建器/形状截图、文档富块与单元比对、多维表结构化公式与 `FBaseUI`、幻灯片表格构建器与 URN 智能图示、白板多泳道嵌套联动及 PDF 64 套表格主题预设） |
+| `21-v16303-deep-facade-ui-and-codec-parity.spec.ts` | 六端二代深度对齐全链路验证（`moveFormulaRefOffset`、`<customSheetViews>` 独立筛选视图往返与图表 PNG 导出、CDN `docs-workbench` 查找替换注册/`FConnectorShape`/对象锁持久化与法规判例引证表 `TA/TOA` 往返、`FBaseRenderedView` 视口命中测试与超链接 `.xlsx` 往返、`FPresentation.id`/`FSlideTable` 合并范围/`FImageBuilder` 裁剪与 DiagramML 往返、`@yudaocode/univer-boards-ui/facade` 与泳道 PDF/PPTX 导出、`pdf.js` 统一 `univerAPI` 与 12 类列表标记画布渲染） |

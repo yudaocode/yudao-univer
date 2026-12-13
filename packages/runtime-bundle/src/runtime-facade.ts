@@ -129,6 +129,10 @@ class FEventNameSharedRuntimeMixin extends FEventName {
   get CollaborationConflict(): 'CollaborationConflict' {
     return CollaborationEventNames.CollaborationConflict;
   }
+
+  get FormulaShapeResultChanged(): 'FormulaShapeResultChanged' {
+    return 'FormulaShapeResultChanged';
+  }
 }
 
 const suiteRegisterThemeHooks = new Set<(name: string, theme: Record<string, unknown>) => void>();
@@ -355,23 +359,41 @@ export function installSharedRuntimeFacade(): void {
     FUniver.extend(FUniverSharedRuntimeMixin);
   }
 
+  const wrapHeadlessDocumentModel = (model: any) => {
+    if (!model) return null;
+    if (typeof model.getId === 'function' && typeof model.save === 'function') {
+      return model;
+    }
+    return {
+      getId: () => (typeof model.getUnitId === 'function' ? model.getUnitId() : String(model.id ?? '')),
+      getName: () => String(model.getSnapshot?.()?.title ?? ''),
+      getSnapshot: () => (typeof model.getSnapshot === 'function' ? model.getSnapshot() : model),
+      save: () => (typeof model.getSnapshot === 'function' ? model.getSnapshot() : model),
+      getBody: () => model.getBody?.() ?? model.getSnapshot?.()?.body ?? null,
+      getDataModel: () => model,
+    };
+  };
+
   const rawProto = FUniver.prototype as unknown as Record<string, unknown>;
   if (typeof rawProto.createDocument !== 'function') {
     rawProto.createDocument = function createDocumentFallback(
       this: FUniver,
       data?: Partial<IDocumentData>
     ) {
-      return this._univerInstanceService.createUnit(UniverInstanceType.UNIVER_DOC, data ?? {});
+      const model = this._univerInstanceService.createUnit(UniverInstanceType.UNIVER_DOC, data ?? {});
+      return wrapHeadlessDocumentModel(model);
     };
   }
   if (typeof rawProto.getActiveDocument !== 'function') {
     rawProto.getActiveDocument = function getActiveDocumentFallback(this: FUniver) {
-      return this._univerInstanceService.getCurrentUnitOfType(UniverInstanceType.UNIVER_DOC) ?? null;
+      const model = this._univerInstanceService.getCurrentUnitOfType(UniverInstanceType.UNIVER_DOC) ?? null;
+      return wrapHeadlessDocumentModel(model);
     };
   }
   if (typeof rawProto.getDocument !== 'function') {
     rawProto.getDocument = function getDocumentFallback(this: FUniver, unitId: string) {
-      return this._univerInstanceService.getUnit(unitId, UniverInstanceType.UNIVER_DOC) ?? null;
+      const model = this._univerInstanceService.getUnit(unitId, UniverInstanceType.UNIVER_DOC) ?? null;
+      return wrapHeadlessDocumentModel(model);
     };
   }
   (FEnum as unknown as { _instance?: unknown })._instance = undefined;
@@ -416,10 +438,40 @@ export interface IUniverDocsCollaborationPresetConfig {
   enableHistoryUI?: boolean;
 }
 
-function buildPresetDescriptor<TConfig extends object>(
+function isPluginAlreadyRegistered(univer: Univer, pluginCtor: PluginCtor<Plugin>): boolean {
+  const pluginName = (pluginCtor as unknown as { pluginName?: string }).pluginName;
+  if (!pluginName) return false;
+  try {
+    const holder = (univer as unknown as {
+      _pluginService?: {
+        _plugins?: unknown[];
+        _pluginRegistry?: Set<string> | Map<string, unknown> | Record<string, unknown>;
+      };
+    })._pluginService;
+    if (holder?._pluginRegistry) {
+      const reg = holder._pluginRegistry as any;
+      if (typeof reg.has === 'function' && reg.has(pluginName)) return true;
+      if (typeof reg === 'object' && pluginName in reg) return true;
+    }
+    if (Array.isArray(holder?._plugins)) {
+      return holder._plugins.some(
+        (p: any) =>
+          p?.constructor === pluginCtor ||
+          p?.constructor?.pluginName === pluginName ||
+          p?.pluginName === pluginName
+      );
+    }
+  } catch {
+    // Fallback to normal registration
+  }
+  return false;
+}
+
+export function buildPresetDescriptor<TConfig extends object>(
   name: string,
   plugins: Array<PluginCtor<Plugin> | [PluginCtor<Plugin>, unknown]>,
-  config: TConfig
+  config: TConfig,
+  onInstall?: (univer: Univer, config: TConfig) => void
 ): IUniverRuntimePresetResult<TConfig> {
   return {
     name,
@@ -428,76 +480,23 @@ function buildPresetDescriptor<TConfig extends object>(
     install(univer: Univer) {
       installSharedRuntimeFacade();
       for (const entry of plugins) {
-        if (Array.isArray(entry)) {
-          univer.registerPlugin(entry[0], entry[1]);
-        } else {
-          univer.registerPlugin(entry);
+        const ctor = Array.isArray(entry) ? entry[0] : entry;
+        if (isPluginAlreadyRegistered(univer, ctor)) continue;
+        try {
+          if (Array.isArray(entry)) {
+            univer.registerPlugin(entry[0], entry[1]);
+          } else {
+            univer.registerPlugin(entry);
+          }
+        } catch (err: any) {
+          if (!String(err?.message ?? err).includes('duplicated plugin name')) {
+            throw err;
+          }
         }
       }
+      onInstall?.(univer, config);
     },
   };
-}
-
-export function UniverSheetsAdvancedPreset(
-  config: IUniverSheetsAdvancedPresetConfig = {}
-): IUniverRuntimePresetResult<Required<Omit<IUniverSheetsAdvancedPresetConfig, 'workerURL'>> & { workerURL?: string | Worker }> {
-  const resolved = {
-    ...(config.workerURL !== undefined ? { workerURL: config.workerURL } : {}),
-    enforceWatermark: config.enforceWatermark ?? false,
-    maxMemberWindowSize: config.maxMemberWindowSize ?? 1000,
-    enableExchange: config.enableExchange ?? true,
-  };
-  return buildPresetDescriptor(
-    'UniverSheetsAdvancedPreset',
-    [UniverNetworkPlugin, UniverResourcesPlugin, UniverChartEmbedPlugin],
-    resolved
-  );
-}
-
-export function UniverDocsAdvancedPreset(
-  config: IUniverDocsAdvancedPresetConfig = {}
-): IUniverRuntimePresetResult<Required<IUniverDocsAdvancedPresetConfig>> {
-  const resolved: Required<IUniverDocsAdvancedPresetConfig> = {
-    enablePrint: config.enablePrint ?? true,
-    enableFootnotes: config.enableFootnotes ?? true,
-    enableFormula: config.enableFormula ?? true,
-    enableExchange: config.enableExchange ?? true,
-  };
-  return buildPresetDescriptor(
-    'UniverDocsAdvancedPreset',
-    [UniverNetworkPlugin, UniverResourcesPlugin, UniverChartEmbedPlugin],
-    resolved
-  );
-}
-
-export function UniverSheetsCollaborationPreset(
-  config: IUniverSheetsCollaborationPresetConfig = {}
-): IUniverRuntimePresetResult<Required<IUniverSheetsCollaborationPresetConfig>> {
-  const resolved: Required<IUniverSheetsCollaborationPresetConfig> = {
-    enableDefaultConflictUI: config.enableDefaultConflictUI ?? true,
-    offlineEditing: config.offlineEditing ?? true,
-    singleActiveInstanceLock: config.singleActiveInstanceLock ?? true,
-    enableHistoryUI: config.enableHistoryUI ?? true,
-  };
-  return buildPresetDescriptor(
-    'UniverSheetsCollaborationPreset',
-    [UniverNetworkPlugin, UniverResourcesPlugin],
-    resolved
-  );
-}
-
-export function UniverDocsCollaborationPreset(
-  config: IUniverDocsCollaborationPresetConfig = {}
-): IUniverRuntimePresetResult<Required<IUniverDocsCollaborationPresetConfig>> {
-  const resolved: Required<IUniverDocsCollaborationPresetConfig> = {
-    enableDefaultConflictUI: config.enableDefaultConflictUI ?? true,
-    enableHistoryUI: config.enableHistoryUI ?? true,
-  };
-  return buildPresetDescriptor(
-    'UniverDocsCollaborationPreset',
-    [UniverNetworkPlugin, UniverResourcesPlugin],
-    resolved
-  );
 }
 
 declare module '@univerjs/core/facade' {

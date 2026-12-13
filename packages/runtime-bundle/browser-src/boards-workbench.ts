@@ -19,6 +19,7 @@ import {
 } from '@yudaocode/univer-boards';
 import '@yudaocode/univer-boards/facade';
 import { UniverBoardsUIPlugin } from '@yudaocode/univer-boards-ui';
+import '@yudaocode/univer-boards-ui/facade';
 import BoardsUIEnUS from '@yudaocode/univer-boards-ui/locale/en-US';
 import BoardsUIZhCN from '@yudaocode/univer-boards-ui/locale/zh-CN';
 import { defaultTheme, resolveUniverLocale, resolveUniverTheme } from '../src/collab-and-automation';
