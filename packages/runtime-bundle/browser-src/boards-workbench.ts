@@ -100,12 +100,20 @@ function normalizeBoardsWorkbenchArgs(
 }
 
 export async function mountWorkbench(
-  container: HTMLElement,
+  containerOrOptions: HTMLElement | (IBrowserBoardsWorkbenchOptions & { container: HTMLElement }),
   snapshotOrOptions?: Partial<IBoardUnitData> | IBrowserBoardsWorkbenchOptions | null,
   maybeOptions?: IBrowserBoardsWorkbenchOptions
 ) {
+  const isObjArg =
+    containerOrOptions &&
+    typeof containerOrOptions === 'object' &&
+    !(containerOrOptions instanceof HTMLElement) &&
+    'container' in containerOrOptions;
+  const container: HTMLElement = isObjArg
+    ? (containerOrOptions as { container: HTMLElement }).container
+    : (containerOrOptions as HTMLElement);
   const { snapshot: rawSnapshot, options } = normalizeBoardsWorkbenchArgs(
-    snapshotOrOptions,
+    isObjArg ? (containerOrOptions as IBrowserBoardsWorkbenchOptions) : snapshotOrOptions,
     maybeOptions
   );
 
@@ -243,3 +251,26 @@ export async function mountWorkbench(
 }
 
 export const mountBoard = mountWorkbench;
+export {
+  buildInkCustomShapePayload,
+  convertBrushModelToPenModel,
+  cycleInkPenAnchorPointType,
+  deleteInkPenAnchor,
+  findClosestInkPenHandle,
+  findClosestInkPenSegment,
+  getInkModelBounds,
+  insertInkPenAnchorAt,
+  moveInkPenAnchorPoint,
+  setInkPenAnchorPointType,
+} from '@yudaocode/univer-boards';
+export {
+  registerServerScript,
+  setServerScriptRemoteExecutor,
+} from '../src/collab-and-automation';
+export { sanitizeResourceSvg } from '../src/resource-catalog';
+export {
+  mountResourcePickerModal,
+  ResourcePicker,
+  ResourcePickerService,
+  ResourcePreviewCacheService,
+} from '../src/resource-picker-ui';

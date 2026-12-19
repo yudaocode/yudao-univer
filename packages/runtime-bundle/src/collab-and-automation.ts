@@ -1,4 +1,13 @@
-import { createIdentifier, Inject, Injector, LocaleType, Plugin, UniverInstanceType, type Univer } from '@univerjs/core';
+import {
+  createIdentifier,
+  type IDisposable,
+  Inject,
+  Injector,
+  LocaleType,
+  Plugin,
+  UniverInstanceType,
+  type Univer,
+} from '@univerjs/core';
 import { Observable } from 'rxjs';
 import { deepCloneSnapshot } from './history-compare';
 import type { IWebSocketLike } from './realtime-collab';
@@ -2620,4 +2629,218 @@ export function attachNetworkFacade<T extends object>(
   };
   Object.assign(apiRecord, mixin);
   return univerAPI as T & IFUniverNetworkMixin;
+}
+
+// ============================================================================
+// Clean-Room Server Script Registry & Remote Executor SPI (`runOnServer`)
+// ============================================================================
+
+export type ServerScriptHandler = (...args: any[]) => unknown | Promise<unknown>;
+export type ServerScriptHandlerMap = Record<string, ServerScriptHandler>;
+
+export interface IServerScriptExecutionRequest {
+  scriptNameOrId: string;
+  func: string;
+  params: any[];
+}
+
+export type ServerScriptRemoteExecutor =
+  | ((req: IServerScriptExecutionRequest) => Promise<string | unknown> | string | unknown)
+  | string
+  | null;
+
+const registeredServerScripts = new Map<string, ServerScriptHandlerMap>();
+let serverScriptRemoteExecutor: ServerScriptRemoteExecutor = null;
+
+function serializeServerScriptReturnValue(value: unknown): string {
+  if (typeof value === 'string') {
+    return value;
+  }
+  if (value === undefined) {
+    return '';
+  }
+  const serialized = JSON.stringify(value);
+  return serialized !== undefined ? serialized : String(value);
+}
+
+function resolveLocalServerScriptHandlers(
+  scriptNameOrId: string
+): ServerScriptHandlerMap | undefined {
+  const direct = registeredServerScripts.get(scriptNameOrId);
+  if (direct) return direct;
+  if (scriptNameOrId.endsWith('.us')) {
+    return registeredServerScripts.get(scriptNameOrId.slice(0, -3));
+  }
+  return registeredServerScripts.get(`${scriptNameOrId}.us`);
+}
+
+/**
+ * Registers local/host server script function handlers for `univerAPI.runOnServer(scriptNameOrId, func, ...params)`.
+ */
+export function registerServerScript(
+  scriptNameOrId: string,
+  handlers: ServerScriptHandlerMap
+): IDisposable {
+  const cleanId = typeof scriptNameOrId === 'string' ? scriptNameOrId.trim() : '';
+  if (!cleanId) {
+    throw new Error('registerServerScript requires a non-empty scriptNameOrId.');
+  }
+  if (!handlers || typeof handlers !== 'object' || Array.isArray(handlers)) {
+    throw new Error(`registerServerScript("${cleanId}") requires a handlers record object.`);
+  }
+  const snapshotHandlers: ServerScriptHandlerMap = { ...handlers };
+  registeredServerScripts.set(cleanId, snapshotHandlers);
+  let disposed = false;
+  return {
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      if (registeredServerScripts.get(cleanId) === snapshotHandlers) {
+        registeredServerScripts.delete(cleanId);
+      }
+    },
+  };
+}
+
+/**
+ * Configures a global remote executor callback or HTTP POST endpoint URL (e.g. `/universer-api/uniscript/execute`)
+ * used when `univerAPI.runOnServer(...)` does not match a local registered handler.
+ */
+export function setServerScriptRemoteExecutor(executor: ServerScriptRemoteExecutor): void {
+  if (executor !== null && typeof executor !== 'function' && typeof executor !== 'string') {
+    throw new Error(
+      'setServerScriptRemoteExecutor expects an async executor function, an HTTP endpoint URL string, or null.'
+    );
+  }
+  if (typeof executor === 'string') {
+    const trimmed = executor.trim();
+    serverScriptRemoteExecutor = trimmed.length > 0 ? trimmed : null;
+    return;
+  }
+  serverScriptRemoteExecutor = executor;
+}
+
+export function getServerScriptRemoteExecutor(): ServerScriptRemoteExecutor {
+  return serverScriptRemoteExecutor;
+}
+
+export function clearRegisteredServerScripts(): void {
+  registeredServerScripts.clear();
+}
+
+export async function executeServerScript(
+  scriptNameOrId: string,
+  func: string,
+  params: any[] = [],
+  options?: { network?: FNetwork; fetchImpl?: FetchLike }
+): Promise<string> {
+  const cleanScript = typeof scriptNameOrId === 'string' ? scriptNameOrId.trim() : '';
+  const cleanFunc = typeof func === 'string' ? func.trim() : '';
+  if (!cleanScript) {
+    throw new Error('runOnServer requires a non-empty scriptNameOrId.');
+  }
+  if (!cleanFunc) {
+    throw new Error(`runOnServer("${cleanScript}") requires a non-empty function name.`);
+  }
+  const safeParams = Array.isArray(params) ? params : [];
+
+  const localHandlers = resolveLocalServerScriptHandlers(cleanScript);
+  if (localHandlers && typeof localHandlers[cleanFunc] === 'function') {
+    const localResult = await localHandlers[cleanFunc](...safeParams);
+    return serializeServerScriptReturnValue(localResult);
+  }
+
+  const remote = serverScriptRemoteExecutor;
+  if (typeof remote === 'function') {
+    const remoteResult = await remote({
+      scriptNameOrId: cleanScript,
+      func: cleanFunc,
+      params: safeParams,
+    });
+    return serializeServerScriptReturnValue(remoteResult);
+  }
+
+  if (typeof remote === 'string' && remote.length > 0) {
+    const payload: IServerScriptExecutionRequest = {
+      scriptNameOrId: cleanScript,
+      func: cleanFunc,
+      params: safeParams,
+    };
+
+    let status: number;
+    let statusText: string;
+    let rawText: string;
+
+    if (options?.network && !options.fetchImpl) {
+      const httpResp = await options.network.post<string>(remote, {
+        body: payload,
+        responseType: 'text',
+      });
+      status = httpResp.status;
+      statusText = httpResp.statusText;
+      rawText = typeof httpResp.body === 'string' ? httpResp.body : String(httpResp.body ?? '');
+    } else {
+      const fetchFn =
+        options?.fetchImpl ??
+        (typeof globalThis.fetch === 'function' ? globalThis.fetch.bind(globalThis) : undefined);
+      if (!fetchFn) {
+        throw new Error(
+          `Cannot execute server script "${cleanScript}#${cleanFunc}" over HTTP "${remote}": fetch is unavailable.`
+        );
+      }
+      const resp = await fetchFn(remote, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      status = resp.status;
+      statusText = resp.statusText;
+      rawText = await resp.text();
+    }
+
+    if (status < 200 || status >= 300) {
+      throw new Error(
+        `Server script HTTP execution failed for "${cleanScript}#${cleanFunc}" at "${remote}" (HTTP ${status}${statusText ? ` ${statusText}` : ''}): ${rawText}`
+      );
+    }
+
+    if (!rawText) {
+      return '';
+    }
+    try {
+      const parsed = JSON.parse(rawText);
+      if (typeof parsed === 'string') {
+        return parsed;
+      }
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const obj = parsed as Record<string, unknown>;
+        const keys = Object.keys(obj);
+        if ('error' in obj && obj.error && keys.every((k) => k === 'error' || k === 'code' || k === 'result')) {
+          throw new Error(String(obj.error));
+        }
+        if (
+          'result' in obj &&
+          keys.every((k) => k === 'result' || k === 'code' || k === 'error')
+        ) {
+          return serializeServerScriptReturnValue(obj.result);
+        }
+      }
+      return serializeServerScriptReturnValue(parsed);
+    } catch (err) {
+      if (err instanceof SyntaxError) {
+        return rawText;
+      }
+      throw err;
+    }
+  }
+
+  if (localHandlers) {
+    throw new Error(
+      `Registered server script "${cleanScript}" does not expose function "${cleanFunc}", and no remote executor is configured.`
+    );
+  }
+
+  throw new Error(
+    `No server script handler or remote executor configured for "${cleanScript}#${cleanFunc}". Register a local handler with registerServerScript() or configure a remote endpoint with setServerScriptRemoteExecutor().`
+  );
 }

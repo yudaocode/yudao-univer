@@ -24,10 +24,13 @@ export interface IFormatStaticResourceRefInput {
 export interface IStaticResourceItem {
   id: string;
   packId: string;
+  registryId?: string;
   uri: string;
   name: string;
   titleZh: string;
   keywords: string[];
+  tags?: string[];
+  colorEditable?: boolean;
   defaultWidth: number;
   defaultHeight: number;
   svg: string;
@@ -38,6 +41,9 @@ export interface IStaticResourceItemInput {
   name: string;
   titleZh?: string;
   keywords?: string[];
+  tags?: string[];
+  colorEditable?: boolean;
+  registryId?: string;
   defaultWidth?: number;
   defaultHeight?: number;
   svg: string;
@@ -45,17 +51,67 @@ export interface IStaticResourceItemInput {
 
 export interface IStaticResourcePack {
   id: string;
+  registryId?: string;
   title: string;
+  titleZh?: string;
   description: string;
   items: IStaticResourceItem[];
 }
 
 export interface IStaticResourcePackInput {
   id: string;
+  registryId?: string;
   title: string;
+  titleZh?: string;
   description?: string;
   items: IStaticResourceItemInput[];
 }
+
+export interface IResourceReference {
+  registryId?: string;
+  packId: string;
+  itemId: string;
+  uri: string;
+  payloadType?: string;
+  name?: string;
+  titleZh?: string;
+  color?: string;
+  size?: number;
+  width?: number;
+  height?: number;
+  colorEditable?: boolean;
+  tags?: string[];
+  svg?: string;
+  dataUri?: string;
+}
+
+export type ResourceSvgSanitizeErrorCode =
+  | 'svg-too-large'
+  | 'svg-too-complex'
+  | 'invalid-svg'
+  | 'unsafe-svg';
+
+export interface IResourceSvgSanitizeOptions {
+  maxBytes?: number;
+  maxElements?: number;
+  strictUnsafe?: boolean;
+}
+
+export type IResourceSvgSanitizeResult =
+  | {
+      ok: true;
+      value: string;
+      svg: string;
+      removedCount: number;
+      diagnostics: string[];
+    }
+  | {
+      ok: false;
+      code: ResourceSvgSanitizeErrorCode;
+      svg: string;
+      removedCount: number;
+      diagnostics: string[];
+    };
 
 export interface IStaticResourceSearchOptions {
   packId?: string;
@@ -245,17 +301,282 @@ export function parseStaticResourceRef(uri: string): IStaticResourceRef {
   };
 }
 
+function decodeHtmlEntitiesForSecurityCheck(raw: string): string {
+  return raw
+    .replace(/&#x([0-9a-f]+);?/gi, (_, hex) => {
+      const cp = parseInt(hex, 16);
+      return Number.isFinite(cp) ? String.fromCodePoint(cp) : '';
+    })
+    .replace(/&#(\d+);?/g, (_, dec) => {
+      const cp = parseInt(dec, 10);
+      return Number.isFinite(cp) ? String.fromCodePoint(cp) : '';
+    })
+    .replace(/&colon;/gi, ':')
+    .replace(/&tab;/gi, '')
+    .replace(/&newline;/gi, '')
+    .replace(/[\x00-\x20]+/g, '')
+    .toLowerCase();
+}
+
+function isUnsafeResourceUrlValue(rawValue: string): boolean {
+  const normalized = decodeHtmlEntitiesForSecurityCheck(rawValue);
+  return (
+    normalized.startsWith('javascript:') ||
+    normalized.startsWith('vbscript:') ||
+    normalized.startsWith('data:text/html') ||
+    normalized.startsWith('data:application/xhtml+xml')
+  );
+}
+
+/**
+ * Isomorphic (Browser + jsdom + Node) SVG sanitizer aligned with `Univer 1.6.3 resources`:
+ * - Strips `<script>`, `<foreignObject>`, `<iframe>`, `<object>`, `<embed>`
+ * - Strips inline `on[a-z]+=` event handlers
+ * - Strips `javascript:`, `vbscript:`, and `data:text/html` URLs in `href`, `xlink:href`, `src`, and `style`
+ * - Ensures valid `<svg>` root element, `xmlns`, and `viewBox`
+ */
+export function sanitizeResourceSvg(
+  svg: string,
+  options: IResourceSvgSanitizeOptions = {}
+): IResourceSvgSanitizeResult {
+  const diagnostics: string[] = [];
+  if (typeof svg !== 'string') {
+    return {
+      ok: false,
+      code: 'invalid-svg',
+      svg: '',
+      removedCount: 0,
+      diagnostics: ['SVG input must be a string.'],
+    };
+  }
+
+  const maxBytes = options.maxBytes ?? 512 * 1024;
+  const maxElements = options.maxElements ?? 5000;
+  const byteLength = new TextEncoder().encode(svg).byteLength;
+  if (byteLength > maxBytes) {
+    return {
+      ok: false,
+      code: 'svg-too-large',
+      svg: '',
+      removedCount: 0,
+      diagnostics: [`SVG payload (${byteLength} bytes) exceeds maximum allowed ${maxBytes} bytes.`],
+    };
+  }
+
+  if (/<!ENTITY\b/i.test(svg)) {
+    return {
+      ok: false,
+      code: 'unsafe-svg',
+      svg: '',
+      removedCount: 1,
+      diagnostics: ['Rejected unsafe XML <!ENTITY> declaration in SVG.'],
+    };
+  }
+
+  let working = svg
+    .replace(/^\uFEFF/, '')
+    .replace(/<\?xml\b[\s\S]*?\?>/gi, '')
+    .replace(/<!DOCTYPE\b[^>]*>/gi, '')
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .trim();
+
+  if (!working || !/^<svg\b/i.test(working)) {
+    return {
+      ok: false,
+      code: 'invalid-svg',
+      svg: '',
+      removedCount: 0,
+      diagnostics: ['Missing root <svg> element.'],
+    };
+  }
+
+  const isSelfClosingRoot = /^<svg\b[^>]*\/\s*>$/i.test(working);
+  const hasClosingRoot = /<\/svg\s*>$/i.test(working);
+  if (!isSelfClosingRoot && !hasClosingRoot) {
+    return {
+      ok: false,
+      code: 'invalid-svg',
+      svg: '',
+      removedCount: 0,
+      diagnostics: ['Root <svg> element is not properly closed.'],
+    };
+  }
+
+  const elementTags = working.match(/<[A-Za-z][A-Za-z0-9:_-]*\b/g) ?? [];
+  if (elementTags.length > maxElements) {
+    return {
+      ok: false,
+      code: 'svg-too-complex',
+      svg: '',
+      removedCount: 0,
+      diagnostics: [
+        `SVG contains ${elementTags.length} elements, exceeding limit of ${maxElements}.`,
+      ],
+    };
+  }
+
+  let removedCount = 0;
+
+  // 1. Strip dangerous element subtrees (<script>, <foreignObject>, <iframe>, <object>, <embed>)
+  const forbiddenPairedRe =
+    /<(script|foreignObject|iframe|object|embed)\b[^>]*>[\s\S]*?<\/\1\s*>/gi;
+  let prev = '';
+  while (prev !== working) {
+    prev = working;
+    working = working.replace(forbiddenPairedRe, (_, tagName: string) => {
+      removedCount++;
+      diagnostics.push(`Removed forbidden <${tagName}> element.`);
+      return '';
+    });
+  }
+
+  working = working.replace(
+    /<\/?(script|foreignObject|iframe|object|embed)\b[^>]*\/?>/gi,
+    (_, tagName: string) => {
+      removedCount++;
+      diagnostics.push(`Removed forbidden <${tagName}> tag.`);
+      return '';
+    }
+  );
+
+  // 2. Strip inline event handlers (on*=...)
+  working = working.replace(
+    /\s+(on[a-zA-Z0-9_-]+)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+)/g,
+    (_, attrName: string) => {
+      removedCount++;
+      diagnostics.push(`Removed inline event handler "${attrName}".`);
+      return '';
+    }
+  );
+
+  // 3. Strip unsafe URL schemes in href / xlink:href / src / action / formaction
+  working = working.replace(
+    /\s+((?:xlink:)?href|src|action|formaction)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/gi,
+    (fullMatch, attrName: string, dq?: string, sq?: string, bare?: string) => {
+      const rawVal = dq ?? sq ?? bare ?? '';
+      if (isUnsafeResourceUrlValue(rawVal)) {
+        removedCount++;
+        diagnostics.push(`Removed unsafe URL in "${attrName}".`);
+        return '';
+      }
+      return fullMatch;
+    }
+  );
+
+  // 4. Sanitize style attributes and <style> blocks containing javascript:/vbscript:/data:text/html/expression()
+  working = working.replace(
+    /\s+style\s*=\s*(?:"([^"]*)"|'([^']*)')/gi,
+    (fullMatch, dq?: string, sq?: string) => {
+      const rawStyle = dq ?? sq ?? '';
+      const compact = decodeHtmlEntitiesForSecurityCheck(rawStyle);
+      if (
+        compact.includes('javascript:') ||
+        compact.includes('vbscript:') ||
+        compact.includes('data:text/html') ||
+        compact.includes('expression(') ||
+        compact.includes('@import')
+      ) {
+        removedCount++;
+        diagnostics.push('Removed unsafe CSS expression/URL from style attribute.');
+        return '';
+      }
+      return fullMatch;
+    }
+  );
+
+  working = working.replace(/<style\b([^>]*)>([\s\S]*?)<\/style\s*>/gi, (full, attrs, cssBody) => {
+    const compact = decodeHtmlEntitiesForSecurityCheck(String(cssBody ?? ''));
+    if (
+      compact.includes('javascript:') ||
+      compact.includes('vbscript:') ||
+      compact.includes('data:text/html') ||
+      compact.includes('expression(') ||
+      compact.includes('@import')
+    ) {
+      removedCount++;
+      diagnostics.push('Removed unsafe <style> block.');
+      return '';
+    }
+    return full;
+  });
+
+  if (options.strictUnsafe && removedCount > 0) {
+    return {
+      ok: false,
+      code: 'unsafe-svg',
+      svg: '',
+      removedCount,
+      diagnostics,
+    };
+  }
+
+  // 5. Ensure xmlns and valid viewBox on root <svg> tag
+  const openTagMatch = /^<svg\b([^>]*?)(\/?)>/i.exec(working);
+  if (!openTagMatch) {
+    return {
+      ok: false,
+      code: 'invalid-svg',
+      svg: '',
+      removedCount,
+      diagnostics: [...diagnostics, 'Malformed opening <svg> tag.'],
+    };
+  }
+
+  let rootAttrs = openTagMatch[1] ?? '';
+  const selfCloseSlash = openTagMatch[2] ?? '';
+
+  if (!/\bxmlns\s*=/i.test(rootAttrs)) {
+    rootAttrs += ' xmlns="http://www.w3.org/2000/svg"';
+  }
+
+  const viewBoxMatch = /\bviewBox\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(rootAttrs);
+  const rawViewBox = (viewBoxMatch?.[1] ?? viewBoxMatch?.[2] ?? '').trim();
+  const validViewBox =
+    /^[-+]?(?:\d+\.?\d*|\.\d+)(?:[\s,]+[-+]?(?:\d+\.?\d*|\.\d+)){3}$/.test(rawViewBox);
+
+  if (!validViewBox) {
+    const wMatch = /\bwidth\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(rootAttrs);
+    const hMatch = /\bheight\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(rootAttrs);
+    const parsedW = parseFloat(wMatch?.[1] ?? wMatch?.[2] ?? '');
+    const parsedH = parseFloat(hMatch?.[1] ?? hMatch?.[2] ?? '');
+    const vbW = Number.isFinite(parsedW) && parsedW > 0 ? parsedW : 24;
+    const vbH = Number.isFinite(parsedH) && parsedH > 0 ? parsedH : 24;
+    if (viewBoxMatch) {
+      rootAttrs = rootAttrs.replace(
+        /\bviewBox\s*=\s*(?:"[^"]*"|'[^']*')/i,
+        `viewBox="0 0 ${vbW} ${vbH}"`
+      );
+    } else {
+      rootAttrs += ` viewBox="0 0 ${vbW} ${vbH}"`;
+    }
+    diagnostics.push(`Normalized root viewBox to "0 0 ${vbW} ${vbH}".`);
+  }
+
+  working = `<svg${rootAttrs}${selfCloseSlash}>${working.slice(openTagMatch[0].length)}`.trim();
+
+  return {
+    ok: true,
+    value: working,
+    svg: working,
+    removedCount,
+    diagnostics,
+  };
+}
+
 function cloneItem(item: IStaticResourceItem): IStaticResourceItem {
   return {
     ...item,
     keywords: [...item.keywords],
+    ...(item.tags ? { tags: [...item.tags] } : {}),
   };
 }
 
 function clonePack(pack: IStaticResourcePack): IStaticResourcePack {
   return {
     id: pack.id,
+    ...(pack.registryId ? { registryId: pack.registryId } : {}),
     title: pack.title,
+    ...(pack.titleZh ? { titleZh: pack.titleZh } : {}),
     description: pack.description,
     items: pack.items.map(cloneItem),
   };
@@ -264,21 +585,82 @@ function clonePack(pack: IStaticResourcePack): IStaticResourcePack {
 function convertBuiltinBoardPack(pack: IBoardResourceStencilPack): IStaticResourcePack {
   return {
     id: pack.id,
+    registryId: 'builtin-stencils',
     title: pack.title,
+    titleZh: pack.title,
     description: pack.description,
     items: pack.items.map((it: IBoardResourceStencilItem) => ({
       id: it.id,
       packId: pack.id,
+      registryId: 'builtin-stencils',
       uri: formatStaticResourceRef({ packId: pack.id, itemId: it.id }),
       name: it.name,
       titleZh: it.titleZh,
       keywords: [...it.keywords],
+      tags: it.keywords.slice(0, 3),
+      colorEditable: true,
       defaultWidth: it.defaultWidth,
       defaultHeight: it.defaultHeight,
       svg: it.svg,
     })),
   };
 }
+
+const BUILTIN_VECTOR_ICON_SEED_PACKS: ReadonlyArray<IStaticResourcePackInput> = [
+  {
+    id: 'vector-icons',
+    registryId: 'builtin-icons',
+    title: 'Enterprise Vector Icons',
+    titleZh: '企业矢量图标',
+    description: 'Color-editable flowchart, cloud architecture, and UI vector icons',
+    items: [
+      {
+        id: 'api-gateway-node',
+        name: 'API Gateway',
+        titleZh: 'API 网关',
+        keywords: ['gateway', 'router', 'cloud', 'network', '网关'],
+        tags: ['architecture', 'network'],
+        colorEditable: true,
+        defaultWidth: 64,
+        defaultHeight: 64,
+        svg: '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M8 12h8"/><path d="M13 9l3 3-3 3"/><circle cx="6.5" cy="8" r="1"/></svg>',
+      },
+      {
+        id: 'database-cluster',
+        name: 'Database Cluster',
+        titleZh: '数据库集群',
+        keywords: ['database', 'storage', 'sql', 'cluster', '数据库'],
+        tags: ['architecture', 'data'],
+        colorEditable: true,
+        defaultWidth: 64,
+        defaultHeight: 64,
+        svg: '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v6c0 1.66 3.58 3 8 3s8-1.34 8-3V5"/><path d="M4 11v6c0 1.66 3.58 3 8 3s8-1.34 8-3v-6"/></svg>',
+      },
+      {
+        id: 'decision-diamond',
+        name: 'Decision Node',
+        titleZh: '条件判断节点',
+        keywords: ['flowchart', 'decision', 'branch', 'bpmn', '判断'],
+        tags: ['flowchart', 'logic'],
+        colorEditable: true,
+        defaultWidth: 64,
+        defaultHeight: 64,
+        svg: '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 22 12 12 22 2 12 12 2"/><path d="M9.5 12h5"/><path d="M12 9.5v5"/></svg>',
+      },
+      {
+        id: 'analytics-dashboard',
+        name: 'Analytics Widget',
+        titleZh: '分析看板组件',
+        keywords: ['ui', 'chart', 'dashboard', 'kpi', '看板'],
+        tags: ['ui', 'analytics'],
+        colorEditable: true,
+        defaultWidth: 64,
+        defaultHeight: 64,
+        svg: '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2.5"/><path d="M8 16v-4"/><path d="M12 16V8"/><path d="M16 16v-6"/></svg>',
+      },
+    ],
+  },
+];
 
 function applySvgOverrides(
   rawSvg: string,
@@ -344,6 +726,32 @@ export function createStaticResourceCatalog(
       const normalized = convertBuiltinBoardPack(builtinPack);
       packs.set(normalized.id, normalized);
     }
+    for (const seedPack of BUILTIN_VECTOR_ICON_SEED_PACKS) {
+      if (!packs.has(seedPack.id)) {
+        const seedItems: IStaticResourceItem[] = seedPack.items.map((it) => ({
+          id: it.id,
+          packId: seedPack.id,
+          registryId: it.registryId ?? seedPack.registryId ?? 'builtin-icons',
+          uri: formatStaticResourceRef({ packId: seedPack.id, itemId: it.id }),
+          name: it.name,
+          titleZh: it.titleZh ?? it.name,
+          keywords: [...(it.keywords ?? [])],
+          tags: [...(it.tags ?? it.keywords?.slice(0, 2) ?? [])],
+          colorEditable: it.colorEditable !== false,
+          defaultWidth: it.defaultWidth ?? 64,
+          defaultHeight: it.defaultHeight ?? 64,
+          svg: it.svg,
+        }));
+        packs.set(seedPack.id, {
+          id: seedPack.id,
+          registryId: seedPack.registryId ?? 'builtin-icons',
+          title: seedPack.title,
+          titleZh: seedPack.titleZh ?? seedPack.title,
+          description: seedPack.description ?? '',
+          items: seedItems,
+        });
+      }
+    }
   }
 
   return {
@@ -366,25 +774,41 @@ export function createStaticResourceCatalog(
         if (typeof raw.svg !== 'string' || !raw.svg.trim().includes('<svg')) {
           throw new Error(`Resource "${packId}/${itemId}" requires valid inline <svg> markup.`);
         }
+        const sanitized = sanitizeResourceSvg(raw.svg);
+        if (!sanitized.ok) {
+          throw new Error(
+            `Resource "${packId}/${itemId}" failed SVG sanitization (${sanitized.code}): ${sanitized.diagnostics.join('; ')}`
+          );
+        }
         const name = (raw.name ?? itemId).trim() || itemId;
+        const keywords = Array.isArray(raw.keywords) ? raw.keywords.map((k) => String(k)) : [];
         return {
           id: itemId,
           packId,
+          ...(raw.registryId || input.registryId
+            ? { registryId: (raw.registryId ?? input.registryId)!.trim() }
+            : {}),
           uri: formatStaticResourceRef({ packId, itemId }),
           name,
           titleZh: (raw.titleZh ?? name).trim() || name,
-          keywords: Array.isArray(raw.keywords) ? raw.keywords.map((k) => String(k)) : [],
+          keywords,
+          tags: Array.isArray(raw.tags)
+            ? raw.tags.map((t) => String(t))
+            : keywords.slice(0, 3),
+          colorEditable: raw.colorEditable !== false,
           defaultWidth:
             typeof raw.defaultWidth === 'number' && raw.defaultWidth > 0 ? raw.defaultWidth : 96,
           defaultHeight:
             typeof raw.defaultHeight === 'number' && raw.defaultHeight > 0 ? raw.defaultHeight : 96,
-          svg: raw.svg.trim(),
+          svg: sanitized.svg,
         };
       });
 
       const stored: IStaticResourcePack = {
         id: packId,
+        ...(input.registryId?.trim() ? { registryId: input.registryId.trim() } : {}),
         title: input.title.trim(),
+        ...(input.titleZh?.trim() ? { titleZh: input.titleZh.trim() } : {}),
         description: (input.description ?? '').trim(),
         items: normalizedItems,
       };
@@ -476,8 +900,11 @@ export function createStaticResourceCatalog(
           `Static resource "${parsed.packId}/${parsed.itemId}" is not registered in catalog.`
         );
       }
-      return applySvgOverrides(item.svg, item.defaultWidth, item.defaultHeight, {
-        color: overrides?.color ?? parsed.color,
+      const sanitized = sanitizeResourceSvg(item.svg);
+      const safeBaseSvg = sanitized.ok ? sanitized.svg : item.svg;
+      return applySvgOverrides(safeBaseSvg, item.defaultWidth, item.defaultHeight, {
+        color:
+          item.colorEditable === false ? undefined : (overrides?.color ?? parsed.color),
         size: overrides?.size ?? parsed.size,
       });
     },

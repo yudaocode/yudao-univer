@@ -185,11 +185,22 @@ function normalizeDocsWorkbenchArgs(
 }
 
 export async function mountWorkbench(
-  container: HTMLElement,
+  containerOrOptions: HTMLElement | (IBrowserDocsWorkbenchOptions & { container: HTMLElement }),
   snapshotOrOptions?: Partial<IDocumentData> | IBrowserDocsWorkbenchOptions | null,
   maybeOptions?: IBrowserDocsWorkbenchOptions
 ) {
-  const { snapshot: rawSnapshot, options } = normalizeDocsWorkbenchArgs(snapshotOrOptions, maybeOptions);
+  const isObjArg =
+    containerOrOptions &&
+    typeof containerOrOptions === 'object' &&
+    !(containerOrOptions instanceof HTMLElement) &&
+    'container' in containerOrOptions;
+  const container: HTMLElement = isObjArg
+    ? (containerOrOptions as { container: HTMLElement }).container
+    : (containerOrOptions as HTMLElement);
+  const { snapshot: rawSnapshot, options } = normalizeDocsWorkbenchArgs(
+    isObjArg ? (containerOrOptions as IBrowserDocsWorkbenchOptions) : snapshotOrOptions,
+    maybeOptions
+  );
   const syntax: 'dollar' | 'hash' = options.placeholderSyntax ?? 'dollar';
 
   let data = cloneSnapshot((rawSnapshot as IDocumentData) || createEmptyDocument());
@@ -635,3 +646,14 @@ export async function mountWorkbench(
 }
 
 export { mountWorkbench as mountDocument, CustomCommandExecutionError };
+export {
+  compileDocMarkdown,
+  compileDocMarkdownRead,
+  compileDocMarkdownUpdate,
+  DocMarkdownCompileError,
+  exportSnapshotToDocMarkdownReadResult,
+  parseDocMarkdownReadResult,
+  parseDocMarkdownSourceMap,
+  readDocMarkdown,
+  resolveDocMarkdownReadAssets,
+} from '@yudaocode/univer-docs';

@@ -1450,7 +1450,7 @@ export interface IShowUniverApiSymbolsResult {
 }
 
 /**
- * Exact symbol & signature lookup (`@univer-cli/api-reference` `reference.show(symbols)` equivalent).
+ * Exact symbol & signature lookup (`Univer 1.6.3 api-reference` `reference.show(symbols)` equivalent).
  * Accepts `"Owner.method"` (e.g. `"FRange.setValues"`), `"method"`, or `"Owner"` class names.
  */
 export function showUniverApiSymbols(symbols: string[]): IShowUniverApiSymbolsResult {
@@ -1502,7 +1502,7 @@ export const univerApiReference = {
 };
 
 // ============================================================================
-// Unified Selector-Based `inspectContent` (`@univer-cli/content-inspection`)
+// Unified Selector-Based `inspectContent` (`Univer 1.6.3 content-inspection`)
 // ============================================================================
 
 export type ContentInspectionSelectorKind =
@@ -2651,7 +2651,7 @@ function executeFacadeProgramSync<TSnapshot = unknown>(
 /**
  * Compiles a CSP-compliant unit-bound Facade execution program without `eval` or `new Function`.
  */
-export function prepareContentExecutionProgram(
+export function prepareSnapshotFacadeProgram(
   options: IPrepareContentExecutionOptions
 ): IPreparedContentExecutionProgram {
   const statements = parseFacadeStatements(options.code);
@@ -2830,7 +2830,7 @@ function computeSvgPathBounds(d: string): { x: number; y: number; width: number;
 }
 
 /**
- * Clean-room SVG-to-Slide compiler (`@univer-cli/svg-facade` parity):
+ * Clean-room SVG-to-Slide compiler (`Univer 1.6.3 svg-facade` parity):
  * compiles `<svg>` vector shapes (`<rect>`, `<circle>`, `<ellipse>`, `<line>`, `<polyline>`, `<polygon>`, `<path>`)
  * and `<text>` elements (with `<g transform="translate(...) scale(...)">`) into an editable `ISlideUnitData` presentation snapshot.
  */
@@ -3124,7 +3124,7 @@ function convertTypstTablesToMarkdown(source: string): string {
 }
 
 /**
- * Clean-room Typst-to-Doc compiler (`@univer-cli/doc-typst-facade` parity):
+ * Clean-room Typst-to-Doc compiler (`Univer 1.6.3 doc-typst-facade` parity):
  * compiles Typst markup (`= Heading`, `*bold*`, `_emph_`, `` `code` ``, `$math$`, `- bullet`, `+ numbered`, `#table(...)`)
  * into a structured Univer `IDocumentData` snapshot.
  */

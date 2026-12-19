@@ -9,9 +9,10 @@ import {
   type Univer,
   UniverInstanceType,
 } from '@univerjs/core';
-import { FEnum, FEventName, FUniver } from '@univerjs/core/facade';
+import { FEnum, FEventName, FUniver, type IEventBase } from '@univerjs/core/facade';
 import {
   createRuntimeSocket,
+  executeServerScript,
   type FNetwork,
   getOrCreateNetworkForFacade,
   type IFUniverNetworkMixin,
@@ -79,11 +80,86 @@ function triggerSharedBrowserDownload(
   }
 }
 
+export interface IShapeRef {
+  unitId: string;
+  subUnitId: string;
+  shapeId: string;
+  pageId?: string;
+  elementId?: string;
+  hostType?: string;
+}
+
+export interface IFormulaShapeResult {
+  status: any;
+  value: any;
+  displayText: string;
+  formula?: string;
+  formatted?: string;
+  numberFormat?: string;
+  error?: string | null;
+}
+
+/** Event payload emitted after a Formula Shape result actually changes. */
+export interface IFormulaShapeResultChangedEventParams extends IEventBase {
+  /** Live host-neutral Shape facade. */
+  shape: any;
+  /** Stable host and Shape identity. */
+  shapeRef: IShapeRef;
+  /** Newly applied result. */
+  result: IFormulaShapeResult;
+  /** Result visible before this change. */
+  previousResult: IFormulaShapeResult;
+  unitId?: string;
+  subUnitId?: string;
+  shapeId?: string;
+  formula?: string;
+  displayText?: string;
+  previousDisplayText?: string;
+  [key: string]: any;
+}
+
+/** Formula Shape event names exposed through `univerAPI.Event`. */
+export interface IFShapeFormulaEventNameMixin {
+  readonly FormulaShapeResultChanged: 'FormulaShapeResultChanged';
+}
+
+export interface IShapeFormulaEventParamConfig {
+  FormulaShapeResultChanged: IFormulaShapeResultChangedEventParams;
+}
+
+export class FShapeFormulaEventNameMixin
+  extends FEventName
+  implements IFShapeFormulaEventNameMixin
+{
+  override get FormulaShapeResultChanged(): 'FormulaShapeResultChanged' {
+    return 'FormulaShapeResultChanged';
+  }
+}
+
+export interface IFUniverNodeRuntimeMixin {
+  /**
+   * Execute a function in a Uniscript on the server.
+   * @param scriptNameOrId The name or the ID of the Uniscript to run. Name should end with ".us".
+   * @param func The function in the Uniscript to run
+   * @param params Parameters to the function
+   */
+  runOnServer(scriptNameOrId: string, func: string, ...params: any[]): Promise<string>;
+}
+
+export class FUniverNodeRuntimeMixin extends FUniver implements IFUniverNodeRuntimeMixin {
+  override runOnServer(scriptNameOrId: string, func: string, ...params: any[]): Promise<string> {
+    return executeServerScript(scriptNameOrId, func, params, {
+      network: getOrCreateNetworkForFacade(this),
+    });
+  }
+}
+
 export interface IFUniverSharedRuntimeMixin
   extends IFUniverEmbedMixin,
     IFUniverComparisonMixin,
     IFUniverCollaborationMixin,
-    IFUniverNetworkMixin {
+    IFUniverNetworkMixin,
+    IFUniverNodeRuntimeMixin {
   registerTheme(name: string, theme: Record<string, unknown>): void;
 }
 
@@ -183,6 +259,12 @@ class FUniverSharedRuntimeMixin extends FUniver implements IFUniverSharedRuntime
     webSocketFactory?: (url: string) => IWebSocketLike
   ): IWebSocketLike {
     return createRuntimeSocket(url, webSocketFactory);
+  }
+
+  override runOnServer(scriptNameOrId: string, func: string, ...params: any[]): Promise<string> {
+    return executeServerScript(scriptNameOrId, func, params, {
+      network: this.getNetwork(),
+    });
   }
 
   override compareUnits(
@@ -311,6 +393,7 @@ export function installSharedRuntimeFacade(): void {
     downloadFile?: (file: any, filename?: string, fileExt?: string) => void;
     addEvent?: (event: any, callback: (params: any) => void) => IDisposable;
     getCollaboration?: () => FCollaboration;
+    runOnServer?: (scriptNameOrId: string, func: string, ...params: any[]) => Promise<string>;
     _initObserverListener?: (...args: any[]) => unknown;
   };
 
@@ -354,7 +437,8 @@ export function installSharedRuntimeFacade(): void {
     proto.getCollaboration !== FUniverSharedRuntimeMixin.prototype.getCollaboration ||
     proto.registerTheme !== FUniverSharedRuntimeMixin.prototype.registerTheme ||
     proto.downloadFile !== FUniverSharedRuntimeMixin.prototype.downloadFile ||
-    proto.addEvent !== FUniverSharedRuntimeMixin.prototype.addEvent
+    proto.addEvent !== FUniverSharedRuntimeMixin.prototype.addEvent ||
+    proto.runOnServer !== FUniverSharedRuntimeMixin.prototype.runOnServer
   ) {
     FUniver.extend(FUniverSharedRuntimeMixin);
   }
@@ -500,7 +584,11 @@ export function buildPresetDescriptor<TConfig extends object>(
 }
 
 declare module '@univerjs/core/facade' {
-  interface FUniver extends IFUniverSharedRuntimeMixin {
+  interface FUniver extends IFUniverSharedRuntimeMixin, IFUniverNodeRuntimeMixin {
     downloadFile(file: File | Blob | Uint8Array, filename?: string, fileExt?: string): void;
   }
+
+  interface FEventName extends IFShapeFormulaEventNameMixin {}
+
+  interface IEventParamConfig extends IShapeFormulaEventParamConfig {}
 }

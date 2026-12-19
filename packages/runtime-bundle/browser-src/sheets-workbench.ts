@@ -212,11 +212,22 @@ function normalizeWorkbenchArgs(
 }
 
 export async function mountWorkbench(
-  container: HTMLElement,
+  containerOrOptions: HTMLElement | (IBrowserSheetsWorkbenchOptions & { container: HTMLElement }),
   snapshotOrOptions?: Partial<IWorkbookData> | IBrowserSheetsWorkbenchOptions | null,
   maybeOptions?: IBrowserSheetsWorkbenchOptions
 ) {
-  const { snapshot: rawSnapshot, options } = normalizeWorkbenchArgs(snapshotOrOptions, maybeOptions);
+  const isObjArg =
+    containerOrOptions &&
+    typeof containerOrOptions === 'object' &&
+    !(containerOrOptions instanceof HTMLElement) &&
+    'container' in containerOrOptions;
+  const container: HTMLElement = isObjArg
+    ? (containerOrOptions as { container: HTMLElement }).container
+    : (containerOrOptions as HTMLElement);
+  const { snapshot: rawSnapshot, options } = normalizeWorkbenchArgs(
+    isObjArg ? (containerOrOptions as IBrowserSheetsWorkbenchOptions) : snapshotOrOptions,
+    maybeOptions
+  );
   const cellMetaLayout: SheetCellMetaLayout = options.cellMetaLayout ?? 'nested';
   const placeholderSyntax: SheetPlaceholderSyntax = options.placeholderSyntax ?? 'dollar';
   const implicitExpand: SheetImplicitExpand = options.implicitExpand ?? 'none';

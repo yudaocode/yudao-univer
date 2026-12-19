@@ -99,12 +99,20 @@ function normalizeBasesWorkbenchArgs(
 }
 
 export async function mountWorkbench(
-  container: HTMLElement,
+  containerOrOptions: HTMLElement | (IBrowserBasesWorkbenchOptions & { container: HTMLElement }),
   snapshotOrOptions?: Partial<IBaseUnitData> | IBrowserBasesWorkbenchOptions | null,
   maybeOptions?: IBrowserBasesWorkbenchOptions
 ) {
+  const isObjArg =
+    containerOrOptions &&
+    typeof containerOrOptions === 'object' &&
+    !(containerOrOptions instanceof HTMLElement) &&
+    'container' in containerOrOptions;
+  const container: HTMLElement = isObjArg
+    ? (containerOrOptions as { container: HTMLElement }).container
+    : (containerOrOptions as HTMLElement);
   const { snapshot: rawSnapshot, options } = normalizeBasesWorkbenchArgs(
-    snapshotOrOptions,
+    isObjArg ? (containerOrOptions as IBrowserBasesWorkbenchOptions) : snapshotOrOptions,
     maybeOptions
   );
 

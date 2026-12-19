@@ -98,12 +98,20 @@ function normalizeSlidesWorkbenchArgs(
 }
 
 export async function mountWorkbench(
-  container: HTMLElement,
+  containerOrOptions: HTMLElement | (IBrowserSlidesWorkbenchOptions & { container: HTMLElement }),
   snapshotOrOptions?: Partial<ISlideUnitData> | IBrowserSlidesWorkbenchOptions | null,
   maybeOptions?: IBrowserSlidesWorkbenchOptions
 ) {
+  const isObjArg =
+    containerOrOptions &&
+    typeof containerOrOptions === 'object' &&
+    !(containerOrOptions instanceof HTMLElement) &&
+    'container' in containerOrOptions;
+  const container: HTMLElement = isObjArg
+    ? (containerOrOptions as { container: HTMLElement }).container
+    : (containerOrOptions as HTMLElement);
   const { snapshot: rawSnapshot, options } = normalizeSlidesWorkbenchArgs(
-    snapshotOrOptions,
+    isObjArg ? (containerOrOptions as IBrowserSlidesWorkbenchOptions) : snapshotOrOptions,
     maybeOptions
   );
 
