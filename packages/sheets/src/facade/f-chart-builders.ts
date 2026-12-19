@@ -44,6 +44,40 @@ export type SheetChartSourceInput =
       hasHeader?: boolean;
     };
 
+export type SheetChartRangeLike =
+  | SheetChartSourceInput
+  | {
+      getRange(): IRange;
+      getSheetId?: () => string;
+      getSheetName?: () => string;
+      getA1Notation?: (withSheet?: boolean) => string;
+    };
+
+export interface IChartDataPointStyle {
+  color?: string;
+  fillOpacity?: number;
+  borderColor?: string;
+  borderWidth?: number;
+  [key: string]: unknown;
+}
+
+export interface IAxisThreeDSeriesStyleOptions {
+  color?: string;
+  fillOpacity?: number;
+  borderColor?: string;
+  borderWidth?: number;
+  label?: Record<string, unknown>;
+  dataPoints?: Record<number, { color?: string; fillOpacity?: number } & Record<string, unknown>>;
+  [key: string]: unknown;
+}
+
+export interface IAxisThreeDChartBuilderOptions extends Partial<ISheetFloatingChart> {
+  dataPoints?: Record<number, { color?: string; fillOpacity?: number } & Record<string, unknown>>;
+  seriesStyle?: IAxisThreeDSeriesStyleOptions;
+  seriesStyles?: Record<number | string, IAxisThreeDSeriesStyleOptions>;
+  config?: Record<string, any>;
+}
+
 export interface ISheetChartInfo extends ISheetFloatingChart {
   type: ChartTypeString | SheetFloatingChartType | string;
   config: Record<string, any>;
@@ -282,6 +316,7 @@ export class FChartBuilderBase<TType extends string = ChartTypeString> {
   protected _radarFill?: boolean;
   protected _yAxisScale?: 'linear' | 'log';
   protected _logBase?: number;
+  protected _addedRanges: string[] = [];
   protected _configSpec: Record<string, any> = { axes: {}, series: [] };
 
   constructor(
@@ -350,16 +385,48 @@ export class FChartBuilderBase<TType extends string = ChartTypeString> {
     return this;
   }
 
-  setSource(source: SheetChartSourceInput): this {
-    if (typeof source === 'string') {
-      this._dataRange = source.trim();
+  setChartType(type: ChartTypeString | SheetFloatingChartType | string): this {
+    this._rawType = type as TType;
+    return this;
+  }
+
+  setType(type: ChartTypeString | SheetFloatingChartType | string): this {
+    return this.setChartType(type);
+  }
+
+  private _unwrapRangeLike(rangeInput: SheetChartRangeLike): SheetChartSourceInput {
+    if (
+      rangeInput &&
+      typeof rangeInput === 'object' &&
+      typeof (rangeInput as { getRange?: unknown }).getRange === 'function'
+    ) {
+      const fRange = rangeInput as {
+        getRange(): IRange;
+        getSheetId?: () => string;
+        getSheetName?: () => string;
+      };
+      const sid = fRange.getSheetId?.();
+      const sname = fRange.getSheetName?.();
+      return {
+        ...(sid ? { sheetId: sid } : {}),
+        ...(sname ? { sheetName: sname } : {}),
+        range: fRange.getRange(),
+      };
+    }
+    return rangeInput as SheetChartSourceInput;
+  }
+
+  setSource(source: SheetChartRangeLike): this {
+    const unwrapped = this._unwrapRangeLike(source);
+    if (typeof unwrapped === 'string') {
+      this._dataRange = unwrapped.trim();
       return this;
     }
-    if ('startRow' in source && typeof source.startRow === 'number') {
-      this._dataRange = formatRangeToA1(source);
+    if ('startRow' in unwrapped && typeof unwrapped.startRow === 'number') {
+      this._dataRange = formatRangeToA1(unwrapped);
       return this;
     }
-    const spec = source as Exclude<SheetChartSourceInput, string | IRange>;
+    const spec = unwrapped as Exclude<SheetChartSourceInput, string | IRange>;
     if (spec.sheetId) this._sourceSheetId = spec.sheetId;
     else if (spec.sheetName && this._host) {
       const sh = this._host.getWorkbook().getSheetBySheetName(spec.sheetName);
@@ -381,16 +448,85 @@ export class FChartBuilderBase<TType extends string = ChartTypeString> {
     return this;
   }
 
+  setDataSource(source: SheetChartRangeLike): this {
+    this._addedRanges = [];
+    return this.setSource(source);
+  }
+
+  setRange(rangeInput: SheetChartRangeLike): this {
+    this._addedRanges = [];
+    return this.setSource(rangeInput);
+  }
+
+  addRange(rangeInput: SheetChartRangeLike): this {
+    const prevRanges = [...this._addedRanges];
+    this.setSource(rangeInput);
+    if (this._dataRange) {
+      prevRanges.push(this._dataRange);
+    }
+    this._addedRanges = prevRanges;
+    this._configSpec.ranges = [...prevRanges];
+    if (prevRanges.length >= 2) {
+      // First added range serves as category column/range, subsequent ranges as value range(s)
+      const firstBody = prevRanges[0].includes('!')
+        ? prevRanges[0].split('!').pop()!
+        : prevRanges[0];
+      const firstPrefix = prevRanges[0].includes('!')
+        ? prevRanges[0].slice(0, prevRanges[0].indexOf('!') + 1)
+        : '';
+      const firstParsed = parseA1Range(firstBody);
+      if (firstParsed) {
+        const hasHdr =
+          this._hasSeriesHeader !== false && firstParsed.endRow > firstParsed.startRow;
+        const catStartRow = hasHdr ? firstParsed.startRow + 1 : firstParsed.startRow;
+        this._categoryRange = `${firstPrefix}${cellCoordsToA1(catStartRow, firstParsed.startColumn)}:${cellCoordsToA1(firstParsed.endRow, firstParsed.endColumn)}`;
+      }
+      const lastRange = prevRanges[prevRanges.length - 1];
+      const lastBody = lastRange.includes('!') ? lastRange.split('!').pop()! : lastRange;
+      const lastPrefix = lastRange.includes('!')
+        ? lastRange.slice(0, lastRange.indexOf('!') + 1)
+        : '';
+      const lastParsed = parseA1Range(lastBody);
+      if (lastParsed) {
+        const hasHdr = this._hasSeriesHeader !== false && lastParsed.endRow > lastParsed.startRow;
+        const valStartRow = hasHdr ? lastParsed.startRow + 1 : lastParsed.startRow;
+        this._valueRange = `${lastPrefix}${cellCoordsToA1(valStartRow, lastParsed.startColumn)}:${cellCoordsToA1(lastParsed.endRow, lastParsed.endColumn)}`;
+      }
+      this._dataRange = prevRanges[0];
+    }
+    return this;
+  }
+
   setDataRange(rangeA1OrIRange: string | IRange): this {
     this._dataRange = formatRangeToA1(rangeA1OrIRange);
     return this;
   }
 
-  setPosition(anchor: ChartAnchorSpec): this {
-    const pt = resolveAnchorToPositionPx(this._host?.getWorkbook(), this._sheetId, anchor);
+  setPosition(anchor: ChartAnchorSpec): this;
+  setPosition(row: number, column: number, rowOffset?: number, columnOffset?: number): this;
+  setPosition(
+    anchorOrRow: ChartAnchorSpec | number,
+    column?: number,
+    rowOffset = 0,
+    columnOffset = 0
+  ): this {
+    const resolvedAnchor: ChartAnchorSpec =
+      typeof anchorOrRow === 'number'
+        ? {
+            row: Math.max(0, Math.floor(anchorOrRow)),
+            column: Math.max(0, Math.floor(column ?? 0)),
+            rowOffset,
+            columnOffset,
+          }
+        : anchorOrRow;
+    const pt = resolveAnchorToPositionPx(
+      this._host?.getWorkbook(),
+      this._sheetId,
+      resolvedAnchor
+    );
     this._left = pt.left;
     this._top = pt.top;
-    this._configSpec.anchor = anchor;
+    this._configSpec.anchor = resolvedAnchor;
     return this;
   }
 
@@ -697,6 +833,42 @@ export class FChartBuilderBase<TType extends string = ChartTypeString> {
     const sourceSheetId = this._sourceSheetId ?? derived.sourceSheetId;
     const clonedConfig = Tools.deepClone(this._configSpec);
 
+    let materializedSeries: Array<Record<string, any>> | undefined;
+    const overrides = clonedConfig.seriesOverrides as Record<string, any> | undefined;
+    const baseStyle = clonedConfig.allSeriesStyle as Record<string, any> | undefined;
+    if (overrides || baseStyle) {
+      const idxEntries: Array<[number, Record<string, any>]> = [];
+      let maxIdx = baseStyle ? 0 : -1;
+      for (const [k, v] of Object.entries(overrides ?? {})) {
+        const m = /^(?:index:)?(\d+)$/.exec(k);
+        if (m && v && typeof v === 'object') {
+          const idx = Number.parseInt(m[1], 10);
+          maxIdx = Math.max(maxIdx, idx);
+          idxEntries.push([idx, v as Record<string, any>]);
+        }
+      }
+      if (maxIdx >= 0) {
+        materializedSeries = Array.from({ length: maxIdx + 1 }, () =>
+          baseStyle ? Tools.deepClone(baseStyle) : {}
+        );
+        for (const [idx, overrideObj] of idxEntries) {
+          const prev = materializedSeries[idx] ?? {};
+          materializedSeries[idx] = {
+            ...prev,
+            ...Tools.deepClone(overrideObj),
+            ...(prev.dataPoints || overrideObj.dataPoints
+              ? {
+                  dataPoints: {
+                    ...(prev.dataPoints ?? {}),
+                    ...(Tools.deepClone(overrideObj.dataPoints) ?? {}),
+                  },
+                }
+              : {}),
+          };
+        }
+      }
+    }
+
     return {
       id: this._id || `chart_${generateRandomId(6)}`,
       sheetId: resolvedSheetId,
@@ -708,6 +880,7 @@ export class FChartBuilderBase<TType extends string = ChartTypeString> {
       ...(this._dataRange ? { dataRange: this._dataRange } : {}),
       categoryRange,
       valueRange,
+      ...(materializedSeries ? { series: materializedSeries as any } : {}),
       ...(this._orientation ? { seriesOrientation: this._orientation } : {}),
       ...(this._hasSeriesHeader !== undefined ? { hasSeriesHeader: this._hasSeriesHeader } : {}),
       left: this._left,
@@ -853,10 +1026,20 @@ export class FAxisChartBuilder<TType extends string = ChartTypeString> extends F
 }
 
 export class FCartesianChartBuilder<TType extends string = ChartTypeString> extends FAxisChartBuilder<TType> {
-  setAllSeriesStyle(style: Record<string, unknown>): this {
+  setAllSeriesStyle(style: IAxisThreeDSeriesStyleOptions): this {
+    const prev = (this._configSpec.allSeriesStyle ?? {}) as IAxisThreeDSeriesStyleOptions;
+    const cloned = Tools.deepClone(style);
     this._configSpec.allSeriesStyle = {
-      ...(this._configSpec.allSeriesStyle ?? {}),
-      ...Tools.deepClone(style),
+      ...prev,
+      ...cloned,
+      ...(prev.dataPoints || cloned.dataPoints
+        ? {
+            dataPoints: {
+              ...(prev.dataPoints ?? {}),
+              ...(cloned.dataPoints ?? {}),
+            },
+          }
+        : {}),
     };
     return this;
   }
@@ -867,18 +1050,75 @@ export class FCartesianChartBuilder<TType extends string = ChartTypeString> exte
     return this;
   }
 
-  setSeries(selector: number | Record<string, unknown>, patch: Record<string, unknown>): this {
+  setSeries(
+    selector: number | string | Record<string, unknown>,
+    patch: IAxisThreeDSeriesStyleOptions
+  ): this {
     this._configSpec.seriesOverrides = this._configSpec.seriesOverrides ?? {};
-    const key = typeof selector === 'number' ? String(selector) : JSON.stringify(selector);
+    const key = normalizeChartSeriesSelectorKey(selector);
+    const prev = (this._configSpec.seriesOverrides[key] ?? {}) as IAxisThreeDSeriesStyleOptions;
+    const cloned = Tools.deepClone(patch);
     this._configSpec.seriesOverrides[key] = {
-      ...(this._configSpec.seriesOverrides[key] ?? {}),
-      ...Tools.deepClone(patch),
+      ...prev,
+      ...cloned,
+      ...(prev.dataPoints || cloned.dataPoints
+        ? {
+            dataPoints: {
+              ...(prev.dataPoints ?? {}),
+              ...(cloned.dataPoints ?? {}),
+            },
+          }
+        : {}),
     };
     return this;
   }
 
-  clearSeries(selector: number | Record<string, unknown>, target?: string): this {
-    const key = typeof selector === 'number' ? String(selector) : JSON.stringify(selector);
+  setSeriesStyle(style: IAxisThreeDSeriesStyleOptions): this;
+  setSeriesStyle(
+    selector: number | string | Record<string, unknown>,
+    style: IAxisThreeDSeriesStyleOptions
+  ): this;
+  setSeriesStyle(
+    selectorOrStyle: number | string | Record<string, unknown> | IAxisThreeDSeriesStyleOptions,
+    maybeStyle?: IAxisThreeDSeriesStyleOptions
+  ): this {
+    if (maybeStyle === undefined) {
+      if (selectorOrStyle && typeof selectorOrStyle === 'object') {
+        return this.setAllSeriesStyle(selectorOrStyle as IAxisThreeDSeriesStyleOptions);
+      }
+      return this;
+    }
+    return this.setSeries(
+      selectorOrStyle as number | string | Record<string, unknown>,
+      maybeStyle
+    );
+  }
+
+  getSeriesStyle(
+    selector?: number | string | Record<string, unknown>
+  ): IAxisThreeDSeriesStyleOptions | undefined {
+    if (selector === undefined) {
+      return this._configSpec.allSeriesStyle
+        ? Tools.deepClone(this._configSpec.allSeriesStyle)
+        : undefined;
+    }
+    const key = normalizeChartSeriesSelectorKey(selector);
+    const hit = this._configSpec.seriesOverrides?.[key];
+    return hit ? Tools.deepClone(hit) : undefined;
+  }
+
+  clearSeriesStyle(
+    selector?: number | string | Record<string, unknown>,
+    target?: string
+  ): this {
+    if (selector === undefined) {
+      return this.clearAllSeriesStyle(target);
+    }
+    return this.clearSeries(selector as number | Record<string, unknown>, target);
+  }
+
+  clearSeries(selector: number | string | Record<string, unknown>, target?: string): this {
+    const key = normalizeChartSeriesSelectorKey(selector);
     if (!this._configSpec.seriesOverrides?.[key]) return this;
     if (!target) delete this._configSpec.seriesOverrides[key];
     else delete this._configSpec.seriesOverrides[key][target];
@@ -1320,6 +1560,33 @@ export class FThreeDChartBuilder<TType extends string = ChartTypeString> extends
 }
 
 export class FAxisThreeDChartBuilder<TType extends string = ChartTypeString> extends FThreeDChartBuilder<TType> {
+  constructor(
+    type: TType,
+    host?: IFSheetChartBuilderHost,
+    defaultSheetId?: string,
+    initialInfo?: IAxisThreeDChartBuilderOptions,
+    options?: IAxisThreeDChartBuilderOptions
+  ) {
+    super(type, host, defaultSheetId, initialInfo);
+    const mergedOpts: IAxisThreeDChartBuilderOptions | undefined =
+      options ?? initialInfo;
+    if (mergedOpts?.seriesStyle) {
+      this.setAllSeriesStyle(mergedOpts.seriesStyle);
+    }
+    if (mergedOpts?.dataPoints) {
+      this.setAllSeriesStyle({ dataPoints: Tools.deepClone(mergedOpts.dataPoints) });
+    }
+    if ((mergedOpts as Record<string, any> | undefined)?.seriesStyles) {
+      const map = (mergedOpts as Record<string, any>).seriesStyles as Record<
+        string,
+        IAxisThreeDSeriesStyleOptions
+      >;
+      for (const [k, v] of Object.entries(map)) {
+        if (v) this.setSeries(k, v);
+      }
+    }
+  }
+
   setXAxis(value: Record<string, unknown>): this {
     this._configSpec.axes = this._configSpec.axes ?? {};
     this._configSpec.axes.x = Tools.deepClone(value);
@@ -1348,21 +1615,96 @@ export class FAxisThreeDChartBuilder<TType extends string = ChartTypeString> ext
     delete this._configSpec.depthAxis;
     return this;
   }
-  setAllSeriesStyle(value: Record<string, unknown>): this {
-    this._configSpec.allSeriesStyle = Tools.deepClone(value);
+  setAllSeriesStyle(value: IAxisThreeDSeriesStyleOptions): this {
+    const prev = (this._configSpec.allSeriesStyle ?? {}) as IAxisThreeDSeriesStyleOptions;
+    const cloned = Tools.deepClone(value);
+    this._configSpec.allSeriesStyle = {
+      ...prev,
+      ...cloned,
+      ...(prev.dataPoints || cloned.dataPoints
+        ? {
+            dataPoints: {
+              ...(prev.dataPoints ?? {}),
+              ...(cloned.dataPoints ?? {}),
+            },
+          }
+        : {}),
+    };
     return this;
   }
-  clearAllSeriesStyle(): this {
-    delete this._configSpec.allSeriesStyle;
+  clearAllSeriesStyle(target?: string): this {
+    if (!target) delete this._configSpec.allSeriesStyle;
+    else if (this._configSpec.allSeriesStyle) delete this._configSpec.allSeriesStyle[target];
     return this;
   }
-  setSeries(selector: number | Record<string, unknown>, value: Record<string, unknown>): this {
+  setSeries(
+    selector: number | string | Record<string, unknown>,
+    value: IAxisThreeDSeriesStyleOptions
+  ): this {
     this._configSpec.seriesOverrides = this._configSpec.seriesOverrides ?? {};
-    this._configSpec.seriesOverrides[String(selector)] = Tools.deepClone(value);
+    const key = normalizeChartSeriesSelectorKey(selector);
+    const prev = (this._configSpec.seriesOverrides[key] ?? {}) as IAxisThreeDSeriesStyleOptions;
+    const cloned = Tools.deepClone(value);
+    this._configSpec.seriesOverrides[key] = {
+      ...prev,
+      ...cloned,
+      ...(prev.dataPoints || cloned.dataPoints
+        ? {
+            dataPoints: {
+              ...(prev.dataPoints ?? {}),
+              ...(cloned.dataPoints ?? {}),
+            },
+          }
+        : {}),
+    };
     return this;
   }
-  clearSeries(selector: number | Record<string, unknown>): this {
-    if (this._configSpec.seriesOverrides) delete this._configSpec.seriesOverrides[String(selector)];
+  setSeriesStyle(style: IAxisThreeDSeriesStyleOptions): this;
+  setSeriesStyle(
+    selector: number | string | Record<string, unknown>,
+    style: IAxisThreeDSeriesStyleOptions
+  ): this;
+  setSeriesStyle(
+    selectorOrStyle: number | string | Record<string, unknown> | IAxisThreeDSeriesStyleOptions,
+    maybeStyle?: IAxisThreeDSeriesStyleOptions
+  ): this {
+    if (maybeStyle === undefined) {
+      if (selectorOrStyle && typeof selectorOrStyle === 'object') {
+        return this.setAllSeriesStyle(selectorOrStyle as IAxisThreeDSeriesStyleOptions);
+      }
+      return this;
+    }
+    return this.setSeries(
+      selectorOrStyle as number | string | Record<string, unknown>,
+      maybeStyle
+    );
+  }
+  getSeriesStyle(
+    selector?: number | string | Record<string, unknown>
+  ): IAxisThreeDSeriesStyleOptions | undefined {
+    if (selector === undefined) {
+      return this._configSpec.allSeriesStyle
+        ? Tools.deepClone(this._configSpec.allSeriesStyle)
+        : undefined;
+    }
+    const key = normalizeChartSeriesSelectorKey(selector);
+    const hit = this._configSpec.seriesOverrides?.[key];
+    return hit ? Tools.deepClone(hit) : undefined;
+  }
+  clearSeriesStyle(
+    selector?: number | string | Record<string, unknown>,
+    target?: string
+  ): this {
+    if (selector === undefined) {
+      return this.clearAllSeriesStyle(target);
+    }
+    return this.clearSeries(selector, target);
+  }
+  clearSeries(selector: number | string | Record<string, unknown>, target?: string): this {
+    const key = normalizeChartSeriesSelectorKey(selector);
+    if (!this._configSpec.seriesOverrides?.[key]) return this;
+    if (!target) delete this._configSpec.seriesOverrides[key];
+    else delete this._configSpec.seriesOverrides[key][target];
     return this;
   }
   clearAllSeriesOverrides(): this {

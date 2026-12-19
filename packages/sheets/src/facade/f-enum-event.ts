@@ -140,6 +140,8 @@ import {
   TimelineLevel,
   TimelineStyleType,
 } from '@yudaocode/univer-sheets';
+import { instantiateProSheetShape, type FShape } from './f-shapes-pro';
+import type { IFSheetFacadeHost } from './f-slicer-timeline-chart';
 
 export interface IFSheetsProEnumMixin {
   ChartAggregationTarget: typeof ChartAggregationTarget;
@@ -498,20 +500,31 @@ export interface ISheetSparklineChangedEventParams extends IEventBase {
   [key: string]: unknown;
 }
 
+export interface IShapeRef {
+  unitId: string;
+  subUnitId: string;
+  shapeId: string;
+}
+
+export interface IFormulaShapeResult {
+  status: FormulaShapeResultStatus;
+  value: unknown;
+  displayText: string;
+}
+
 export interface IFormulaShapeResultChangedEventParams extends IEventBase {
   unitId: string;
   subUnitId: string;
   shapeId: string;
+  shape: FShape;
+  shapeRef: IShapeRef;
   formula: string;
   previousDisplayText?: string;
   displayText: string;
   previousText?: string;
   text: string;
-  result: {
-    status: FormulaShapeResultStatus;
-    value: unknown;
-    displayText: string;
-  };
+  result: IFormulaShapeResult;
+  previousResult: IFormulaShapeResult;
   [key: string]: unknown;
 }
 
@@ -675,23 +688,47 @@ declare module '@univerjs/core/facade' {
 const FUNIVER_EVENT_TARGETS = new WeakMap<Injector, Set<FUniver>>();
 const FORMULA_SHAPE_WATCHERS = new WeakSet<Injector>();
 
-function buildFormulaShapeResultPayload(displayText: string): {
-  status: FormulaShapeResultStatus;
-  value: unknown;
-  displayText: string;
-} {
+function buildFormulaShapeResultPayload(displayText: string): IFormulaShapeResult {
   if (!displayText) {
     return { status: FormulaShapeResultStatus.EMPTY, value: null, displayText: '' };
   }
   if (isFormulaErrorToken(displayText)) {
     return { status: FormulaShapeResultStatus.ERROR, value: displayText, displayText };
   }
-  const asNum = Number(displayText);
-  const value = !Number.isNaN(asNum) && displayText.trim() !== '' ? asNum : displayText;
+  const directNum = Number(displayText);
+  if (!Number.isNaN(directNum) && displayText.trim() !== '') {
+    return {
+      status: FormulaShapeResultStatus.SUCCESS,
+      value: directNum,
+      displayText,
+    };
+  }
+  const strippedCurrency = displayText
+    .trim()
+    .replace(/^[$\u00A5\u20AC\u00A3]\s*/, '')
+    .replace(/,/g, '');
+  const formattedNum =
+    strippedCurrency !== '' && /^-?\d+(?:\.\d+)?$/.test(strippedCurrency)
+      ? Number(strippedCurrency)
+      : Number.NaN;
+  const value = !Number.isNaN(formattedNum) ? formattedNum : displayText;
   return {
     status: FormulaShapeResultStatus.SUCCESS,
     value,
     displayText,
+  };
+}
+
+function createFormulaShapeHost(
+  wb: Workbook,
+  injector: Injector,
+  commandService: ICommandService
+): IFSheetFacadeHost {
+  return {
+    getId: () => wb.getUnitId(),
+    getWorkbook: () => wb,
+    getInjector: () => injector,
+    getCommandService: () => commandService,
   };
 }
 
@@ -732,10 +769,19 @@ function attachFormulaShapeResultWatcher(injector: Injector, api: FUniver): void
         const prevText = displayCache.get(cacheKey);
         displayCache.set(cacheKey, nextText);
         if (emitChanges && (prevText === undefined || prevText !== nextText)) {
+          const host = createFormulaShapeHost(wb, injector, commandService);
+          const shapeFacade = instantiateProSheetShape(host, sh);
+          const subUnitId = sh.sheetId || sheet?.getSheetId() || '';
           fireSheetsProEvent(injector, 'FormulaShapeResultChanged', {
             unitId,
-            subUnitId: sh.sheetId,
+            subUnitId,
             shapeId: sh.id,
+            shape: shapeFacade,
+            shapeRef: {
+              unitId,
+              subUnitId,
+              shapeId: sh.id,
+            },
             formula,
             ...(prevText !== undefined
               ? { previousDisplayText: prevText, previousText: prevText }
@@ -743,6 +789,7 @@ function attachFormulaShapeResultWatcher(injector: Injector, api: FUniver): void
             displayText: nextText,
             text: nextText,
             result: buildFormulaShapeResultPayload(nextText),
+            previousResult: buildFormulaShapeResultPayload(prevText ?? ''),
           });
         }
       }
@@ -801,14 +848,24 @@ function attachFormulaShapeResultWatcher(injector: Injector, api: FUniver): void
                   wb.getSheets()[0];
                 const nextText = sheet ? resolveShapeDisplayText(sheet.getConfig(), live) : '';
                 displayCache.set(cacheKey, nextText);
+                const host = createFormulaShapeHost(wb, injector, commandService);
+                const shapeFacade = instantiateProSheetShape(host, live);
+                const subUnitId = live.sheetId || sheet?.getSheetId() || '';
                 fireSheetsProEvent(injector, 'FormulaShapeResultChanged', {
                   unitId: wb.getUnitId(),
-                  subUnitId: live.sheetId,
+                  subUnitId,
                   shapeId: live.id,
+                  shape: shapeFacade,
+                  shapeRef: {
+                    unitId: wb.getUnitId(),
+                    subUnitId,
+                    shapeId: live.id,
+                  },
                   formula,
                   displayText: nextText,
                   text: nextText,
                   result: buildFormulaShapeResultPayload(nextText),
+                  previousResult: buildFormulaShapeResultPayload(''),
                 });
                 continue;
               }

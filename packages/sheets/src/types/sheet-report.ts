@@ -84,6 +84,7 @@ export const YUDAO_SHEETS_SLICERS = 'YUDAO_SHEETS_SLICERS';
 export const YUDAO_SHEETS_TIMELINES = 'YUDAO_SHEETS_TIMELINES';
 export const YUDAO_SHEETS_NAMED_FUNCTIONS = 'YUDAO_SHEETS_NAMED_FUNCTIONS';
 export const YUDAO_SHEETS_FILTER_VIEWS = 'YUDAO_SHEETS_FILTER_VIEWS';
+export const YUDAO_SHEETS_DRAWING_COMMENTS = 'YUDAO_SHEETS_DRAWING_COMMENTS';
 
 export interface ISheetSparklineConfig {
   /** Optional stable sparkline group identifier */
@@ -506,6 +507,10 @@ export interface ISheetChartSeries {
   color?: string;
   /** Per-series smooth curve flag on `<c:lineChart>` (`<c:smooth val="1|0"/>`) */
   smooth?: boolean;
+  /** Optional series fill opacity (`0..1`) */
+  fillOpacity?: number;
+  /** Optional per-data-point color/opacity overrides keyed by 0-based data point index */
+  dataPoints?: Record<number, { color?: string; fillOpacity?: number }>;
   /** Per-series marker visibility on `<c:lineChart>` */
   showMarker?: boolean;
   /** Per-series data label configuration (`<c:dLbls>`) */
@@ -697,6 +702,8 @@ export interface ISheetPivotValueField {
   showValuesAs?: SheetPivotValueShowAs;
   /** Alias for `showValuesAs` */
   valueShowAs?: SheetPivotValueShowAs;
+  /** Optional number format pattern for value field display */
+  numberFormat?: string;
 }
 
 export interface ISheetPivotFilterField {
@@ -1718,6 +1725,8 @@ export interface ISheetTemplateMetadata extends ISheetLifecycleHooks {
   conditionProperties?: ISheetConditionPropertyRule[];
   /** Dataset-level custom bucket regrouping configs keyed by `datasetCode` or `datasetCode.field` */
   customGroupBuckets?: Record<string, ISheetCustomGroupBucket[]>;
+  /** Floating over-grid drawing thread comments keyed by `drawingId` */
+  drawingComments?: Record<string, Array<Record<string, any>>>;
 }
 
 export type SheetQueryParamWidget =

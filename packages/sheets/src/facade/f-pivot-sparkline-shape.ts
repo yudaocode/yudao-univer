@@ -1,10 +1,12 @@
 import {
   generateRandomId,
+  type Injector,
   type IRange,
   type IWorkbookData,
   Tools,
   type Workbook,
 } from '@univerjs/core';
+import { FBase } from '@univerjs/core/facade';
 import {
   a1ToCellCoords,
   ApplyImportedSheetDataCommand,
@@ -19,18 +21,20 @@ import {
   type ISheetFloatingChart,
   type ISheetPivotConfig,
   type ISheetPivotValueField,
+  type ISheetResolvedChartData,
   type ISheetSparklineConfig,
   ISheetTemplateService,
   normalizeChartTypeString,
   parseA1Range,
+  parseFlexibleSheetDate,
   PivotChartSourceKind,
   PivotDateGroupingMode,
-  type PivotDateGroupFieldDateTypeEnum,
+  PivotDateGroupFieldDateTypeEnum,
   type PivotDataFieldSortOperatorEnum,
   type PivotExcelDateGroupUnit,
   type PivotFilterOperatorEnum,
   PivotLayoutTypeEnum,
-  type PivotShowAsTypeEnum,
+  PivotShowAsTypeEnum,
   type PivotSubtotalTypeEnum,
   PivotTableChangeTypeEnum,
   PivotTableFiledAreaEnum,
@@ -91,18 +95,107 @@ export interface ISheetPivotSourceFieldInfo {
   isOriginalField: boolean;
 }
 
+export interface IPivotChartControls {
+  fieldButtonsVisible?: boolean;
+  expandCollapseButtonsVisible?: boolean;
+  showFieldButtons?: boolean;
+  showExpandCollapseButtons?: boolean;
+  showLegendFieldButtons?: boolean;
+  showAxisFieldButtons?: boolean;
+  showValueFieldButtons?: boolean;
+  showReportFilterFieldButtons?: boolean;
+}
+
+export interface IPivotChartPivotTableReference {
+  pivotTableId: string;
+  subUnitId: string;
+}
+
+export interface IPivotChartFieldSettingOptions {
+  displayName?: string;
+  sourceName?: string;
+  numberFormat?: string;
+  format?: string;
+  subtotalType?: PivotSubtotalTypeEnum | string;
+  showDataAs?: {
+    type: PivotShowAsTypeEnum | string;
+    baseFieldId?: string;
+    baseItem?: string;
+  };
+  sort?: {
+    type: PivotDataFieldSortOperatorEnum | string;
+    sortDataFieldId?: string;
+  };
+  [key: string]: unknown;
+}
+
 export interface ISheetPivotChartInfo extends ISheetFloatingChart {
   type: ChartTypeString | SheetFloatingChartType | string;
   sourceKind: PivotChartSourceKind;
   pivotTableId?: string;
-  controls?: {
-    showFieldButtons?: boolean;
-    showLegendFieldButtons?: boolean;
-    showAxisFieldButtons?: boolean;
-    showValueFieldButtons?: boolean;
-    showReportFilterFieldButtons?: boolean;
-  };
+  pivotTableSubUnitId?: string;
+  controls?: IPivotChartControls;
   config: Record<string, any>;
+}
+
+function normalizePivotChartControls(
+  base: IPivotChartControls,
+  patch?: Partial<IPivotChartControls>
+): Required<
+  Pick<
+    IPivotChartControls,
+    | 'fieldButtonsVisible'
+    | 'expandCollapseButtonsVisible'
+    | 'showFieldButtons'
+    | 'showExpandCollapseButtons'
+    | 'showLegendFieldButtons'
+    | 'showAxisFieldButtons'
+    | 'showValueFieldButtons'
+    | 'showReportFilterFieldButtons'
+  >
+> {
+  const merged: IPivotChartControls = { ...base, ...(patch ? Tools.deepClone(patch) : {}) };
+  let fieldVisible =
+    merged.fieldButtonsVisible ?? merged.showFieldButtons ?? true;
+  if (patch) {
+    if (patch.fieldButtonsVisible !== undefined) {
+      fieldVisible = Boolean(patch.fieldButtonsVisible);
+    } else if (patch.showFieldButtons !== undefined) {
+      fieldVisible = Boolean(patch.showFieldButtons);
+    }
+  }
+  let expandVisible =
+    merged.expandCollapseButtonsVisible ?? merged.showExpandCollapseButtons ?? true;
+  if (patch) {
+    if (patch.expandCollapseButtonsVisible !== undefined) {
+      expandVisible = Boolean(patch.expandCollapseButtonsVisible);
+    } else if (patch.showExpandCollapseButtons !== undefined) {
+      expandVisible = Boolean(patch.showExpandCollapseButtons);
+    }
+  }
+  return {
+    fieldButtonsVisible: Boolean(fieldVisible),
+    expandCollapseButtonsVisible: Boolean(expandVisible),
+    showFieldButtons: Boolean(fieldVisible),
+    showExpandCollapseButtons: Boolean(expandVisible),
+    showLegendFieldButtons: merged.showLegendFieldButtons ?? true,
+    showAxisFieldButtons: merged.showAxisFieldButtons ?? true,
+    showValueFieldButtons: merged.showValueFieldButtons ?? true,
+    showReportFilterFieldButtons: merged.showReportFilterFieldButtons ?? true,
+  };
+}
+
+function markFBasePropsNonEnumerable(instance: object): void {
+  for (const k of ['_disposed', '_collection']) {
+    if (Object.prototype.hasOwnProperty.call(instance, k)) {
+      Object.defineProperty(instance, k, {
+        value: (instance as Record<string, unknown>)[k],
+        enumerable: false,
+        writable: true,
+        configurable: true,
+      });
+    }
+  }
 }
 
 function hasReadonlyPrototypeMember(instance: object, key: string): boolean {
@@ -129,12 +222,15 @@ function syncOwnProps<T extends object>(instance: Record<string, any>, nextCfg: 
     configurable: true,
   });
   for (const key of Object.keys(instance)) {
+    if (key.startsWith('_')) {
+      continue;
+    }
     if (!(key in cloned)) {
       delete instance[key];
     }
   }
   for (const [key, val] of Object.entries(cloned)) {
-    if (hasReadonlyPrototypeMember(instance, key)) {
+    if (key.startsWith('_') || hasReadonlyPrototypeMember(instance, key)) {
       continue;
     }
     instance[key] = val;
@@ -263,8 +359,8 @@ export function collectWorkbookChartsWithResourceFallback(
   host: IFSheetFacadeHost
 ): ISheetFloatingChart[] {
   const tplSvc = host.getInjector().get(ISheetTemplateService);
-  const live = tplSvc.getCharts(host.getId());
-  if (live.length > 0) return live;
+  const meta = tplSvc.getTemplateMetadata(host.getId());
+  if (meta.charts !== undefined) return meta.charts;
   const chartRes = readRawWorkbookResources(host.getWorkbook()).find(
     (r) => r.name === YUDAO_SHEETS_CHARTS
   );
@@ -277,6 +373,358 @@ export function collectWorkbookChartsWithResourceFallback(
     }
   }
   return [];
+}
+
+function formatGroupedPivotFieldValue(
+  rawVal: unknown,
+  groupCfg?: Record<string, any>
+): string {
+  const rawStr =
+    rawVal === undefined || rawVal === null || rawVal === '' ? '(blank)' : String(rawVal);
+  if (!groupCfg) return rawStr;
+
+  if (Array.isArray(groupCfg.manualGroups) && groupCfg.manualGroups.length > 0) {
+    for (const mg of groupCfg.manualGroups) {
+      if (Array.isArray(mg?.items) && mg.items.some((it: unknown) => String(it) === rawStr)) {
+        return String(mg.name ?? rawStr);
+      }
+    }
+  }
+
+  if (groupCfg.numberGroup) {
+    const num = Number(rawVal);
+    const ng = groupCfg.numberGroup as { start: number; end: number; by?: number; interval?: number };
+    const step = Number(ng.by ?? ng.interval ?? 0);
+    if (Number.isFinite(num) && Number.isFinite(step) && step > 0) {
+      if (num < ng.start) return `<${ng.start}`;
+      if (num > ng.end) return `>${ng.end}`;
+      const bucketIdx = Math.floor((num - ng.start) / step);
+      const low = ng.start + bucketIdx * step;
+      const high = Math.min(ng.end, low + step);
+      return `${low}-${high}`;
+    }
+  }
+
+  const dateTypes: string[] = Array.isArray(groupCfg.dateTypes)
+    ? groupCfg.dateTypes.map(String)
+    : Array.isArray(groupCfg.excelUnits)
+      ? groupCfg.excelUnits.map(String)
+      : [];
+  if (dateTypes.length > 0) {
+    const parsedDate = parseFlexibleSheetDate(rawVal);
+    if (parsedDate) {
+      const primary = dateTypes[0].toLowerCase();
+      if (primary === 'yearmonthdate' || primary === 'day' || primary === 'date') {
+        return `${parsedDate.year}-${String(parsedDate.month).padStart(2, '0')}-${String(parsedDate.day).padStart(2, '0')}`;
+      }
+      if (primary === 'yearquarter' || primary.includes('quarter')) {
+        const q = Math.floor((parsedDate.month - 1) / 3) + 1;
+        return `${parsedDate.year}-Q${q}`;
+      }
+      if (primary === 'yearmonth' || primary === 'month') {
+        return `${parsedDate.year}-${String(parsedDate.month).padStart(2, '0')}`;
+      }
+      if (primary === 'monthdate') {
+        return `${String(parsedDate.month).padStart(2, '0')}-${String(parsedDate.day).padStart(2, '0')}`;
+      }
+      if (primary.includes('year')) {
+        return String(parsedDate.year);
+      }
+    }
+  }
+
+  return rawStr;
+}
+
+export function computePivotHierarchyChartData(
+  wb: Workbook,
+  cfg: ISheetPivotConfig,
+  fields: ISheetPivotSourceFieldInfo[]
+): ISheetResolvedChartData {
+  const rawRange = (cfg.sourceRange || 'A1:G10').trim();
+  const bangIdx = rawRange.indexOf('!');
+  const sheetName = bangIdx >= 0 ? rawRange.slice(0, bangIdx).replace(/^'|'$/g, '') : undefined;
+  const rangePart = bangIdx >= 0 ? rawRange.slice(bangIdx + 1) : rawRange;
+  const sourceSheet = resolveWorksheetOnWorkbook(wb, cfg.sourceSheetId ?? sheetName);
+  const parsed = parseA1Range(rangePart);
+  if (!sourceSheet || !parsed) {
+    return { categories: [], series: [] };
+  }
+
+  const srcCells = sourceSheet.getConfig().cellData ?? {};
+  const resolveColIdx = (spec: string | number | undefined): number => {
+    if (typeof spec === 'number') return spec;
+    if (typeof spec === 'string') {
+      const m = /^src_field_(\d+)$/i.exec(spec);
+      if (m) return Number.parseInt(m[1], 10);
+      const vm = /^val_src_field_(\d+)$/i.exec(spec) ?? /^val_field_(\d+)$/i.exec(spec);
+      if (vm) return Number.parseInt(vm[1], 10);
+      const byName = fields.find(
+        (f) => f.id === spec || f.name.toLowerCase() === spec.toLowerCase()
+      );
+      if (byName) return byName.index + parsed.startColumn;
+    }
+    return parsed.startColumn;
+  };
+  const normalizeToken = (spec: string | number): string => {
+    if (typeof spec === 'number') return `src_field_${spec}`;
+    const byName = fields.find(
+      (f) => f.id === spec || f.name.toLowerCase() === spec.toLowerCase()
+    );
+    return byName ? byName.id : String(spec);
+  };
+
+  const rawRows =
+    cfg.rowFields && cfg.rowFields.length > 0
+      ? cfg.rowFields
+      : cfg.rowDimCols && cfg.rowDimCols.length > 0
+        ? cfg.rowDimCols
+        : [];
+  const rawCols =
+    cfg.columnFields && cfg.columnFields.length > 0
+      ? cfg.columnFields
+      : cfg.colDimCols && cfg.colDimCols.length > 0
+        ? cfg.colDimCols
+        : [];
+  const rawVals: ISheetPivotValueField[] =
+    cfg.valueFields && cfg.valueFields.length > 0
+      ? cfg.valueFields
+      : cfg.valueCol !== undefined || cfg.aggFunc !== undefined
+        ? [
+            {
+              ...(cfg.valueCol !== undefined ? { colIndex: cfg.valueCol, field: cfg.valueCol } : {}),
+              aggFunc: cfg.aggFunc ?? 'SUM',
+            },
+          ]
+        : [];
+
+  if (rawRows.length === 0 && rawCols.length === 0 && rawVals.length === 0) {
+    return { categories: [], series: [] };
+  }
+
+  const rowSpecs = rawRows.map((rf) => ({
+    raw: String(rf),
+    token: normalizeToken(rf),
+    colIdx: resolveColIdx(rf),
+  }));
+  const colSpecs = rawCols.map((cf) => ({
+    raw: String(cf),
+    token: normalizeToken(cf),
+    colIdx: resolveColIdx(cf),
+  }));
+
+  const hierarchyCollapse = ((cfg.proOptions as Record<string, any>)?.hierarchyCollapse ??
+    {}) as {
+    collapsedFields?: Record<string, boolean>;
+    collapsedItems?: Record<string, Record<string, boolean>>;
+    categoryLevelFieldId?: string;
+  };
+  const collapsedFields = hierarchyCollapse.collapsedFields ?? {};
+  const collapsedItems = hierarchyCollapse.collapsedItems ?? {};
+
+  let maxRowDepth = Math.max(0, rowSpecs.length - 1);
+  if (hierarchyCollapse.categoryLevelFieldId && rowSpecs.length > 0) {
+    const targetToken = normalizeToken(hierarchyCollapse.categoryLevelFieldId);
+    const hitIdx = rowSpecs.findIndex(
+      (rs) => rs.token === targetToken || rs.raw === hierarchyCollapse.categoryLevelFieldId
+    );
+    if (hitIdx >= 0) {
+      maxRowDepth = hitIdx;
+    }
+  }
+
+  const groupConfigs = (cfg.proGroupConfigs ?? {}) as Record<string, any>;
+  const proFilters = (cfg.proFilters ?? {}) as Record<string, any>;
+  const proFieldSettings = (cfg.proFieldSettings ?? {}) as Record<string, any>;
+
+  const effectiveVals =
+    rawVals.length > 0
+      ? rawVals.map((vf, idx) => {
+          const base = vf.field ?? vf.colIndex ?? idx;
+          const valId = typeof base === 'number' ? `val_field_${base}` : `val_${base}`;
+          const colIdx = resolveColIdx(vf.colIndex ?? vf.field);
+          const fMeta = fields.find((f) => f.index + parsed.startColumn === colIdx);
+          const settingOverride = proFieldSettings[valId] ?? proFieldSettings[String(base)] ?? {};
+          const agg = String(
+            settingOverride.subtotalType ?? vf.aggFunc ?? 'SUM'
+          ).toUpperCase();
+          const label =
+            settingOverride.displayName ??
+            vf.name ??
+            fMeta?.displayName ??
+            `Values ${idx + 1}`;
+          return { valId, baseKey: String(base), colIdx, agg, label };
+        })
+      : [
+          {
+            valId: 'val_count',
+            baseKey: 'count',
+            colIdx: parsed.startColumn,
+            agg: 'COUNT',
+            label: 'Count',
+          },
+        ];
+
+  interface ICellAggBucket {
+    sum: number;
+    count: number;
+    min: number;
+    max: number;
+  }
+
+  const categoryOrder: string[] = [];
+  const categorySet = new Set<string>();
+  const seriesOrder: string[] = [];
+  const seriesSet = new Set<string>();
+  const buckets = new Map<string, ICellAggBucket>();
+
+  const rowPassesManualFilters = (r: number): boolean => {
+    for (const [fKey, fEntry] of Object.entries(proFilters)) {
+      if (fEntry?.manualFilter && !fEntry.manualFilter.isAll) {
+        const expected = new Set<string>((fEntry.manualFilter.expected ?? []).map(String));
+        const fCol = resolveColIdx(fKey);
+        const fToken = normalizeToken(fKey);
+        const cellLabel = formatGroupedPivotFieldValue(
+          srcCells[r]?.[fCol]?.v,
+          groupConfigs[fToken] ?? groupConfigs[fKey]
+        );
+        if (!expected.has(cellLabel)) {
+          return false;
+        }
+      }
+    }
+    return true;
+  };
+
+  for (let r = parsed.startRow + 1; r <= parsed.endRow; r++) {
+    if (!rowPassesManualFilters(r)) continue;
+
+    let categoryKey = 'Total';
+    if (rowSpecs.length > 0) {
+      const parts: string[] = [];
+      for (let lvl = 0; lvl <= maxRowDepth && lvl < rowSpecs.length; lvl++) {
+        const rs = rowSpecs[lvl];
+        const gCfg = groupConfigs[rs.token] ?? groupConfigs[rs.raw];
+        const valStr = formatGroupedPivotFieldValue(srcCells[r]?.[rs.colIdx]?.v, gCfg);
+        parts.push(valStr);
+        const isFieldCollapsed = Boolean(
+          collapsedFields[rs.token] || collapsedFields[rs.raw]
+        );
+        const itemMap = collapsedItems[rs.token] ?? collapsedItems[rs.raw];
+        const isItemCollapsed = Boolean(itemMap?.[valStr]);
+        if (isFieldCollapsed || isItemCollapsed) {
+          break;
+        }
+      }
+      categoryKey = parts.join(' / ');
+    }
+
+    if (!categorySet.has(categoryKey)) {
+      categorySet.add(categoryKey);
+      categoryOrder.push(categoryKey);
+    }
+
+    const colPrefix =
+      colSpecs.length > 0
+        ? colSpecs
+            .map((cs) =>
+              formatGroupedPivotFieldValue(
+                srcCells[r]?.[cs.colIdx]?.v,
+                groupConfigs[cs.token] ?? groupConfigs[cs.raw]
+              )
+            )
+            .join(' / ')
+        : '';
+
+    for (const vf of effectiveVals) {
+      const seriesName =
+        colPrefix && effectiveVals.length > 1
+          ? `${colPrefix} - ${vf.label}`
+          : colPrefix || vf.label;
+      if (!seriesSet.has(seriesName)) {
+        seriesSet.add(seriesName);
+        seriesOrder.push(seriesName);
+      }
+
+      const bKey = `${seriesName}:::${categoryKey}`;
+      let b = buckets.get(bKey);
+      if (!b) {
+        b = {
+          sum: 0,
+          count: 0,
+          min: Number.POSITIVE_INFINITY,
+          max: Number.NEGATIVE_INFINITY,
+        };
+        buckets.set(bKey, b);
+      }
+      if (vf.agg === 'COUNT' || vf.agg === 'COUNTA') {
+        const rawCell = srcCells[r]?.[vf.colIdx]?.v;
+        if (rawCell !== undefined && rawCell !== null && rawCell !== '') {
+          b.count += 1;
+          b.sum += 1;
+        }
+      } else {
+        const num = Number(srcCells[r]?.[vf.colIdx]?.v ?? 0);
+        if (Number.isFinite(num)) {
+          b.sum += num;
+          b.count += 1;
+          if (num < b.min) b.min = num;
+          if (num > b.max) b.max = num;
+        }
+      }
+    }
+  }
+
+  const readBucketVal = (seriesName: string, cat: string, agg: string): number => {
+    const b = buckets.get(`${seriesName}:::${cat}`);
+    if (!b || b.count === 0) return 0;
+    if (agg === 'COUNT' || agg === 'COUNTA') return b.count;
+    if (agg === 'AVERAGE' || agg === 'AVG') return Math.round((b.sum / b.count) * 10000) / 10000;
+    if (agg === 'MIN') return Number.isFinite(b.min) ? b.min : 0;
+    if (agg === 'MAX') return Number.isFinite(b.max) ? b.max : 0;
+    return Math.round(b.sum * 10000) / 10000;
+  };
+
+  if (rowSpecs.length > 0) {
+    const firstRow = rowSpecs[0];
+    const sortRule =
+      proFieldSettings[firstRow.token]?.sort ?? proFieldSettings[firstRow.raw]?.sort;
+    if (sortRule?.type) {
+      const dir = String(sortRule.type).toLowerCase().includes('desc') ? -1 : 1;
+      categoryOrder.sort((a, b) => a.localeCompare(b) * dir);
+    }
+  }
+
+  const primaryAgg = effectiveVals[0]?.agg ?? 'SUM';
+  const showDataAsMap = (cfg.proShowDataAs ?? {}) as Record<string, any>;
+  const primaryShowAs =
+    showDataAsMap[effectiveVals[0]?.valId] ?? showDataAsMap[effectiveVals[0]?.baseKey];
+
+  const series = seriesOrder.map((sName, sIdx) => {
+    const vf = effectiveVals[Math.min(sIdx, effectiveVals.length - 1)] ?? effectiveVals[0];
+    const rawValues = categoryOrder.map((cat) =>
+      readBucketVal(sName, cat, vf?.agg ?? primaryAgg)
+    );
+    if (
+      primaryShowAs?.type === PivotShowAsTypeEnum.percentOfGrandTotal ||
+      primaryShowAs?.type === 'percentOfGrandTotal'
+    ) {
+      const grand = rawValues.reduce((acc, v) => acc + v, 0) || 1;
+      return {
+        name: sName,
+        values: rawValues.map((v) => Math.round((v / grand) * 10000) / 100),
+      };
+    }
+    return {
+      name: sName,
+      values: rawValues,
+    };
+  });
+
+  return {
+    categories: categoryOrder,
+    series,
+  };
 }
 
 export interface ISparklineGroupDescriptor {
@@ -428,29 +876,26 @@ export class FSheetPivotChartBuilder {
   private _sourceSheetId?: string;
   private _sourceRange?: string;
   private _pivotTableId?: string;
+  private _pivotTableSubUnitId?: string;
   private _sourceKind: PivotChartSourceKind = PivotChartSourceKind.Range;
+  private _locked = false;
   private _type: string;
   private _title = '';
   private _subtitle?: string;
   private _theme?: string;
   private _palette?: string[];
+  private _appearance?: Record<string, any>;
   private _left = 360;
   private _top = 32;
   private _width = 480;
   private _height = 300;
   private _anchorSpec?: ChartAnchorSpec;
   private _hasAbsPos = false;
-  private _controls: NonNullable<ISheetPivotChartInfo['controls']> = {
-    showFieldButtons: true,
-    showLegendFieldButtons: true,
-    showAxisFieldButtons: true,
-    showValueFieldButtons: true,
-    showReportFilterFieldButtons: true,
-  };
+  private _controls: IPivotChartControls = normalizePivotChartControls({});
   private _spec: Record<string, any> = {};
 
   constructor(
-    type: ChartTypeString | SheetFloatingChartType | string,
+    type: ChartTypeString | SheetFloatingChartType | string = 'column',
     private readonly _host: IFSheetFacadeHost,
     defaultHostSheetId?: string,
     initialInfo?: Partial<ISheetPivotChartInfo>
@@ -463,19 +908,40 @@ export class FSheetPivotChartBuilder {
       if (initialInfo.sourceSheetId) this._sourceSheetId = initialInfo.sourceSheetId;
       if (initialInfo.dataRange) this._sourceRange = initialInfo.dataRange;
       if (initialInfo.pivotTableId || initialInfo.pivotId) {
-        this._pivotTableId = initialInfo.pivotTableId || initialInfo.pivotId;
-        this._sourceKind = PivotChartSourceKind.PivotTable;
+        const pid = initialInfo.pivotTableId || initialInfo.pivotId;
+        if (pid && !pid.startsWith('owned_pivot_')) {
+          this._pivotTableId = pid;
+          this._pivotTableSubUnitId = initialInfo.pivotTableSubUnitId;
+          this._sourceKind = PivotChartSourceKind.PivotTable;
+        }
+      }
+      if (initialInfo.sourceKind !== undefined) {
+        this._sourceKind = initialInfo.sourceKind;
       }
       if (initialInfo.title) this._title = initialInfo.title;
       if (initialInfo.subtitle) this._subtitle = initialInfo.subtitle;
       if (initialInfo.theme) this._theme = initialInfo.theme;
       if (initialInfo.palette) this._palette = [...initialInfo.palette];
+      if (initialInfo.appearance) this._appearance = Tools.deepClone(initialInfo.appearance);
       if (typeof initialInfo.left === 'number') this._left = initialInfo.left;
       if (typeof initialInfo.top === 'number') this._top = initialInfo.top;
       if (typeof initialInfo.width === 'number') this._width = initialInfo.width;
       if (typeof initialInfo.height === 'number') this._height = initialInfo.height;
-      if (initialInfo.controls) this._controls = { ...this._controls, ...initialInfo.controls };
+      if (initialInfo.controls) {
+        this._controls = normalizePivotChartControls(this._controls, initialInfo.controls);
+      }
       if (initialInfo.config) this._spec = Tools.deepClone(initialInfo.config);
+    }
+  }
+
+  _lockSource(): this {
+    this._locked = true;
+    return this;
+  }
+
+  private _assertSourceEditable(methodName: string): void {
+    if (this._locked) {
+      throw new Error(`Cannot call ${methodName} on a source-locked PivotChart Builder.`);
     }
   }
 
@@ -485,8 +951,10 @@ export class FSheetPivotChartBuilder {
   }
 
   setSource(source: SheetChartSourceInput): this {
+    this._assertSourceEditable('setSource');
     this._sourceKind = PivotChartSourceKind.Range;
     this._pivotTableId = undefined;
+    this._pivotTableSubUnitId = undefined;
     if (typeof source === 'string') {
       const bang = source.indexOf('!');
       if (bang >= 0) {
@@ -513,18 +981,41 @@ export class FSheetPivotChartBuilder {
     return this;
   }
 
-  setPivotTable(pivotTable: { getPivotTableId?: () => string; getId?: () => string } | string): this {
+  setPivotTable(
+    pivotTable:
+      | {
+          getPivotTableId?: () => string;
+          getId?: () => string;
+          pivotTableId?: string;
+          subUnitId?: string;
+          getTargetCellInfo?: () => { subUnitId: string };
+        }
+      | string
+  ): this {
+    this._assertSourceEditable('setPivotTable');
     const pid =
       typeof pivotTable === 'string'
         ? pivotTable
-        : (pivotTable.getPivotTableId?.() ?? pivotTable.getId?.() ?? '');
+        : (pivotTable.getPivotTableId?.() ??
+          pivotTable.pivotTableId ??
+          pivotTable.getId?.() ??
+          '');
     this._pivotTableId = pid;
+    if (typeof pivotTable === 'object' && pivotTable) {
+      this._pivotTableSubUnitId =
+        pivotTable.getTargetCellInfo?.()?.subUnitId ?? pivotTable.subUnitId;
+    }
     this._sourceKind = PivotChartSourceKind.PivotTable;
     return this;
   }
 
-  setPivotTableReference(ref: { subUnitId?: string; pivotTableId: string }): this {
+  setPivotTableReference(ref: { unitId?: string; subUnitId?: string; pivotTableId: string }): this {
+    this._assertSourceEditable('setPivotTableReference');
+    if (ref.unitId && ref.unitId !== this._host.getId()) {
+      throw new Error(`Cross-workbook PivotTable reference is not supported: ${ref.unitId}`);
+    }
     this._pivotTableId = ref.pivotTableId;
+    if (ref.subUnitId) this._pivotTableSubUnitId = ref.subUnitId;
     this._sourceKind = PivotChartSourceKind.PivotTable;
     return this;
   }
@@ -534,8 +1025,20 @@ export class FSheetPivotChartBuilder {
     return this;
   }
 
+  clearTitle(): this {
+    this._title = '';
+    delete this._spec.title;
+    return this;
+  }
+
   setSubtitle(subtitle: string | { text?: string }): this {
     this._subtitle = typeof subtitle === 'string' ? subtitle : subtitle.text;
+    return this;
+  }
+
+  clearSubtitle(): this {
+    this._subtitle = undefined;
+    delete this._spec.subtitle;
     return this;
   }
 
@@ -544,8 +1047,18 @@ export class FSheetPivotChartBuilder {
     return this;
   }
 
+  clearTheme(): this {
+    this._theme = undefined;
+    return this;
+  }
+
   setPalette(colors: readonly string[]): this {
     this._palette = [...colors];
+    return this;
+  }
+
+  clearPalette(): this {
+    this._palette = undefined;
     return this;
   }
 
@@ -554,13 +1067,83 @@ export class FSheetPivotChartBuilder {
     return this;
   }
 
-  setControls(controls: NonNullable<ISheetPivotChartInfo['controls']>): this {
-    this._controls = { ...this._controls, ...Tools.deepClone(controls) };
+  clearLegend(): this {
+    delete this._spec.legend;
     return this;
   }
 
-  setPosition(anchor: ChartAnchorSpec): this {
-    this._anchorSpec = anchor;
+  setAppearance(value: Record<string, any>): this {
+    this._appearance = { ...(this._appearance ?? {}), ...Tools.deepClone(value) };
+    return this;
+  }
+
+  clearAppearance(target?: string): this {
+    if (!target) {
+      this._appearance = undefined;
+    } else if (this._appearance) {
+      delete this._appearance[target];
+    }
+    return this;
+  }
+
+  setAutoGradientFill(enabled: boolean): this {
+    this._spec.autoGradientFill = Boolean(enabled);
+    return this;
+  }
+
+  resetAutoGradientFill(): this {
+    delete this._spec.autoGradientFill;
+    return this;
+  }
+
+  setInvalidValueStrategy(strategy: string): this {
+    this._spec.invalidValueStrategy = strategy;
+    return this;
+  }
+
+  resetInvalidValueStrategy(): this {
+    delete this._spec.invalidValueStrategy;
+    return this;
+  }
+
+  setControls(controls: Partial<IPivotChartControls>): this {
+    this._controls = normalizePivotChartControls(this._controls, controls);
+    return this;
+  }
+
+  setFieldButtonsVisible(visible: boolean): this {
+    this._controls = normalizePivotChartControls(this._controls, {
+      fieldButtonsVisible: Boolean(visible),
+      showFieldButtons: Boolean(visible),
+    });
+    return this;
+  }
+
+  setExpandCollapseButtonsVisible(visible: boolean): this {
+    this._controls = normalizePivotChartControls(this._controls, {
+      expandCollapseButtonsVisible: Boolean(visible),
+      showExpandCollapseButtons: Boolean(visible),
+    });
+    return this;
+  }
+
+  setPosition(anchor: ChartAnchorSpec): this;
+  setPosition(row: number, column: number, rowOffset?: number, columnOffset?: number): this;
+  setPosition(
+    anchorOrRow: ChartAnchorSpec | number,
+    column?: number,
+    rowOffset = 0,
+    columnOffset = 0
+  ): this {
+    this._anchorSpec =
+      typeof anchorOrRow === 'number'
+        ? {
+            row: Math.max(0, Math.floor(anchorOrRow)),
+            column: Math.max(0, Math.floor(column ?? 0)),
+            rowOffset,
+            columnOffset,
+          }
+        : anchorOrRow;
     this._hasAbsPos = false;
     return this;
   }
@@ -601,6 +1184,20 @@ export class FSheetPivotChartBuilder {
         ? this._pivotTableId || `pivot_missing_${id}`
         : `owned_pivot_${id}`;
 
+    let resolvedPivotTableSubUnitId = this._pivotTableSubUnitId;
+    if (
+      this._sourceKind === PivotChartSourceKind.PivotTable &&
+      this._pivotTableId &&
+      !resolvedPivotTableSubUnitId
+    ) {
+      const foundPiv = collectWorkbookPivotConfigs(this._host).find(
+        (p) => p.id === this._pivotTableId || p.targetSheetId === this._pivotTableId
+      );
+      if (foundPiv) {
+        resolvedPivotTableSubUnitId = foundPiv.targetSheetId || foundPiv.sourceSheetId;
+      }
+    }
+
     return {
       id,
       type: this._type,
@@ -610,6 +1207,7 @@ export class FSheetPivotChartBuilder {
       sourceSheetId: resolvedSourceSheetId,
       pivotId,
       pivotTableId: this._pivotTableId,
+      ...(resolvedPivotTableSubUnitId ? { pivotTableSubUnitId: resolvedPivotTableSubUnitId } : {}),
       sourceKind: this._sourceKind,
       ...(this._sourceRange ? { dataRange: this._sourceRange } : {}),
       categoryRange: 'A2:A10',
@@ -618,6 +1216,7 @@ export class FSheetPivotChartBuilder {
       ...(this._subtitle ? { subtitle: this._subtitle } : {}),
       ...(this._theme ? { theme: this._theme } : {}),
       ...(this._palette ? { palette: [...this._palette] } : {}),
+      ...(this._appearance ? { appearance: Tools.deepClone(this._appearance) } : {}),
       left,
       top,
       width: this._width,
@@ -627,6 +1226,7 @@ export class FSheetPivotChartBuilder {
         ...Tools.deepClone(this._spec),
         sourceKind: this._sourceKind,
         pivotTableId: this._pivotTableId,
+        ...(resolvedPivotTableSubUnitId ? { pivotTableSubUnitId: resolvedPivotTableSubUnitId } : {}),
         ownedPivotId: pivotId,
         controls: Tools.deepClone(this._controls),
       },
@@ -635,9 +1235,14 @@ export class FSheetPivotChartBuilder {
   }
 }
 
-export interface FSheetPivotChart extends ISheetFloatingChart {}
+export interface IFSheetPivotChartSlicerMixin {
+  newSlicer(fieldId?: string): FSheetSlicerBuilder;
+  newTimeline(fieldId?: string): FSheetTimelineBuilder;
+}
 
-export class FSheetPivotChart extends FChart {
+export interface FSheetPivotChart extends ISheetFloatingChart, IFSheetPivotChartSlicerMixin {}
+
+export class FSheetPivotChart extends FChart implements IFSheetPivotChartSlicerMixin {
   declare private readonly _fallbackPivotId: string;
 
   constructor(
@@ -653,6 +1258,18 @@ export class FSheetPivotChart extends FChart {
     });
   }
 
+  get unitId(): string {
+    return this._host.getId();
+  }
+
+  get subUnitId(): string {
+    return this._syncFromStore().sheetId || '';
+  }
+
+  get pivotChartId(): string {
+    return this._chartId;
+  }
+
   protected override _syncFromStore(): ISheetFloatingChart {
     const live = collectWorkbookChartsWithResourceFallback(this._host).find(
       (c) => c.id === this._chartId
@@ -663,7 +1280,9 @@ export class FSheetPivotChart extends FChart {
     }
     const fallback: Record<string, any> = {};
     for (const k of Object.keys(this)) {
-      fallback[k] = (this as Record<string, any>)[k];
+      if (!k.startsWith('_')) {
+        fallback[k] = (this as Record<string, any>)[k];
+      }
     }
     return fallback as ISheetFloatingChart;
   }
@@ -699,16 +1318,92 @@ export class FSheetPivotChart extends FChart {
     return this.getSourceKind() === PivotChartSourceKind.PivotTable;
   }
 
+  getPivotTableReference(): IPivotChartPivotTableReference | undefined {
+    if (!this.isLinkedToPivotTable()) {
+      return undefined;
+    }
+    const cfg = this._syncFromStore();
+    const spec = (cfg.proSpec as Record<string, any>) ?? {};
+    const pid = (spec.pivotTableId as string | undefined) || this.getPivotId();
+    if (!pid || pid.startsWith('owned_pivot_')) {
+      return undefined;
+    }
+    const livePiv = this.getPivotTable();
+    const subUnitId =
+      livePiv?.getTargetCellInfo().subUnitId ||
+      (spec.pivotTableSubUnitId as string | undefined) ||
+      cfg.sourceSheetId ||
+      cfg.sheetId ||
+      '';
+    return {
+      pivotTableId: pid,
+      subUnitId,
+    };
+  }
+
   getPivotTable(): FPivotTable | null {
+    if (!this.isLinkedToPivotTable()) {
+      return null;
+    }
     const pid =
       ((this._syncFromStore().proSpec as Record<string, any>)?.pivotTableId as string | undefined) ||
       this.getPivotId();
-    if (!pid) return null;
+    if (!pid || pid.startsWith('owned_pivot_')) return null;
     const found = collectWorkbookPivotConfigs(this._host).find(
       (p) => p.id === pid || p.targetSheetId === pid
     );
     if (!found) return null;
     return new FPivotTable(this._host, found, 'pro');
+  }
+
+  getSourceRangeInfo():
+    | {
+        unitId: string;
+        subUnitId: string;
+        sheetName: string;
+        range: IRange;
+      }
+    | undefined {
+    const piv = this._resolveEffectiveReportPivot();
+    if (!piv) return undefined;
+    return piv.getSourceRangeInfo();
+  }
+
+  async setSourceRange(
+    source:
+      | string
+      | { unitId?: string; subUnitId?: string; sheetName?: string; range: IRange }
+  ): Promise<boolean> {
+    if (
+      typeof source === 'object' &&
+      source !== null &&
+      source.unitId &&
+      source.unitId !== this.unitId
+    ) {
+      return false;
+    }
+    const piv = this._resolveEffectiveReportPivot();
+    if (!piv) return false;
+    const ok = await piv.setSourceRange(source);
+    if (ok) {
+      if (!this.isLinkedToPivotTable()) {
+        const nextRangeA1 =
+          typeof source === 'string' ? source.trim() : formatIRangeToA1(source.range);
+        const nextSubUnitId =
+          typeof source === 'object' && source
+            ? (source.subUnitId ??
+              (source.sheetName
+                ? resolveWorksheetOnWorkbook(this._host.getWorkbook(), source.sheetName)?.getSheetId()
+                : undefined))
+            : undefined;
+        this._applyChartPatch({
+          dataRange: nextRangeA1,
+          ...(nextSubUnitId ? { sourceSheetId: nextSubUnitId } : {}),
+        });
+      }
+      this._syncVisualRangesFromReport(piv);
+    }
+    return ok;
   }
 
   private _resolveEffectiveReportPivot(): FPivotTable | null {
@@ -739,9 +1434,11 @@ export class FSheetPivotChart extends FChart {
     return new FPivotTable(this._host, created, 'pro');
   }
 
-  private _syncVisualRangesFromReport(pivot: FPivotTable): void {
+  _syncVisualRangesFromReport(pivot?: FPivotTable | null): void {
+    const effPivot = pivot ?? this._resolveEffectiveReportPivot();
+    if (!effPivot) return;
     const cfg = this._syncFromStore();
-    const pivCfg = pivot.getConfig();
+    const pivCfg = effPivot.getConfig();
     const wb = this._host.getWorkbook();
     const pivotSheetId = pivCfg.targetSheetId || cfg.sourceSheetId || cfg.sheetId || '';
     const pivotSheet = resolveWorksheetOnWorkbook(wb, pivotSheetId);
@@ -750,12 +1447,22 @@ export class FSheetPivotChart extends FChart {
       pivCfg,
       pivotSheetId
     );
-    if (built) {
-      this._applyChartPatch({
-        categoryRange: built.categoryRange,
-        valueRange: built.valueRange,
-      });
-    }
+    const resolvedHierarchyData = computePivotHierarchyChartData(
+      wb,
+      pivCfg,
+      effPivot.getSourceFieldsInfo()
+    );
+    const nextSpec = Tools.deepClone((cfg.proSpec as Record<string, any>) ?? {});
+    nextSpec.pivotResolvedData = resolvedHierarchyData;
+    this._applyChartPatch({
+      ...(built
+        ? {
+            categoryRange: built.categoryRange,
+            valueRange: built.valueRange,
+          }
+        : {}),
+      proSpec: nextSpec,
+    });
     fireSheetsProEvent(this._host.getInjector(), 'PivotChartChanged', {
       unitId: this._host.getId(),
       subUnitId: cfg.sheetId || '',
@@ -777,43 +1484,162 @@ export class FSheetPivotChart extends FChart {
     return hasFields ? 'ready' : 'empty';
   }
 
-  getControls(): NonNullable<ISheetPivotChartInfo['controls']> {
+  getControls(): Required<
+    Pick<
+      IPivotChartControls,
+      | 'fieldButtonsVisible'
+      | 'expandCollapseButtonsVisible'
+      | 'showFieldButtons'
+      | 'showExpandCollapseButtons'
+      | 'showLegendFieldButtons'
+      | 'showAxisFieldButtons'
+      | 'showValueFieldButtons'
+      | 'showReportFilterFieldButtons'
+    >
+  > {
     const spec = (this._syncFromStore().proSpec as Record<string, any>) ?? {};
-    return Tools.deepClone(
-      spec.controls ?? {
-        showFieldButtons: true,
-        showLegendFieldButtons: true,
-        showAxisFieldButtons: true,
-        showValueFieldButtons: true,
-        showReportFilterFieldButtons: true,
-      }
-    );
+    return normalizePivotChartControls(spec.controls ?? {});
   }
 
-  setControls(controls: NonNullable<ISheetPivotChartInfo['controls']>): this {
+  setControls(controls: Partial<IPivotChartControls>): this {
     const cur = this._syncFromStore();
     const spec = Tools.deepClone((cur.proSpec as Record<string, any>) ?? {});
-    spec.controls = { ...(spec.controls ?? {}), ...Tools.deepClone(controls) };
+    spec.controls = normalizePivotChartControls(spec.controls ?? {}, controls);
     this._applyChartPatch({ proSpec: spec });
+    return this;
+  }
+
+  setFieldButtonsVisible(visible: boolean): this {
+    return this.setControls({
+      fieldButtonsVisible: Boolean(visible),
+      showFieldButtons: Boolean(visible),
+    });
+  }
+
+  setExpandCollapseButtonsVisible(visible: boolean): this {
+    return this.setControls({
+      expandCollapseButtonsVisible: Boolean(visible),
+      showExpandCollapseButtons: Boolean(visible),
+    });
+  }
+
+  override setTitle(
+    title: string | { text?: string; position?: string; visible?: boolean }
+  ): this {
+    super.setTitle(title);
+    return this;
+  }
+
+  override setPosition(
+    anchorOrLeft: ChartAnchorSpec | number,
+    top?: number,
+    width?: number,
+    height?: number
+  ): this {
+    super.setPosition(anchorOrLeft, top, width, height);
     return this;
   }
 
   override getInfo(): ISheetPivotChartInfo {
     const cfg = this._syncFromStore();
     const spec = (cfg.proSpec as Record<string, any>) ?? {};
+    const ref = this.getPivotTableReference();
     return {
       ...Tools.deepClone(cfg),
       type: (cfg.proChartType ?? cfg.chartType) as ChartTypeString,
       sourceKind: this.getSourceKind(),
-      ...(spec.pivotTableId ? { pivotTableId: spec.pivotTableId } : {}),
+      ...(ref
+        ? {
+            pivotTableId: ref.pivotTableId,
+            pivotTableSubUnitId: ref.subUnitId,
+          }
+        : {}),
       controls: this.getControls(),
       config: Tools.deepClone(spec),
     };
   }
 
-  override toBuilder(): any {
+  override toBuilder(type?: ChartTypeString | SheetFloatingChartType | string): any {
     const info = this.getInfo();
-    return new FSheetPivotChartBuilder(info.type, this._host, info.sheetId, info);
+    const targetType = type !== undefined ? String(type) : info.type;
+    return new FSheetPivotChartBuilder(targetType, this._host, info.sheetId, info)._lockSource();
+  }
+
+  override async update(info: Partial<ISheetPivotChartInfo>): Promise<this> {
+    if (!info || typeof info !== 'object') {
+      throw new Error('PivotChart update info is required.');
+    }
+    const curKind = this.getSourceKind();
+    if (info.sourceKind !== undefined && info.sourceKind !== curKind) {
+      throw new Error('PivotChart sourceKind is locked and cannot be changed via update().');
+    }
+    const curRef = this.getPivotTableReference();
+    if (
+      curKind === PivotChartSourceKind.PivotTable &&
+      info.pivotTableId !== undefined &&
+      curRef &&
+      info.pivotTableId !== curRef.pivotTableId
+    ) {
+      throw new Error('Linked PivotChart pivotTableId is locked and cannot be changed via update().');
+    }
+
+    const cur = this._syncFromStore();
+    const curSpec = Tools.deepClone((cur.proSpec as Record<string, any>) ?? {});
+    const nextSpec: Record<string, any> = {
+      ...curSpec,
+      ...(info.config ? Tools.deepClone(info.config) : {}),
+      ...(info.proSpec ? Tools.deepClone(info.proSpec as Record<string, any>) : {}),
+      sourceKind: curKind,
+      ...(curRef
+        ? {
+            pivotTableId: curRef.pivotTableId,
+            pivotTableSubUnitId: curRef.subUnitId,
+          }
+        : {}),
+      ownedPivotId: this.getPivotId(),
+    };
+    if (curSpec.pivotResolvedData && !nextSpec.pivotResolvedData) {
+      nextSpec.pivotResolvedData = curSpec.pivotResolvedData;
+    }
+    if (info.controls) {
+      nextSpec.controls = normalizePivotChartControls(curSpec.controls ?? {}, info.controls);
+    } else if (!nextSpec.controls) {
+      nextSpec.controls = normalizePivotChartControls(curSpec.controls ?? {});
+    }
+
+    const nextTypeStr =
+      info.type !== undefined
+        ? String(info.type)
+        : info.proChartType ?? cur.proChartType ?? cur.chartType;
+
+    const patch: Partial<ISheetFloatingChart> = {
+      chartType: normalizeChartTypeString(nextTypeStr),
+      proChartType: nextTypeStr,
+      ...(info.title !== undefined ? { title: info.title } : {}),
+      ...('subtitle' in info ? { subtitle: info.subtitle } : {}),
+      ...('theme' in info ? { theme: info.theme } : {}),
+      ...('palette' in info ? { palette: info.palette ? [...info.palette] : undefined } : {}),
+      ...('appearance' in info
+        ? { appearance: info.appearance ? Tools.deepClone(info.appearance) : undefined }
+        : {}),
+      ...(typeof info.left === 'number' ? { left: info.left } : {}),
+      ...(typeof info.top === 'number' ? { top: info.top } : {}),
+      ...(typeof info.width === 'number' ? { width: info.width } : {}),
+      ...(typeof info.height === 'number' ? { height: info.height } : {}),
+      proSpec: nextSpec,
+    };
+
+    const ok = this._applyChartPatch(patch);
+    if (!ok) {
+      throw new Error('PivotChart update rejected.');
+    }
+    fireSheetsProEvent(this._host.getInjector(), 'PivotChartChanged', {
+      unitId: this.unitId,
+      subUnitId: this.subUnitId,
+      pivotChartId: this._chartId,
+      pivotChart: this,
+    });
+    return this;
   }
 
   getSourceFieldsInfo(): ISheetPivotSourceFieldInfo[] {
@@ -824,8 +1650,136 @@ export class FSheetPivotChart extends FChart {
     return this._resolveEffectiveReportPivot()?.getFieldIdsByArea(area) ?? [];
   }
 
-  getFieldsConfig(): Record<string, any> {
-    return this._resolveEffectiveReportPivot()?.getFieldsConfig() ?? {};
+  getFieldsConfig(): Record<string, any> | undefined {
+    return this._resolveEffectiveReportPivot()?.getFieldsConfig();
+  }
+
+  async setFieldsConfig(config: Record<string, any>): Promise<boolean> {
+    const piv = this._resolveEffectiveReportPivot();
+    if (!piv) return false;
+    const ok = await piv.setFieldsConfig(config);
+    if (ok) this._syncVisualRangesFromReport(piv);
+    return ok;
+  }
+
+  getFieldSetting(fieldId: string): Record<string, any> | undefined {
+    return this._resolveEffectiveReportPivot()?.getFieldSetting(fieldId);
+  }
+
+  async setFieldSetting(
+    fieldId: string,
+    setting: IPivotChartFieldSettingOptions
+  ): Promise<boolean> {
+    const piv = this._resolveEffectiveReportPivot();
+    if (!piv) return false;
+    const ok = await piv.setFieldSetting(fieldId, setting);
+    if (ok) this._syncVisualRangesFromReport(piv);
+    return ok;
+  }
+
+  getOptions(): Record<string, any> | undefined {
+    return this._resolveEffectiveReportPivot()?.getOptions();
+  }
+
+  async setOptions(options: Record<string, any>): Promise<boolean> {
+    const piv = this._resolveEffectiveReportPivot();
+    if (!piv) return false;
+    const ok = await piv.setOptions(options);
+    if (ok) this._syncVisualRangesFromReport(piv);
+    return ok;
+  }
+
+  async setDateGroupType(
+    fieldId: string,
+    dateType: PivotDateGroupFieldDateTypeEnum | PivotDateGroupFieldDateTypeEnum[]
+  ): Promise<boolean> {
+    const piv = this._resolveEffectiveReportPivot();
+    if (!piv) return false;
+    const ok = await piv.setDateGroupType(fieldId, dateType);
+    if (ok) this._syncVisualRangesFromReport(piv);
+    return ok;
+  }
+
+  async setCollapse(fieldId: string, collapse: boolean, item?: string): Promise<boolean> {
+    const piv = this._resolveEffectiveReportPivot();
+    if (!piv) return false;
+    const ok = await piv.setCollapse(fieldId, collapse, item);
+    if (ok) this._syncVisualRangesFromReport(piv);
+    return ok;
+  }
+
+  async setCategoryLevel(fieldId: string): Promise<boolean> {
+    const piv = this._resolveEffectiveReportPivot();
+    if (!piv) return false;
+    const ok = await piv.setCategoryLevel(fieldId);
+    if (ok) this._syncVisualRangesFromReport(piv);
+    return ok;
+  }
+
+  newSlicer(fieldId?: string): FSheetSlicerBuilder {
+    const piv = this._resolveEffectiveReportPivot();
+    if (!piv) {
+      throw new Error('PivotChart source is unavailable.');
+    }
+    const srcInfo = piv.getSourceRangeInfo();
+    let matchedName: string | undefined;
+    let resolvedFieldId = fieldId;
+    if (fieldId !== undefined) {
+      const fields = piv.getSourceFieldsInfo();
+      const matched = fields.find(
+        (f) => f.id === fieldId || f.name.toLowerCase() === String(fieldId).toLowerCase()
+      );
+      if (!matched) {
+        throw new Error(`Invalid original Pivot source field ID for Slicer: ${fieldId}`);
+      }
+      resolvedFieldId = matched.id;
+      matchedName = matched.name;
+    }
+    const hostSheetId = this.subUnitId || srcInfo.subUnitId;
+    const builder = new FSheetSlicerBuilder(this._host, resolvedFieldId, hostSheetId);
+    if (this.isLinkedToPivotTable()) {
+      builder.setPivotTable(piv);
+    } else {
+      builder.setPivotChart(this);
+    }
+    builder.setSourceRange(formatIRangeToA1(srcInfo.range));
+    if (matchedName) builder.setFieldName(matchedName);
+    if (fieldId !== undefined) builder._lockSource();
+    return builder;
+  }
+
+  newTimeline(fieldId?: string): FSheetTimelineBuilder {
+    const piv = this._resolveEffectiveReportPivot();
+    if (!piv) {
+      throw new Error('PivotChart source is unavailable.');
+    }
+    const srcInfo = piv.getSourceRangeInfo();
+    let matchedName: string | undefined;
+    let resolvedFieldId = fieldId;
+    if (fieldId !== undefined) {
+      const fields = piv.getSourceFieldsInfo();
+      const matched = fields.find(
+        (f) => f.id === fieldId || f.name.toLowerCase() === String(fieldId).toLowerCase()
+      );
+      if (!matched || !matched.isOriginalField || matched.dataType !== 'date') {
+        throw new Error(
+          `Timeline requires a supported original Pivot date source field ID; got: ${fieldId}`
+        );
+      }
+      resolvedFieldId = matched.id;
+      matchedName = matched.name;
+    }
+    const hostSheetId = this.subUnitId || srcInfo.subUnitId;
+    const builder = new FSheetTimelineBuilder(this._host, resolvedFieldId, hostSheetId);
+    if (this.isLinkedToPivotTable()) {
+      builder.setPivotTable(piv);
+    } else {
+      builder.setPivotChart(this);
+    }
+    builder.setSourceRange(formatIRangeToA1(srcInfo.range));
+    if (matchedName) builder.setDateFieldName(matchedName);
+    if (fieldId !== undefined) builder._lockSource();
+    return builder;
   }
 
   async addField(
@@ -851,7 +1805,9 @@ export class FSheetPivotChart extends FChart {
   async renameField(fieldId: string, name: string): Promise<boolean> {
     const piv = this._resolveEffectiveReportPivot();
     if (!piv) return false;
-    return piv.renameField(fieldId, name);
+    const ok = await piv.renameField(fieldId, name);
+    if (ok) this._syncVisualRangesFromReport(piv);
+    return ok;
   }
 
   async updateFieldPosition(
@@ -868,21 +1824,23 @@ export class FSheetPivotChart extends FChart {
 
   async updateValuePosition(
     position: PivotTableValuePositionEnum | number | string,
-    index?: number
+    index = 0
   ): Promise<boolean> {
     const piv = this._resolveEffectiveReportPivot();
     if (!piv) return false;
-    return piv.updateValuePosition(position, index);
+    const ok = await piv.updateValuePosition(position, index);
+    if (ok) this._syncVisualRangesFromReport(piv);
+    return ok;
   }
 
   getCustomDataFieldManager(): CustomDataFieldManager | undefined {
     return this._resolveEffectiveReportPivot()?.getCustomDataFieldManager();
   }
 
-  async resetFields(): Promise<boolean> {
+  async resetFields(area?: PivotTableFiledAreaEnum): Promise<boolean> {
     const piv = this._resolveEffectiveReportPivot();
     if (!piv) return false;
-    const ok = await piv.reset();
+    const ok = await piv.reset(area);
     if (ok) this._syncVisualRangesFromReport(piv);
     return ok;
   }
@@ -893,7 +1851,9 @@ export class FSheetPivotChart extends FChart {
   ): Promise<boolean> {
     const piv = this._resolveEffectiveReportPivot();
     if (!piv) return false;
-    return piv.setShowDataAs(valueFieldId, config);
+    const ok = await piv.setShowDataAs(valueFieldId, config);
+    if (ok) this._syncVisualRangesFromReport(piv);
+    return ok;
   }
 
   getShowDataAs(valueFieldId: string): Record<string, any> | undefined {
@@ -903,7 +1863,9 @@ export class FSheetPivotChart extends FChart {
   async resetShowDataAs(valueFieldId: string): Promise<boolean> {
     const piv = this._resolveEffectiveReportPivot();
     if (!piv) return false;
-    return piv.resetShowDataAs(valueFieldId);
+    const ok = await piv.resetShowDataAs(valueFieldId);
+    if (ok) this._syncVisualRangesFromReport(piv);
+    return ok;
   }
 
   async setSubtotalType(
@@ -912,7 +1874,9 @@ export class FSheetPivotChart extends FChart {
   ): Promise<boolean> {
     const piv = this._resolveEffectiveReportPivot();
     if (!piv) return false;
-    return piv.setSubtotalType(valueFieldId, subtotalType);
+    const ok = await piv.setSubtotalType(valueFieldId, subtotalType);
+    if (ok) this._syncVisualRangesFromReport(piv);
+    return ok;
   }
 
   async setLabelSort(
@@ -921,13 +1885,17 @@ export class FSheetPivotChart extends FChart {
   ): Promise<boolean> {
     const piv = this._resolveEffectiveReportPivot();
     if (!piv) return false;
-    return piv.setLabelSort(tableFieldId, info);
+    const ok = await piv.setLabelSort(tableFieldId, info);
+    if (ok) this._syncVisualRangesFromReport(piv);
+    return ok;
   }
 
   async clearLabelSort(tableFieldId: string): Promise<boolean> {
     const piv = this._resolveEffectiveReportPivot();
     if (!piv) return false;
-    return piv.clearLabelSort(tableFieldId);
+    const ok = await piv.clearLabelSort(tableFieldId);
+    if (ok) this._syncVisualRangesFromReport(piv);
+    return ok;
   }
 
   async setLabelManualFilter(
@@ -937,7 +1905,9 @@ export class FSheetPivotChart extends FChart {
   ): Promise<boolean> {
     const piv = this._resolveEffectiveReportPivot();
     if (!piv) return false;
-    return piv.setLabelManualFilter(tableFieldId, expected, isAll);
+    const ok = await piv.setLabelManualFilter(tableFieldId, expected, isAll);
+    if (ok) this._syncVisualRangesFromReport(piv);
+    return ok;
   }
 
   async setValueFilter(
@@ -950,7 +1920,9 @@ export class FSheetPivotChart extends FChart {
   ): Promise<boolean> {
     const piv = this._resolveEffectiveReportPivot();
     if (!piv) return false;
-    return piv.setValueFilter(fieldId, filterInfo);
+    const ok = await piv.setValueFilter(fieldId, filterInfo);
+    if (ok) this._syncVisualRangesFromReport(piv);
+    return ok;
   }
 
   getValueFilter(fieldId: string): Record<string, any> | undefined {
@@ -964,13 +1936,17 @@ export class FSheetPivotChart extends FChart {
   async clearValueFilter(fieldId: string): Promise<boolean> {
     const piv = this._resolveEffectiveReportPivot();
     if (!piv) return false;
-    return piv.clearValueFilter(fieldId);
+    const ok = await piv.clearValueFilter(fieldId);
+    if (ok) this._syncVisualRangesFromReport(piv);
+    return ok;
   }
 
   async setDateFilter(fieldId: string, condition?: Record<string, any>): Promise<boolean> {
     const piv = this._resolveEffectiveReportPivot();
     if (!piv) return false;
-    return piv.setDateFilter(fieldId, condition);
+    const ok = await piv.setDateFilter(fieldId, condition);
+    if (ok) this._syncVisualRangesFromReport(piv);
+    return ok;
   }
 
   getDateFilter(fieldId: string): Record<string, any> | undefined {
@@ -980,7 +1956,9 @@ export class FSheetPivotChart extends FChart {
   async clearDateFilter(fieldId: string): Promise<boolean> {
     const piv = this._resolveEffectiveReportPivot();
     if (!piv) return false;
-    return piv.clearDateFilter(fieldId);
+    const ok = await piv.clearDateFilter(fieldId);
+    if (ok) this._syncVisualRangesFromReport(piv);
+    return ok;
   }
 
   override remove(): any {
@@ -1004,16 +1982,25 @@ export class FSheetPivotChart extends FChart {
   }
 }
 
+export class FSheetPivotChartSlicerMixin extends FSheetPivotChart {}
+export { FSheetPivotChart as FPivotChart };
+
 // ============================================================================
 // 2. FPivotTable
 // ============================================================================
 
-export interface FPivotTable extends ISheetPivotConfig {}
+export interface IFPivotTableSlicerMixin {
+  newSlicer(fieldId?: string): FSheetSlicerBuilder;
+  newTimeline(fieldId?: string): FSheetTimelineBuilder;
+}
 
-export class FPivotTable {
+export interface FPivotTable extends ISheetPivotConfig, IFPivotTableSlicerMixin {}
+
+export class FPivotTable extends FBase implements IFPivotTableSlicerMixin {
   declare private readonly _host: IFSheetFacadeHost;
   declare private readonly _pivotId: string;
   declare private readonly _facadeMode: 'enterprise' | 'pro';
+  declare protected readonly _injector: Injector;
   declare private _customDataFieldManager?: CustomDataFieldManager;
 
   constructor(
@@ -1021,10 +2008,17 @@ export class FPivotTable {
     initialConfig: ISheetPivotConfig,
     facadeMode: 'enterprise' | 'pro' = 'enterprise'
   ) {
+    super();
+    markFBasePropsNonEnumerable(this);
     const resolvedId =
       initialConfig.id || initialConfig.targetSheetId || `pivot_${generateRandomId(6)}`;
     Object.defineProperty(this, '_host', {
       value: host,
+      enumerable: false,
+      configurable: true,
+    });
+    Object.defineProperty(this, '_injector', {
+      value: host.getInjector(),
       enumerable: false,
       configurable: true,
     });
@@ -1039,6 +2033,45 @@ export class FPivotTable {
       configurable: true,
     });
     syncOwnProps(this as Record<string, any>, { ...initialConfig, id: resolvedId });
+  }
+
+  get unitId(): string {
+    return this._host.getId();
+  }
+
+  get subUnitId(): string {
+    return this.getTargetCellInfo().subUnitId || this._syncFromStore().targetSheetId || '';
+  }
+
+  get pivotTableId(): string {
+    return this._pivotId;
+  }
+
+  private _syncAllLinkedPivotCharts(): void {
+    const allCharts = collectWorkbookChartsWithResourceFallback(this._host);
+    const matching = allCharts.filter((c) => {
+      const spec = (c.proSpec as Record<string, any>) ?? {};
+      return (
+        c.pivotId === this._pivotId ||
+        spec.pivotTableId === this._pivotId ||
+        spec.ownedPivotId === this._pivotId
+      );
+    });
+    if (matching.length === 0) return;
+    const resolvedHierarchyData = computePivotHierarchyChartData(
+      this._host.getWorkbook(),
+      this._syncFromStore(),
+      this.getSourceFieldsInfo()
+    );
+    for (const ch of matching) {
+      const nextSpec = Tools.deepClone((ch.proSpec as Record<string, any>) ?? {});
+      nextSpec.pivotResolvedData = resolvedHierarchyData;
+      this._host.getCommandService().syncExecuteCommand(UpdateSheetChartCommand.id, {
+        unitId: this._host.getId(),
+        chartId: ch.id,
+        patch: { proSpec: nextSpec },
+      });
+    }
   }
 
   private _syncFromStore(): ISheetPivotConfig {
@@ -1093,6 +2126,7 @@ export class FPivotTable {
       this._renderAnchorPivotOnSheet(normalized);
     }
     this._syncFromStore();
+    this._syncAllLinkedPivotCharts();
     return true;
   }
 
@@ -1516,11 +2550,32 @@ export class FPivotTable {
   }
 
   async setFieldsConfig(config: Record<string, any>): Promise<boolean> {
+    if (!config || typeof config !== 'object') return false;
     const cur = this._syncFromStore();
+    let nextValueFields = cur.valueFields;
+    const rawVals = config.value ?? config.valueFields;
+    if (Array.isArray(rawVals)) {
+      nextValueFields = rawVals.map((v: any) => {
+        if (typeof v === 'object' && v !== null) {
+          return Tools.deepClone(v);
+        }
+        const token = String(v).replace(/^val_/, '');
+        const m = /^(?:src_)?field_(\d+)$/i.exec(token);
+        const colIndex = m ? Number.parseInt(m[1], 10) : undefined;
+        return {
+          field: token.startsWith('field_') ? `src_${token}` : token,
+          ...(colIndex !== undefined ? { colIndex } : {}),
+          aggFunc: 'SUM',
+        };
+      });
+    }
     const next: ISheetPivotConfig = {
       ...cur,
       ...(Array.isArray(config.row) ? { rowFields: [...config.row] } : {}),
+      ...(Array.isArray(config.rowFields) ? { rowFields: [...config.rowFields] } : {}),
       ...(Array.isArray(config.column) ? { columnFields: [...config.column] } : {}),
+      ...(Array.isArray(config.columnFields) ? { columnFields: [...config.columnFields] } : {}),
+      ...(nextValueFields !== undefined ? { valueFields: nextValueFields } : {}),
       ...(Array.isArray(config.filter)
         ? {
             filterFields: config.filter.map((f: any) =>
@@ -1528,21 +2583,112 @@ export class FPivotTable {
             ),
           }
         : {}),
+      ...(Array.isArray(config.filterFields)
+        ? {
+            filterFields: config.filterFields.map((f: any) =>
+              typeof f === 'object' && f ? f : { field: String(f) }
+            ),
+          }
+        : {}),
       ...(config.settings ? { proFieldSettings: Tools.deepClone(config.settings) } : {}),
+      ...(config.options
+        ? { proOptions: { ...(cur.proOptions ?? {}), ...Tools.deepClone(config.options) } }
+        : {}),
     };
     return this._savePivotConfig(next, true);
   }
 
   getFieldSetting(fieldId: string): Record<string, any> | undefined {
-    const settings = (this._syncFromStore().proFieldSettings ?? {}) as Record<string, any>;
-    return settings[fieldId] ? Tools.deepClone(settings[fieldId]) : undefined;
+    const cur = this._syncFromStore();
+    const settings = (cur.proFieldSettings ?? {}) as Record<string, any>;
+    if (settings[fieldId]) {
+      return Tools.deepClone(settings[fieldId]);
+    }
+    const srcFields = this.getSourceFieldsInfo();
+    const rowIds = this.getFieldIdsByArea(PivotTableFiledAreaEnum.Row);
+    const colIds = this.getFieldIdsByArea(PivotTableFiledAreaEnum.Column);
+    const filterIds = this.getFieldIdsByArea(PivotTableFiledAreaEnum.Filter);
+    const valIds = this.getFieldIdsByArea(PivotTableFiledAreaEnum.Value);
+
+    if (valIds.includes(fieldId)) {
+      const vIdx = valIds.indexOf(fieldId);
+      const vf = this.getValueFields()[vIdx];
+      const showDataAs = this.getShowDataAs(fieldId);
+      return {
+        id: fieldId,
+        displayName: vf?.name ?? fieldId,
+        subtotalType: (vf?.aggFunc ?? 'SUM').toLowerCase(),
+        ...(vf?.numberFormat ? { numberFormat: vf.numberFormat } : {}),
+        ...(showDataAs ? { showDataAs } : {}),
+      };
+    }
+
+    if (rowIds.includes(fieldId) || colIds.includes(fieldId) || filterIds.includes(fieldId)) {
+      const srcMeta = srcFields.find(
+        (f) => f.id === fieldId || f.name.toLowerCase() === fieldId.toLowerCase()
+      );
+      return {
+        id: fieldId,
+        sourceName: srcMeta?.name ?? fieldId,
+        displayName: settings.__renames?.[fieldId] ?? srcMeta?.displayName ?? fieldId,
+      };
+    }
+
+    const srcHit = srcFields.find((f) => f.id === fieldId);
+    if (srcHit) {
+      return {
+        id: srcHit.id,
+        sourceName: srcHit.name,
+        displayName: srcHit.displayName,
+      };
+    }
+    return undefined;
   }
 
-  async setFieldSetting(fieldId: string, setting: Record<string, any>): Promise<boolean> {
+  async setFieldSetting(
+    fieldId: string,
+    setting: IPivotChartFieldSettingOptions
+  ): Promise<boolean> {
+    if (!fieldId || !setting || typeof setting !== 'object') return false;
     const cur = this._syncFromStore();
     const settings = Tools.deepClone((cur.proFieldSettings ?? {}) as Record<string, any>);
     settings[fieldId] = { ...(settings[fieldId] ?? {}), ...Tools.deepClone(setting) };
-    const ok = this._savePivotConfig({ ...cur, proFieldSettings: settings }, false);
+    if (typeof setting.displayName === 'string' && setting.displayName.trim()) {
+      settings.__renames = {
+        ...(settings.__renames ?? {}),
+        [fieldId]: setting.displayName.trim(),
+      };
+    }
+
+    const nextCfg: ISheetPivotConfig = {
+      ...cur,
+      proFieldSettings: settings,
+    };
+
+    if (setting.showDataAs) {
+      const showDataAs = Tools.deepClone((cur.proShowDataAs ?? {}) as Record<string, any>);
+      showDataAs[fieldId] = Tools.deepClone(setting.showDataAs);
+      nextCfg.proShowDataAs = showDataAs;
+    }
+
+    const valIds = this.getFieldIdsByArea(PivotTableFiledAreaEnum.Value);
+    const vIdx = valIds.indexOf(fieldId);
+    if (vIdx >= 0 && cur.valueFields && cur.valueFields[vIdx]) {
+      const nextVfs = Tools.deepClone(cur.valueFields);
+      if (typeof setting.displayName === 'string' && setting.displayName.trim()) {
+        nextVfs[vIdx].name = setting.displayName.trim();
+      }
+      if (setting.subtotalType) {
+        nextVfs[vIdx].aggFunc = String(setting.subtotalType).toUpperCase() as any;
+      }
+      const fmt = setting.numberFormat ?? setting.format;
+      if (typeof fmt === 'string') {
+        nextVfs[vIdx].numberFormat = fmt;
+      }
+      nextCfg.valueFields = nextVfs;
+    }
+
+    const ok = this._savePivotConfig(nextCfg, true);
     if (ok) {
       fireSheetsProEvent(this._host.getInjector(), 'PivotTableFieldSettingChanged', {
         unitId: this._host.getId(),
@@ -1953,58 +3099,102 @@ export class FPivotTable {
     return this.setDateFilter(fieldId, undefined);
   }
 
-  async setDateGroupingMode(fieldId: string, mode: PivotDateGroupingMode): Promise<boolean> {
+  async setDateGroupingMode(
+    fieldIdOrMode: string | PivotDateGroupingMode,
+    maybeMode?: PivotDateGroupingMode
+  ): Promise<boolean> {
     const cur = this._syncFromStore();
+    if (maybeMode === undefined) {
+      const opts = { ...(cur.proOptions ?? {}), dateGroupingMode: fieldIdOrMode };
+      return this._savePivotConfig({ ...cur, proOptions: opts }, true);
+    }
     const groups = Tools.deepClone((cur.proGroupConfigs ?? {}) as Record<string, any>);
-    groups[fieldId] = { ...(groups[fieldId] ?? {}), dateGroupingMode: mode };
+    groups[fieldIdOrMode] = { ...(groups[fieldIdOrMode] ?? {}), dateGroupingMode: maybeMode };
     return this._savePivotConfig({ ...cur, proGroupConfigs: groups }, true);
   }
 
-  getDateGroupingMode(fieldId: string): PivotDateGroupingMode {
-    const groups = (this._syncFromStore().proGroupConfigs ?? {}) as Record<string, any>;
-    return groups[fieldId]?.dateGroupingMode ?? PivotDateGroupingMode.Legacy;
+  getDateGroupingMode(fieldId?: string): PivotDateGroupingMode {
+    const cur = this._syncFromStore();
+    if (fieldId) {
+      const groups = (cur.proGroupConfigs ?? {}) as Record<string, any>;
+      if (groups[fieldId]?.dateGroupingMode) {
+        return groups[fieldId].dateGroupingMode;
+      }
+    }
+    return (
+      ((cur.proOptions as Record<string, any>)?.dateGroupingMode as PivotDateGroupingMode) ??
+      PivotDateGroupingMode.Legacy
+    );
   }
 
   async setDateGroupType(
     fieldId: string,
-    dateTypes: PivotDateGroupFieldDateTypeEnum[]
+    dateTypes: PivotDateGroupFieldDateTypeEnum | PivotDateGroupFieldDateTypeEnum[]
   ): Promise<boolean> {
+    const normalizedList = Array.isArray(dateTypes) ? [...dateTypes] : [dateTypes];
+    const token = this._resolveFieldToken(fieldId);
     const cur = this._syncFromStore();
     const groups = Tools.deepClone((cur.proGroupConfigs ?? {}) as Record<string, any>);
-    groups[fieldId] = {
-      ...(groups[fieldId] ?? {}),
+    const entry = {
+      ...(groups[token] ?? groups[fieldId] ?? {}),
       dateGroupingMode: PivotDateGroupingMode.Legacy,
-      dateTypes: [...dateTypes],
+      dateType: normalizedList[0],
+      dateTypes: normalizedList,
     };
+    groups[token] = entry;
+    if (token !== fieldId) {
+      groups[fieldId] = Tools.deepClone(entry);
+    }
     return this._savePivotConfig({ ...cur, proGroupConfigs: groups }, true);
   }
 
   async setExcelDateGroup(
     fieldId: string,
-    units: PivotExcelDateGroupUnit[],
+    unitsOrConfig:
+      | PivotExcelDateGroupUnit[]
+      | {
+          units: PivotExcelDateGroupUnit[];
+          start?: number;
+          end?: number;
+        },
     range?: { start?: number; end?: number }
   ): Promise<boolean> {
+    const units = Array.isArray(unitsOrConfig) ? unitsOrConfig : unitsOrConfig.units;
+    const effectiveRange = Array.isArray(unitsOrConfig)
+      ? range
+      : unitsOrConfig.start !== undefined || unitsOrConfig.end !== undefined
+        ? { start: unitsOrConfig.start, end: unitsOrConfig.end }
+        : range;
+    const token = this._resolveFieldToken(fieldId);
     const cur = this._syncFromStore();
     const groups = Tools.deepClone((cur.proGroupConfigs ?? {}) as Record<string, any>);
-    groups[fieldId] = {
-      ...(groups[fieldId] ?? {}),
+    const entry = {
+      ...(groups[token] ?? groups[fieldId] ?? {}),
       dateGroupingMode: PivotDateGroupingMode.ExcelLike,
       excelUnits: [...units],
-      ...(range ? { range: Tools.deepClone(range) } : {}),
+      ...(effectiveRange ? { range: Tools.deepClone(effectiveRange) } : {}),
     };
+    groups[token] = entry;
+    if (token !== fieldId) groups[fieldId] = Tools.deepClone(entry);
     return this._savePivotConfig({ ...cur, proGroupConfigs: groups }, true);
   }
 
   async setNumberGroup(
     fieldId: string,
-    config: { start: number; end: number; by: number }
+    config: { start: number; end: number; by?: number; interval?: number }
   ): Promise<boolean> {
-    if (!Number.isFinite(config.by) || config.by <= 0 || config.end < config.start) {
+    const step = Number(config.by ?? config.interval ?? 0);
+    if (!Number.isFinite(step) || step <= 0 || config.end < config.start) {
       return false;
     }
+    const token = this._resolveFieldToken(fieldId);
     const cur = this._syncFromStore();
     const groups = Tools.deepClone((cur.proGroupConfigs ?? {}) as Record<string, any>);
-    groups[fieldId] = { ...(groups[fieldId] ?? {}), numberGroup: Tools.deepClone(config) };
+    const normalized = { start: config.start, end: config.end, by: step, interval: step };
+    groups[token] = { ...(groups[token] ?? {}), numberGroup: normalized };
+    if (token !== fieldId) {
+      groups[fieldId] = { ...(groups[fieldId] ?? {}), numberGroup: Tools.deepClone(normalized) };
+    }
     return this._savePivotConfig({ ...cur, proGroupConfigs: groups }, true);
   }
 
@@ -2012,13 +3202,123 @@ export class FPivotTable {
     fieldId: string,
     manualGroups: Array<{ name: string; items: string[] }>
   ): Promise<boolean> {
+    const token = this._resolveFieldToken(fieldId);
     const cur = this._syncFromStore();
     const groups = Tools.deepClone((cur.proGroupConfigs ?? {}) as Record<string, any>);
-    groups[fieldId] = {
-      ...(groups[fieldId] ?? {}),
+    groups[token] = {
+      ...(groups[token] ?? {}),
       manualGroups: Tools.deepClone(manualGroups),
     };
+    if (token !== fieldId) {
+      groups[fieldId] = Tools.deepClone(groups[token]);
+    }
     return this._savePivotConfig({ ...cur, proGroupConfigs: groups }, true);
+  }
+
+  async setCollapse(fieldId: string, collapse: boolean, item?: string): Promise<boolean> {
+    const rowIds = this.getFieldIdsByArea(PivotTableFiledAreaEnum.Row);
+    if (rowIds.length === 0) return false;
+    const token = this._resolveFieldToken(fieldId);
+    const matchedRowToken = rowIds.find((rid) => rid === fieldId || rid === token);
+    if (!matchedRowToken) return false;
+
+    const cur = this._syncFromStore();
+    const opts = Tools.deepClone((cur.proOptions ?? {}) as Record<string, any>);
+    const hc = Tools.deepClone(
+      (opts.hierarchyCollapse ?? {}) as {
+        collapsedFields?: Record<string, boolean>;
+        collapsedItems?: Record<string, Record<string, boolean>>;
+        categoryLevelFieldId?: string;
+      }
+    );
+    hc.collapsedFields = hc.collapsedFields ?? {};
+    hc.collapsedItems = hc.collapsedItems ?? {};
+
+    if (item !== undefined) {
+      hc.collapsedItems[matchedRowToken] = {
+        ...(hc.collapsedItems[matchedRowToken] ?? {}),
+        [String(item)]: Boolean(collapse),
+      };
+      if (!collapse && hc.categoryLevelFieldId) {
+        const curCatIdx = rowIds.indexOf(hc.categoryLevelFieldId);
+        const targetIdx = rowIds.indexOf(matchedRowToken);
+        if (curCatIdx >= 0 && curCatIdx <= targetIdx) {
+          if (targetIdx + 1 < rowIds.length - 1) {
+            hc.categoryLevelFieldId = rowIds[targetIdx + 1];
+          } else {
+            delete hc.categoryLevelFieldId;
+          }
+        }
+      }
+    } else {
+      hc.collapsedFields[matchedRowToken] = Boolean(collapse);
+      if (!collapse) {
+        delete hc.collapsedItems[matchedRowToken];
+        if (hc.categoryLevelFieldId) {
+          const curCatIdx = rowIds.indexOf(hc.categoryLevelFieldId);
+          const targetIdx = rowIds.indexOf(matchedRowToken);
+          if (curCatIdx >= 0 && curCatIdx <= targetIdx) {
+            if (targetIdx + 1 < rowIds.length - 1) {
+              hc.categoryLevelFieldId = rowIds[targetIdx + 1];
+            } else {
+              delete hc.categoryLevelFieldId;
+            }
+          }
+        }
+      }
+    }
+
+    opts.hierarchyCollapse = hc;
+    const ok = this._savePivotConfig({ ...cur, proOptions: opts }, true);
+    if (ok) {
+      fireSheetsProEvent(this._host.getInjector(), 'PivotTableFieldCollapseChanged', {
+        unitId: this._host.getId(),
+        subUnitId: cur.targetSheetId || '',
+        pivotTableId: this._pivotId,
+        fieldId: matchedRowToken,
+        isCollapsed: Boolean(collapse),
+        ...(item !== undefined ? { item } : {}),
+      });
+    }
+    return ok;
+  }
+
+  async setCategoryLevel(fieldId: string): Promise<boolean> {
+    const rowIds = this.getFieldIdsByArea(PivotTableFiledAreaEnum.Row);
+    if (rowIds.length === 0) return false;
+    const token = this._resolveFieldToken(fieldId);
+    const hitIdx = rowIds.findIndex((rid) => rid === fieldId || rid === token);
+    if (hitIdx < 0) return false;
+
+    const matchedRowToken = rowIds[hitIdx];
+    const cur = this._syncFromStore();
+    const opts = Tools.deepClone((cur.proOptions ?? {}) as Record<string, any>);
+    const collapsedFields: Record<string, boolean> = {};
+    for (let i = 0; i < rowIds.length; i++) {
+      if (i < hitIdx) {
+        collapsedFields[rowIds[i]] = false;
+      } else if (i === hitIdx) {
+        collapsedFields[rowIds[i]] = hitIdx < rowIds.length - 1;
+      } else {
+        collapsedFields[rowIds[i]] = true;
+      }
+    }
+    opts.hierarchyCollapse = {
+      collapsedFields,
+      collapsedItems: {},
+      ...(hitIdx < rowIds.length - 1 ? { categoryLevelFieldId: matchedRowToken } : {}),
+    };
+    const ok = this._savePivotConfig({ ...cur, proOptions: opts }, true);
+    if (ok) {
+      fireSheetsProEvent(this._host.getInjector(), 'PivotTableFieldCollapseChanged', {
+        unitId: this._host.getId(),
+        subUnitId: cur.targetSheetId || '',
+        pivotTableId: this._pivotId,
+        fieldId: matchedRowToken,
+        isCollapsed: hitIdx < rowIds.length - 1,
+      });
+    }
+    return ok;
   }
 
   async setCellCollapse(row: number, col: number, isCollapsed: boolean): Promise<boolean> {
@@ -2047,15 +3347,42 @@ export class FPivotTable {
       | string
       | { unitId?: string; subUnitId?: string; sheetName?: string; range: IRange }
   ): Promise<boolean> {
+    if (
+      typeof sourceInfo === 'object' &&
+      sourceInfo !== null &&
+      sourceInfo.unitId &&
+      sourceInfo.unitId !== this.unitId
+    ) {
+      return false;
+    }
     const cur = this._syncFromStore();
     if (typeof sourceInfo === 'string') {
-      return this._savePivotConfig({ ...cur, sourceRange: sourceInfo.trim() }, true);
+      const trimmed = sourceInfo.trim();
+      const bang = trimmed.indexOf('!');
+      if (bang >= 0) {
+        const sname = trimmed.slice(0, bang).replace(/^'|'$/g, '');
+        const sh = resolveWorksheetOnWorkbook(this._host.getWorkbook(), sname);
+        return this._savePivotConfig(
+          {
+            ...cur,
+            ...(sh ? { sourceSheetId: sh.getSheetId() } : {}),
+            sourceRange: trimmed.slice(bang + 1),
+          },
+          true
+        );
+      }
+      return this._savePivotConfig({ ...cur, sourceRange: trimmed }, true);
     }
     const a1 = formatIRangeToA1(sourceInfo.range);
+    const resolvedSheetId =
+      sourceInfo.subUnitId ??
+      (sourceInfo.sheetName
+        ? resolveWorksheetOnWorkbook(this._host.getWorkbook(), sourceInfo.sheetName)?.getSheetId()
+        : undefined);
     return this._savePivotConfig(
       {
         ...cur,
-        ...(sourceInfo.subUnitId ? { sourceSheetId: sourceInfo.subUnitId } : {}),
+        ...(resolvedSheetId ? { sourceSheetId: resolvedSheetId } : {}),
         sourceRange: a1,
       },
       true
@@ -2103,22 +3430,40 @@ export class FPivotTable {
     return ok;
   }
 
-  async reset(): Promise<boolean> {
+  async reset(resetArea?: PivotTableFiledAreaEnum): Promise<boolean> {
     const cur = this._syncFromStore();
-    return this._savePivotConfig(
-      {
-        ...cur,
-        rowFields: [],
-        rowDimCols: [],
-        columnFields: [],
-        colDimCols: [],
-        valueFields: [],
-        filterFields: [],
-        proFilters: {},
-        proShowDataAs: {},
-      },
-      true
-    );
+    if (resetArea === PivotTableFiledAreaEnum.Row) {
+      return this._savePivotConfig({ ...cur, rowFields: [], rowDimCols: [] }, true);
+    }
+    if (resetArea === PivotTableFiledAreaEnum.Column) {
+      return this._savePivotConfig({ ...cur, columnFields: [], colDimCols: [] }, true);
+    }
+    if (resetArea === PivotTableFiledAreaEnum.Value) {
+      const next = Tools.deepClone(cur);
+      next.valueFields = [];
+      delete next.valueCol;
+      delete next.aggFunc;
+      next.proShowDataAs = {};
+      return this._savePivotConfig(next, true);
+    }
+    if (resetArea === PivotTableFiledAreaEnum.Filter) {
+      return this._savePivotConfig({ ...cur, filterFields: [] }, true);
+    }
+    const next = Tools.deepClone(cur);
+    next.rowFields = [];
+    next.rowDimCols = [];
+    next.columnFields = [];
+    next.colDimCols = [];
+    next.valueFields = [];
+    delete next.valueCol;
+    delete next.aggFunc;
+    next.filterFields = [];
+    next.proFilters = {};
+    next.proShowDataAs = {};
+    if (next.proOptions) {
+      delete (next.proOptions as Record<string, any>).hierarchyCollapse;
+    }
+    return this._savePivotConfig(next, true);
   }
 
   remove(): void {
@@ -2206,37 +3551,67 @@ export class FPivotTable {
     type: ChartTypeString | SheetFloatingChartType | string = 'column'
   ): FSheetPivotChartBuilder {
     const cfg = this._syncFromStore();
-    return new FSheetPivotChartBuilder(type, this._host, cfg.targetSheetId).setPivotTable(this);
+    return new FSheetPivotChartBuilder(type, this._host, cfg.targetSheetId)
+      .setPivotTable(this)
+      ._lockSource();
   }
 
-  newSlicer(fieldId: string): FSheetSlicerBuilder {
-    const fields = this.getSourceFieldsInfo();
-    const matched = fields.find((f) => f.id === fieldId);
-    if (!matched) {
-      throw new Error(`Invalid original Pivot source field ID for Slicer: ${fieldId}`);
-    }
+  newSlicer(fieldId?: string): FSheetSlicerBuilder {
     const cfg = this._syncFromStore();
     const srcInfo = this.getSourceRangeInfo();
-    return new FSheetSlicerBuilder(this._host, fieldId, cfg.targetSheetId || srcInfo.subUnitId)
-      .setPivotTable(this)
-      .setSourceRange(formatIRangeToA1(srcInfo.range))
-      .setFieldName(matched.name);
-  }
-
-  newTimeline(fieldId: string): FSheetTimelineBuilder {
-    const fields = this.getSourceFieldsInfo();
-    const matched = fields.find((f) => f.id === fieldId);
-    if (!matched || !matched.isOriginalField || matched.dataType !== 'date') {
-      throw new Error(
-        `Timeline requires a supported original Pivot date source field ID; got: ${fieldId}`
+    let resolvedFieldId = fieldId;
+    let matchedName: string | undefined;
+    if (fieldId !== undefined) {
+      const fields = this.getSourceFieldsInfo();
+      const matched = fields.find(
+        (f) => f.id === fieldId || f.name.toLowerCase() === String(fieldId).toLowerCase()
       );
+      if (!matched) {
+        throw new Error(`Invalid original Pivot source field ID for Slicer: ${fieldId}`);
+      }
+      resolvedFieldId = matched.id;
+      matchedName = matched.name;
     }
+    const builder = new FSheetSlicerBuilder(
+      this._host,
+      resolvedFieldId,
+      cfg.targetSheetId || srcInfo.subUnitId
+    )
+      .setPivotTable(this)
+      .setSourceRange(formatIRangeToA1(srcInfo.range));
+    if (matchedName) builder.setFieldName(matchedName);
+    if (fieldId !== undefined) builder._lockSource();
+    return builder;
+  }
+
+  newTimeline(fieldId?: string): FSheetTimelineBuilder {
     const cfg = this._syncFromStore();
     const srcInfo = this.getSourceRangeInfo();
-    return new FSheetTimelineBuilder(this._host, fieldId, cfg.targetSheetId || srcInfo.subUnitId)
+    let resolvedFieldId = fieldId;
+    let matchedName: string | undefined;
+    if (fieldId !== undefined) {
+      const fields = this.getSourceFieldsInfo();
+      const matched = fields.find(
+        (f) => f.id === fieldId || f.name.toLowerCase() === String(fieldId).toLowerCase()
+      );
+      if (!matched || !matched.isOriginalField || matched.dataType !== 'date') {
+        throw new Error(
+          `Timeline requires a supported original Pivot date source field ID; got: ${fieldId}`
+        );
+      }
+      resolvedFieldId = matched.id;
+      matchedName = matched.name;
+    }
+    const builder = new FSheetTimelineBuilder(
+      this._host,
+      resolvedFieldId,
+      cfg.targetSheetId || srcInfo.subUnitId
+    )
       .setPivotTable(this)
-      .setSourceRange(formatIRangeToA1(srcInfo.range))
-      .setDateFieldName(matched.name);
+      .setSourceRange(formatIRangeToA1(srcInfo.range));
+    if (matchedName) builder.setDateFieldName(matchedName);
+    if (fieldId !== undefined) builder._lockSource();
+    return builder;
   }
 
   createLinkedChart(chartType?: SheetFloatingChartType): FSheetPivotChart {
@@ -2303,6 +3678,8 @@ export class FPivotTable {
     return this.getConfig();
   }
 }
+
+export class FPivotTableSlicerMixin extends FPivotTable {}
 
 // ============================================================================
 // 3. FSparkline & FSparklineGroup

@@ -4,7 +4,11 @@
     "rootDir": "./src",
     "outDir": "./lib",
     "paths": {
-      "@yudaocode/univer-sheets": ["./src/index.ts"]
+      "@yudaocode/univer-sheets": ["./src/index.ts"],
+      "@univerjs/drawing": ["../runtime-bundle/node_modules/@univerjs/drawing"],
+      "@univerjs/sheets-drawing": ["../runtime-bundle/node_modules/@univerjs/sheets-drawing"],
+      "@univerjs/sheets-drawing/facade": ["../runtime-bundle/node_modules/@univerjs/sheets-drawing/lib/types/facade/index.d.ts"],
+      "@univerjs/thread-comment": ["../runtime-bundle/node_modules/@univerjs/thread-comment"]
     }
   },
   "include": ["src"]

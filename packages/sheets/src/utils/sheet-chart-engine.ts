@@ -412,6 +412,43 @@ export function resolveSheetChartData(
   chart: ISheetFloatingChart,
   workbookData?: Partial<IWorkbookData>
 ): ISheetResolvedChartData {
+  const pivotResolved = (
+    chart.proSpec as
+      | {
+          pivotResolvedData?: {
+            categories?: string[];
+            series?: Array<{ name: string; values: number[] }>;
+          };
+        }
+      | undefined
+  )?.pivotResolvedData;
+  if (
+    pivotResolved &&
+    Array.isArray(pivotResolved.categories) &&
+    pivotResolved.categories.length > 0 &&
+    Array.isArray(pivotResolved.series) &&
+    pivotResolved.series.length > 0
+  ) {
+    let cats = [...pivotResolved.categories];
+    let sers = pivotResolved.series.map((s) => ({
+      name: s.name,
+      values: [...s.values],
+    }));
+    if (chart.activeFilterCategory !== undefined) {
+      const keepIdx = cats
+        .map((c, idx) => (c === chart.activeFilterCategory ? idx : -1))
+        .filter((idx) => idx >= 0);
+      if (keepIdx.length > 0) {
+        cats = keepIdx.map((idx) => cats[idx]);
+        sers = sers.map((s) => ({
+          name: s.name,
+          values: keepIdx.map((idx) => s.values[idx] ?? 0),
+        }));
+      }
+    }
+    return { categories: cats, series: sers };
+  }
+
   const baseSheet =
     (chart.sourceSheetId ? findSheetByIdOrName(workbookData, chart.sourceSheetId) : undefined) ??
     sheet;

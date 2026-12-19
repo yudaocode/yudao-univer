@@ -1,4 +1,5 @@
 import './f-enum-event';
+import './f-image-thread-comment';
 import './f-pro-mixins';
 import './f-univer';
 
@@ -7,11 +8,21 @@ export {
   fireSheetsProEvent,
   FSheetsProEnumMixin,
   FSheetsProEventNameMixin,
+  type IFormulaShapeResult,
+  type IFormulaShapeResultChangedEventParams,
   type IFSheetsProEnumMixin,
   type IFSheetsProEventNameMixin,
+  type IShapeRef,
   type ISheetsProEventParamConfig,
   registerFacadeInstanceForEvents,
 } from './f-enum-event';
+export {
+  extendOverGridImageWithThreadComments,
+  FSheetImageThreadCommentMixin,
+  type IFloatingElementCommentCreateOptions,
+  type IFSheetDrawingThreadCommentInfo,
+  type IFSheetImageThreadCommentMixin,
+} from './f-image-thread-comment';
 export {
   collectWorkbookFilterViewsWithResourceFallback,
   FSheetFilterView,
@@ -34,10 +45,12 @@ export {
   FChart,
   FChartBuilder,
   FSheetChart,
+  FSheetChartHostMixin,
   FSheetSlicer,
   FSheetSlicerBuilder,
   FSheetTimeline,
   FSheetTimelineBuilder,
+  type IFSheetChartHostMixin,
   type IFSheetFacadeHost,
   type IRecordSelectionInput,
   type ISheetSlicerConnections,
@@ -47,15 +60,24 @@ export {
   type ISlicerTypedValue,
 } from './f-slicer-timeline-chart';
 export {
+  computePivotHierarchyChartData,
   FConnectorShape,
+  FPivotChart,
   FPivotTable,
+  FPivotTableSlicerMixin,
   FShape,
   FShapeText,
   FSheetPivotChart,
   FSheetPivotChartBuilder,
+  FSheetPivotChartSlicerMixin,
   FSheetShape,
   FSparkline,
   FSparklineGroup,
+  type IFPivotTableSlicerMixin,
+  type IFSheetPivotChartSlicerMixin,
+  type IPivotChartControls,
+  type IPivotChartFieldSettingOptions,
+  type IPivotChartPivotTableReference,
   type ISheetPivotChartInfo,
   type ISheetPivotSourceFieldInfo,
   type ISheetShapeInsertInput,

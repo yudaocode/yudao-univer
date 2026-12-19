@@ -3,9 +3,12 @@ import {
   type ICommandService,
   type Injector,
   type IRange,
+  type IWorkbookData,
   Tools,
   type Workbook,
 } from '@univerjs/core';
+import { FBase } from '@univerjs/core/facade';
+import { FWorkbook, type FWorksheet } from '@univerjs/sheets/facade';
 import {
   AddOrUpdateSheetSlicerCommand,
   AddOrUpdateSheetTimelineCommand,
@@ -18,6 +21,7 @@ import {
   colIndexToLetter,
   compileTimelineCondition,
   compileTimelineRange,
+  DateSystem,
   excelSerialToIsoDate,
   exportWorkbookChartPngDataUrl,
   exportWorkbookChartSvg,
@@ -37,6 +41,7 @@ import {
   normalizeChartTypeString,
   normalizeTimelineGranularity,
   parseA1Range,
+  parseFlexibleSheetDate,
   RecordValueType,
   RemoveSheetChartCommand,
   RemoveSheetSlicerCommand,
@@ -50,6 +55,7 @@ import {
   SlicerTargetKind,
   TimelineLevel,
   UpdateSheetChartCommand,
+  YUDAO_SHEETS_CHARTS,
 } from '@yudaocode/univer-sheets';
 import {
   type ChartAnchorSpec,
@@ -58,6 +64,7 @@ import {
   type FChartBuilderBase,
   type ISheetChartInfo,
   resolveAnchorToPositionPx,
+  type SheetChartRangeLike,
   type SheetChartSourceInput,
 } from './f-chart-builders';
 import { fireSheetsProEvent } from './f-enum-event';
@@ -341,6 +348,19 @@ function hasReadonlyPrototypeMember(instance: object, key: string): boolean {
   return false;
 }
 
+function markFBaseInternalsNonEnumerable(instance: object): void {
+  for (const k of ['_disposed', '_collection']) {
+    if (Object.prototype.hasOwnProperty.call(instance, k)) {
+      Object.defineProperty(instance, k, {
+        value: (instance as Record<string, unknown>)[k],
+        enumerable: false,
+        writable: true,
+        configurable: true,
+      });
+    }
+  }
+}
+
 function syncOwnConfigProps<T extends object>(instance: Record<string, any>, nextCfg: T): void {
   const cloned = Tools.deepClone(nextCfg) as Record<string, any>;
   Object.defineProperty(instance, '_rawConfigSnapshot', {
@@ -350,12 +370,15 @@ function syncOwnConfigProps<T extends object>(instance: Record<string, any>, nex
     configurable: true,
   });
   for (const key of Object.keys(instance)) {
+    if (key.startsWith('_')) {
+      continue;
+    }
     if (!(key in cloned)) {
       delete instance[key];
     }
   }
   for (const [key, val] of Object.entries(cloned)) {
-    if (hasReadonlyPrototypeMember(instance, key)) {
+    if (key.startsWith('_') || hasReadonlyPrototypeMember(instance, key)) {
       continue;
     }
     instance[key] = val;
@@ -408,18 +431,26 @@ function isControlNameUniqueInWorkbook(
 
 export interface FSheetSlicer extends ISheetSlicerConfig {}
 
-export class FSheetSlicer {
+export class FSheetSlicer extends FBase {
   declare private readonly _host: IFSheetFacadeHost;
   declare private readonly _slicerId: string;
   declare private readonly _facadeMode: 'enterprise' | 'pro';
+  declare protected readonly _injector: Injector;
 
   constructor(
     host: IFSheetFacadeHost,
     initialConfig: ISheetSlicerConfig,
     facadeMode: 'enterprise' | 'pro' = 'enterprise'
   ) {
+    super();
+    markFBaseInternalsNonEnumerable(this);
     Object.defineProperty(this, '_host', {
       value: host,
+      enumerable: false,
+      configurable: true,
+    });
+    Object.defineProperty(this, '_injector', {
+      value: host.getInjector(),
       enumerable: false,
       configurable: true,
     });
@@ -1061,6 +1092,7 @@ export class FSheetSlicer {
     b.setId(cfg.id).setSheetId(cfg.sheetId).setCaption(cfg.caption ?? cfg.title);
     if (cfg.name) b.setName(cfg.name);
     if (cfg.pivotId) b.setPivotId(cfg.pivotId);
+    if (cfg.pivotChartId) b.setPivotChartReference({ pivotChartId: cfg.pivotChartId });
     if (cfg.tableId) b.setTableId(cfg.tableId);
     if (cfg.sourceRange) b.setSourceRange(cfg.sourceRange);
     if (cfg.styleName) b.setStyle(cfg.styleName);
@@ -1070,12 +1102,59 @@ export class FSheetSlicer {
     if (cfg.lockedPosition !== undefined) b.setLockedPosition(cfg.lockedPosition);
     if (cfg.startItem !== undefined) b.setStartItem(cfg.startItem);
     b.setAbsolutePosition(cfg.left, cfg.top).setSize(cfg.width, cfg.height);
+    b._lockSource();
     return b;
   }
 
-  update(patch: Partial<ISheetSlicerConfig>): any {
-    const ok = this._applyInternalUpdate(patch);
-    return this._facadeMode === 'pro' ? Promise.resolve(ok) : ok;
+  update(patch: Partial<ISheetSlicerInfo> | Partial<ISheetSlicerConfig>): any {
+    const infoPatch = patch as Partial<ISheetSlicerInfo>;
+    if (this._facadeMode === 'pro' && infoPatch?.source) {
+      const curSource = this.getSource();
+      if (
+        curSource &&
+        (infoPatch.source.kind !== curSource.kind ||
+          (infoPatch.source.fieldId && infoPatch.source.fieldId !== curSource.fieldId) ||
+          (infoPatch.source.pivotTableId ?? undefined) !== (curSource.pivotTableId ?? undefined) ||
+          (infoPatch.source.tableId ?? undefined) !== (curSource.tableId ?? undefined))
+      ) {
+        return Promise.reject(new Error('Slicer source identity is locked on update.'));
+      }
+    }
+    const normalizedPatch: Partial<ISheetSlicerConfig> = {
+      ...Tools.deepClone(patch),
+    };
+    if (infoPatch?.settings) {
+      if (infoPatch.settings.caption !== undefined) {
+        normalizedPatch.caption = infoPatch.settings.caption;
+        normalizedPatch.title = infoPatch.settings.caption;
+      }
+      if (infoPatch.settings.showCaption !== undefined) {
+        normalizedPatch.showCaption = infoPatch.settings.showCaption;
+      }
+      if (infoPatch.settings.columnCount !== undefined) {
+        normalizedPatch.columns = infoPatch.settings.columnCount;
+      }
+      if (infoPatch.settings.rowHeight !== undefined) {
+        normalizedPatch.rowHeight = infoPatch.settings.rowHeight;
+      }
+      if (infoPatch.settings.startItem !== undefined) {
+        normalizedPatch.startItem = infoPatch.settings.startItem;
+      }
+      if (infoPatch.settings.lockedPosition !== undefined) {
+        normalizedPatch.lockedPosition = infoPatch.settings.lockedPosition;
+      }
+      if (infoPatch.settings.style !== undefined) {
+        normalizedPatch.styleName = infoPatch.settings.style;
+      }
+    }
+    const clearStyleFlag =
+      Boolean(infoPatch?.settings && 'style' in infoPatch.settings && !infoPatch.settings.style) ||
+      ('styleName' in normalizedPatch && normalizedPatch.styleName === undefined);
+    const ok = this._applyInternalUpdate(normalizedPatch, clearStyleFlag);
+    if (this._facadeMode === 'pro') {
+      return ok ? Promise.resolve(this) : Promise.reject(new Error('Slicer update rejected.'));
+    }
+    return ok;
   }
 
   remove(): any {
@@ -1128,6 +1207,7 @@ export class FSheetSlicerBuilder {
   private _startItem?: number;
   private _lockedPosition?: boolean;
   private _styleName?: string;
+  private _locked = false;
 
   constructor(
     private readonly _host: IFSheetFacadeHost,
@@ -1140,6 +1220,21 @@ export class FSheetSlicerBuilder {
     }
     if (defaultHostSheetId) {
       this._sheetId = defaultHostSheetId;
+    }
+  }
+
+  get unitId(): string {
+    return this._host.getId();
+  }
+
+  _lockSource(): this {
+    this._locked = true;
+    return this;
+  }
+
+  private _assertSourceEditable(methodName: string): void {
+    if (this._locked) {
+      throw new Error(`Cannot call ${methodName} on a source-locked Slicer Builder.`);
     }
   }
 
@@ -1238,7 +1333,11 @@ export class FSheetSlicerBuilder {
     return this;
   }
 
-  setTableReference(ref: { subUnitId?: string; tableId: string }): this {
+  setTableReference(ref: { unitId?: string; subUnitId?: string; tableId: string }): this {
+    this._assertSourceEditable('setTableReference');
+    if (ref.unitId && ref.unitId !== this._host.getId()) {
+      throw new Error(`Cross-workbook Table reference is not supported: ${ref.unitId}`);
+    }
     if (ref.subUnitId) this._sourceSheetId = ref.subUnitId;
     return this.setTableId(ref.tableId);
   }
@@ -1273,24 +1372,54 @@ export class FSheetSlicerBuilder {
     return this;
   }
 
-  setPivotTable(pivotTable: { getPivotTableId?: () => string; getId?: () => string }): this {
-    const pid = pivotTable.getPivotTableId?.() ?? pivotTable.getId?.() ?? '';
+  setPivotTable(pivotTable: { getPivotTableId?: () => string; getId?: () => string; pivotTableId?: string }): this {
+    this._assertSourceEditable('setPivotTable');
+    const pid =
+      pivotTable.getPivotTableId?.() ?? pivotTable.pivotTableId ?? pivotTable.getId?.() ?? '';
     return this.setPivotId(pid);
   }
 
-  setPivotTableReference(ref: { subUnitId?: string; pivotTableId: string }): this {
+  setPivotTableReference(ref: { unitId?: string; subUnitId?: string; pivotTableId: string }): this {
+    this._assertSourceEditable('setPivotTableReference');
+    if (ref.unitId && ref.unitId !== this._host.getId()) {
+      throw new Error(`Cross-workbook PivotTable reference is not supported: ${ref.unitId}`);
+    }
     if (ref.subUnitId) this._linkedPivotSheetId = ref.subUnitId;
     return this.setPivotId(ref.pivotTableId);
   }
 
-  setPivotChart(pivotChart: { getId: () => string; getPivotId?: () => string }): this {
+  setPivotChart(pivotChart: {
+    getId: () => string;
+    getPivotId?: () => string;
+    isLinkedToPivotTable?: () => boolean;
+    getPivotTableReference?: () => { pivotTableId: string; subUnitId: string } | undefined;
+    getSourceRangeInfo?: () => { subUnitId: string; range: IRange } | undefined;
+  }): this {
+    this._assertSourceEditable('setPivotChart');
+    if (pivotChart.isLinkedToPivotTable?.()) {
+      const ref = pivotChart.getPivotTableReference?.();
+      if (ref?.pivotTableId) {
+        if (ref.subUnitId) this._linkedPivotSheetId = ref.subUnitId;
+        this.setPivotId(ref.pivotTableId);
+        return this;
+      }
+    }
     this._pivotChartId = pivotChart.getId();
     const pid = pivotChart.getPivotId?.();
     if (pid) this.setPivotId(pid);
+    const srcInfo = pivotChart.getSourceRangeInfo?.();
+    if (srcInfo) {
+      if (srcInfo.subUnitId) this._sourceSheetId = srcInfo.subUnitId;
+      this._sourceRange = this._sourceRange || formatRangeInputToA1(srcInfo.range);
+    }
     return this;
   }
 
-  setPivotChartReference(ref: { subUnitId?: string; pivotChartId: string }): this {
+  setPivotChartReference(ref: { unitId?: string; subUnitId?: string; pivotChartId: string }): this {
+    this._assertSourceEditable('setPivotChartReference');
+    if (ref.unitId && ref.unitId !== this._host.getId()) {
+      throw new Error(`Cross-workbook PivotChart reference is not supported: ${ref.unitId}`);
+    }
     this._pivotChartId = ref.pivotChartId;
     const tplSvc = this._host.getInjector().get(ISheetTemplateService);
     const chart = tplSvc
@@ -1301,6 +1430,12 @@ export class FSheetSlicerBuilder {
     return this;
   }
 
+  setFieldId(fieldId: string): this {
+    this._fieldId = String(fieldId);
+    this._fieldColumn = fieldId;
+    return this;
+  }
+
   setFieldColumn(columnOffsetOrLetter: number | string): this {
     this._fieldColumn = columnOffsetOrLetter;
     return this;
@@ -1308,6 +1443,9 @@ export class FSheetSlicerBuilder {
 
   setFieldName(fieldName: string): this {
     this._fieldName = fieldName;
+    if (!this._fieldColumn) {
+      this._fieldColumn = fieldName;
+    }
     return this;
   }
 
@@ -1332,6 +1470,19 @@ export class FSheetSlicerBuilder {
     height?: number
   ): this {
     if (typeof anchorOrLeft === 'number' && typeof top === 'number') {
+      if (
+        (width === undefined && height === undefined) ||
+        (width !== undefined && height !== undefined && (width <= 0 || height <= 0))
+      ) {
+        this._anchorSpec = {
+          row: Math.max(0, Math.floor(anchorOrLeft)),
+          column: Math.max(0, Math.floor(top)),
+          rowOffset: width ?? 0,
+          columnOffset: height ?? 0,
+        };
+        this._hasExplicitAbsPos = false;
+        return this;
+      }
       this._left = anchorOrLeft;
       this._top = top;
       if (width !== undefined) this._width = width;
@@ -1477,18 +1628,26 @@ export class FSheetSlicerBuilder {
 
 export interface FSheetTimeline extends ISheetTimelineConfig {}
 
-export class FSheetTimeline {
+export class FSheetTimeline extends FBase {
   declare private readonly _host: IFSheetFacadeHost;
   declare private readonly _timelineId: string;
   declare private readonly _facadeMode: 'enterprise' | 'pro';
+  declare protected readonly _injector: Injector;
 
   constructor(
     host: IFSheetFacadeHost,
     initialConfig: ISheetTimelineConfig,
     facadeMode: 'enterprise' | 'pro' = 'enterprise'
   ) {
+    super();
+    markFBaseInternalsNonEnumerable(this);
     Object.defineProperty(this, '_host', {
       value: host,
+      enumerable: false,
+      configurable: true,
+    });
+    Object.defineProperty(this, '_injector', {
+      value: host.getInjector(),
       enumerable: false,
       configurable: true,
     });
@@ -1511,6 +1670,98 @@ export class FSheetTimeline {
 
   get subUnitId(): string {
     return this._syncFromStore().sheetId || '';
+  }
+
+  private _resolveWorkbookDateSystem(): DateSystem {
+    const wb = this._host.getWorkbook();
+    const rawSnap = ((wb as unknown as { _snapshot?: Record<string, any> })._snapshot ??
+      (wb.save() as Record<string, any>)) as Record<string, any>;
+    if (
+      rawSnap?.dateSystem === DateSystem.Date1904 ||
+      rawSnap?.dateSystem === '1904' ||
+      rawSnap?.date1904 === true ||
+      rawSnap?.workbookPr?.date1904 === true
+    ) {
+      return DateSystem.Date1904;
+    }
+    return DateSystem.Date1900;
+  }
+
+  private _computeResolvedDateBounds(): {
+    minDate?: number;
+    maxDate?: number;
+    dateSystem: DateSystem;
+  } {
+    const dateSystem = this._resolveWorkbookDateSystem();
+    const offset1904 = dateSystem === DateSystem.Date1904 ? 1462 : 0;
+    const cfg = this._syncFromStore();
+    const wb = this._host.getWorkbook();
+    const { sheetName, rangePart } = splitSheetPrefixAndRange(cfg.sourceRange || '');
+    const sheet = resolveSheetOnWorkbook(wb, sheetName ?? cfg.sourceSheetId ?? cfg.sheetId);
+    const serials: number[] = [];
+
+    if (sheet) {
+      const parsed = parseA1Range(rangePart || cfg.sourceRange || 'A1:Z100');
+      const cells = sheet.getConfig().cellData ?? {};
+      const col = cfg.dateColumnIndex ?? 0;
+      const startRow = parsed ? parsed.startRow + 1 : 1;
+      const endRow = parsed
+        ? parsed.endRow
+        : Math.max(0, ...Object.keys(cells).map(Number).filter(Number.isFinite));
+      for (let r = startRow; r <= endRow; r++) {
+        const rawVal = cells[r]?.[col]?.v;
+        if (rawVal === undefined || rawVal === null || rawVal === '') continue;
+        if (typeof rawVal === 'number' && Number.isFinite(rawVal) && rawVal > 1000 && rawVal < 200000) {
+          serials.push(rawVal);
+          continue;
+        }
+        const flex = parseFlexibleSheetDate(rawVal);
+        if (flex) {
+          const iso = `${flex.year}-${String(flex.month).padStart(2, '0')}-${String(flex.day).padStart(2, '0')}`;
+          const s = isoDateToExcelSerial(iso);
+          if (s !== undefined && Number.isFinite(s)) {
+            serials.push(s - offset1904);
+          }
+        }
+      }
+    }
+
+    if (serials.length === 0) {
+      for (const b of this.getBuckets()) {
+        const s = isoDateToExcelSerial(b.startIso);
+        const e = isoDateToExcelSerial(b.endIso);
+        if (s !== undefined && Number.isFinite(s)) serials.push(s - offset1904);
+        if (e !== undefined && Number.isFinite(e)) serials.push(e - offset1904);
+      }
+    }
+
+    if (serials.length === 0) {
+      const dr = this.getDateRange();
+      if (dr) {
+        serials.push(dr.startDate, Math.max(dr.startDate, dr.endDate - 1));
+      }
+    }
+
+    if (serials.length === 0) {
+      return { dateSystem };
+    }
+    return {
+      minDate: Math.min(...serials),
+      maxDate: Math.max(...serials),
+      dateSystem,
+    };
+  }
+
+  get minDate(): number | undefined {
+    return this._computeResolvedDateBounds().minDate;
+  }
+
+  get maxDate(): number | undefined {
+    return this._computeResolvedDateBounds().maxDate;
+  }
+
+  get dateSystem(): DateSystem {
+    return this._computeResolvedDateBounds().dateSystem;
   }
 
   private _syncFromStore(): ISheetTimelineConfig {
@@ -1665,7 +1916,13 @@ export class FSheetTimeline {
     fieldId: string;
     fieldName: string;
     dateColumnIndex: number;
-    bounds: { minSerial: number; maxSerial: number } | undefined;
+    bounds: {
+      minDate?: number;
+      maxDate?: number;
+      dateSystem: DateSystem;
+      minSerial?: number;
+      maxSerial?: number;
+    };
   }> {
     const cfg = this._syncFromStore();
     const bounds = await this.getDateBounds();
@@ -1810,20 +2067,18 @@ export class FSheetTimeline {
     return Promise.resolve(this._applyInternalUpdate({}, true));
   }
 
-  async getDateBounds(): Promise<{ minSerial: number; maxSerial: number } | undefined> {
-    const buckets = this.getBuckets();
-    if (buckets.length === 0) return undefined;
-    const serials: number[] = [];
-    for (const b of buckets) {
-      const s = isoDateToExcelSerial(b.startIso);
-      const e = isoDateToExcelSerial(b.endIso);
-      if (s !== undefined && Number.isFinite(s)) serials.push(s);
-      if (e !== undefined && Number.isFinite(e)) serials.push(e);
-    }
-    if (serials.length === 0) return undefined;
+  async getDateBounds(): Promise<{
+    minDate?: number;
+    maxDate?: number;
+    dateSystem: DateSystem;
+    minSerial?: number;
+    maxSerial?: number;
+  }> {
+    const resolved = this._computeResolvedDateBounds();
     return {
-      minSerial: Math.min(...serials),
-      maxSerial: Math.max(...serials),
+      ...resolved,
+      ...(resolved.minDate !== undefined ? { minSerial: resolved.minDate } : {}),
+      ...(resolved.maxDate !== undefined ? { maxSerial: resolved.maxDate } : {}),
     };
   }
 
@@ -1886,11 +2141,16 @@ export class FSheetTimeline {
     });
   }
 
-  setDateRange(input: {
-    startDate: number | string;
-    endDate: number | string;
-    useWholeDay?: boolean;
-  }): Promise<boolean> {
+  setDateRange(
+    input?: {
+      startDate: number | string;
+      endDate: number | string;
+      useWholeDay?: boolean;
+    }
+  ): Promise<boolean> {
+    if (input === undefined) {
+      return Promise.resolve(this.setRange(undefined, undefined));
+    }
     if (typeof input.startDate === 'string' && typeof input.endDate === 'string') {
       const ok = this.setRange(input.startDate, input.endDate);
       return Promise.resolve(ok);
@@ -2135,16 +2395,76 @@ export class FSheetTimeline {
     b.setId(cfg.id).setSheetId(cfg.sheetId).setCaption(cfg.caption ?? cfg.title);
     if (cfg.name) b.setName(cfg.name);
     if (cfg.pivotId) b.setPivotId(cfg.pivotId);
+    if (cfg.pivotChartId) b.setPivotChartReference({ pivotChartId: cfg.pivotChartId });
     if (cfg.sourceRange) b.setSourceRange(cfg.sourceRange);
     if (cfg.styleName) b.setStyle(cfg.styleName);
     b.setGranularity(cfg.granularity);
+    if (cfg.selectionLevel) b.setSelectionLevel(cfg.selectionLevel as TimelineLevel);
+    if (cfg.scrollPosition !== undefined) b.setScrollPosition(cfg.scrollPosition);
+    if (cfg.showHeader !== undefined) b.setShowHeader(cfg.showHeader);
+    if (cfg.showSelectionLabel !== undefined) b.setShowSelectionLabel(cfg.showSelectionLabel);
+    if (cfg.showTimeLevel !== undefined) b.setShowTimeLevel(cfg.showTimeLevel);
+    if (cfg.showHorizontalScrollbar !== undefined) {
+      b.setShowHorizontalScrollbar(cfg.showHorizontalScrollbar);
+    }
     b.setAbsolutePosition(cfg.left, cfg.top).setSize(cfg.width, cfg.height);
+    b._lockSource();
     return b;
   }
 
-  update(patch: Partial<ISheetTimelineConfig>): any {
-    const ok = this._applyInternalUpdate(patch);
-    return this._facadeMode === 'pro' ? Promise.resolve(ok) : ok;
+  update(patch: Partial<ISheetTimelineInfo> | Partial<ISheetTimelineConfig>): any {
+    const infoPatch = patch as Partial<ISheetTimelineInfo>;
+    if (this._facadeMode === 'pro' && infoPatch?.source) {
+      const curSource = this.getSource();
+      if (
+        curSource &&
+        ((infoPatch.source.fieldId && infoPatch.source.fieldId !== curSource.fieldId) ||
+          (infoPatch.source.pivotTableId ?? undefined) !== (curSource.pivotTableId ?? undefined))
+      ) {
+        return Promise.reject(new Error('Timeline source identity is locked on update.'));
+      }
+    }
+    const normalizedPatch: Partial<ISheetTimelineConfig> = {
+      ...Tools.deepClone(patch),
+    };
+    if (infoPatch?.settings) {
+      if (infoPatch.settings.caption !== undefined) {
+        normalizedPatch.caption = infoPatch.settings.caption;
+        normalizedPatch.title = infoPatch.settings.caption;
+      }
+      if (infoPatch.settings.showHeader !== undefined) {
+        normalizedPatch.showHeader = infoPatch.settings.showHeader;
+      }
+      if (infoPatch.settings.showSelectionLabel !== undefined) {
+        normalizedPatch.showSelectionLabel = infoPatch.settings.showSelectionLabel;
+      }
+      if (infoPatch.settings.showTimeLevel !== undefined) {
+        normalizedPatch.showTimeLevel = infoPatch.settings.showTimeLevel;
+      }
+      if (infoPatch.settings.showHorizontalScrollbar !== undefined) {
+        normalizedPatch.showHorizontalScrollbar = infoPatch.settings.showHorizontalScrollbar;
+      }
+      if (infoPatch.settings.level !== undefined) {
+        normalizedPatch.granularity = timelineLevelToGranularity(infoPatch.settings.level);
+      }
+      if (infoPatch.settings.selectionLevel !== undefined) {
+        normalizedPatch.selectionLevel = String(infoPatch.settings.selectionLevel);
+      }
+      if (infoPatch.settings.scrollPosition !== undefined) {
+        normalizedPatch.scrollPosition = infoPatch.settings.scrollPosition;
+      }
+      if (infoPatch.settings.style !== undefined) {
+        normalizedPatch.styleName = infoPatch.settings.style;
+      }
+    }
+    const clearStyleFlag =
+      Boolean(infoPatch?.settings && 'style' in infoPatch.settings && !infoPatch.settings.style) ||
+      ('styleName' in normalizedPatch && normalizedPatch.styleName === undefined);
+    const ok = this._applyInternalUpdate(normalizedPatch, clearStyleFlag);
+    if (this._facadeMode === 'pro') {
+      return ok ? Promise.resolve(this) : Promise.reject(new Error('Timeline update rejected.'));
+    }
+    return ok;
   }
 
   remove(): any {
@@ -2198,6 +2518,8 @@ export class FSheetTimelineBuilder {
   private _hasExplicitAbsPos = false;
   private _width?: number;
   private _height?: number;
+  private _lockedPosition?: boolean;
+  private _locked = false;
 
   constructor(
     private readonly _host: IFSheetFacadeHost,
@@ -2210,6 +2532,21 @@ export class FSheetTimelineBuilder {
     }
     if (defaultHostSheetId) {
       this._sheetId = defaultHostSheetId;
+    }
+  }
+
+  get unitId(): string {
+    return this._host.getId();
+  }
+
+  _lockSource(): this {
+    this._locked = true;
+    return this;
+  }
+
+  private _assertSourceEditable(methodName: string): void {
+    if (this._locked) {
+      throw new Error(`Cannot call ${methodName} on a source-locked Timeline Builder.`);
     }
   }
 
@@ -2315,24 +2652,54 @@ export class FSheetTimelineBuilder {
     return this;
   }
 
-  setPivotTable(pivotTable: { getPivotTableId?: () => string; getId?: () => string }): this {
-    const pid = pivotTable.getPivotTableId?.() ?? pivotTable.getId?.() ?? '';
+  setPivotTable(pivotTable: { getPivotTableId?: () => string; getId?: () => string; pivotTableId?: string }): this {
+    this._assertSourceEditable('setPivotTable');
+    const pid =
+      pivotTable.getPivotTableId?.() ?? pivotTable.pivotTableId ?? pivotTable.getId?.() ?? '';
     return this.setPivotId(pid);
   }
 
-  setPivotTableReference(ref: { subUnitId?: string; pivotTableId: string }): this {
+  setPivotTableReference(ref: { unitId?: string; subUnitId?: string; pivotTableId: string }): this {
+    this._assertSourceEditable('setPivotTableReference');
+    if (ref.unitId && ref.unitId !== this._host.getId()) {
+      throw new Error(`Cross-workbook PivotTable reference is not supported: ${ref.unitId}`);
+    }
     if (ref.subUnitId) this._linkedPivotSheetId = ref.subUnitId;
     return this.setPivotId(ref.pivotTableId);
   }
 
-  setPivotChart(pivotChart: { getId: () => string; getPivotId?: () => string }): this {
+  setPivotChart(pivotChart: {
+    getId: () => string;
+    getPivotId?: () => string;
+    isLinkedToPivotTable?: () => boolean;
+    getPivotTableReference?: () => { pivotTableId: string; subUnitId: string } | undefined;
+    getSourceRangeInfo?: () => { subUnitId: string; range: IRange } | undefined;
+  }): this {
+    this._assertSourceEditable('setPivotChart');
+    if (pivotChart.isLinkedToPivotTable?.()) {
+      const ref = pivotChart.getPivotTableReference?.();
+      if (ref?.pivotTableId) {
+        if (ref.subUnitId) this._linkedPivotSheetId = ref.subUnitId;
+        this.setPivotId(ref.pivotTableId);
+        return this;
+      }
+    }
     this._pivotChartId = pivotChart.getId();
     const pid = pivotChart.getPivotId?.();
     if (pid) this.setPivotId(pid);
+    const srcInfo = pivotChart.getSourceRangeInfo?.();
+    if (srcInfo) {
+      if (srcInfo.subUnitId) this._sourceSheetId = srcInfo.subUnitId;
+      this._sourceRange = this._sourceRange || formatRangeInputToA1(srcInfo.range);
+    }
     return this;
   }
 
-  setPivotChartReference(ref: { subUnitId?: string; pivotChartId: string }): this {
+  setPivotChartReference(ref: { unitId?: string; subUnitId?: string; pivotChartId: string }): this {
+    this._assertSourceEditable('setPivotChartReference');
+    if (ref.unitId && ref.unitId !== this._host.getId()) {
+      throw new Error(`Cross-workbook PivotChart reference is not supported: ${ref.unitId}`);
+    }
     this._pivotChartId = ref.pivotChartId;
     const tplSvc = this._host.getInjector().get(ISheetTemplateService);
     const chart = tplSvc
@@ -2357,6 +2724,19 @@ export class FSheetTimelineBuilder {
     return this;
   }
 
+  setFieldId(fieldId: string): this {
+    if (/^col_/i.test(String(fieldId).trim())) {
+      throw new Error('Table columns cannot be used as Timeline sources.');
+    }
+    this._fieldId = String(fieldId);
+    this._dateFieldCol = fieldId;
+    return this;
+  }
+
+  setFieldName(fieldName: string): this {
+    return this.setDateFieldName(fieldName);
+  }
+
   setDateFieldColumn(columnOffsetOrLetter: number | string): this {
     this._dateFieldCol = columnOffsetOrLetter;
     return this;
@@ -2364,6 +2744,18 @@ export class FSheetTimelineBuilder {
 
   setDateFieldName(fieldName: string): this {
     this._dateFieldName = fieldName;
+    if (!this._dateFieldCol) {
+      this._dateFieldCol = fieldName;
+    }
+    return this;
+  }
+
+  setShowCaption(visible: boolean): this {
+    return this.setShowHeader(visible);
+  }
+
+  setLockedPosition(locked: boolean): this {
+    this._lockedPosition = Boolean(locked);
     return this;
   }
 
@@ -2399,6 +2791,19 @@ export class FSheetTimelineBuilder {
     height?: number
   ): this {
     if (typeof anchorOrLeft === 'number' && typeof top === 'number') {
+      if (
+        (width === undefined && height === undefined) ||
+        (width !== undefined && height !== undefined && (width <= 0 || height <= 0))
+      ) {
+        this._anchorSpec = {
+          row: Math.max(0, Math.floor(anchorOrLeft)),
+          column: Math.max(0, Math.floor(top)),
+          rowOffset: width ?? 0,
+          columnOffset: height ?? 0,
+        };
+        this._hasExplicitAbsPos = false;
+        return this;
+      }
       this._left = anchorOrLeft;
       this._top = top;
       if (width !== undefined) this._width = width;
@@ -2536,18 +2941,26 @@ export class FSheetTimelineBuilder {
 
 export interface FChart extends ISheetFloatingChart {}
 
-export class FChart {
+export class FChart extends FBase {
   declare protected readonly _host: IFSheetFacadeHost;
   declare protected readonly _chartId: string;
   declare protected readonly _facadeMode: 'enterprise' | 'pro';
+  declare protected readonly _injector: Injector;
 
   constructor(
     host: IFSheetFacadeHost,
     initialConfig: ISheetFloatingChart,
     facadeMode: 'enterprise' | 'pro' = 'enterprise'
   ) {
+    super();
+    markFBaseInternalsNonEnumerable(this);
     Object.defineProperty(this, '_host', {
       value: host,
+      enumerable: false,
+      configurable: true,
+    });
+    Object.defineProperty(this, '_injector', {
+      value: host.getInjector(),
       enumerable: false,
       configurable: true,
     });
@@ -2562,6 +2975,47 @@ export class FChart {
       configurable: true,
     });
     syncOwnConfigProps(this as Record<string, any>, initialConfig);
+  }
+
+  protected _findLiveChartInWorkbook(): ISheetFloatingChart | undefined {
+    const tplSvc = this._host.getInjector().get(ISheetTemplateService);
+    const meta = tplSvc.getTemplateMetadata(this._host.getId());
+    if (meta.charts !== undefined) {
+      return meta.charts.find((c) => c.id === this._chartId);
+    }
+    const wb = this._host.getWorkbook();
+    const internalSnap = (wb as unknown as { _snapshot?: IWorkbookData })._snapshot;
+    const resources = internalSnap?.resources ?? wb.save().resources ?? [];
+    const chartRes = resources.find((r) => r.name === YUDAO_SHEETS_CHARTS);
+    if (chartRes?.data) {
+      try {
+        const parsed = JSON.parse(chartRes.data);
+        if (Array.isArray(parsed)) {
+          return (parsed as ISheetFloatingChart[]).find((c) => c.id === this._chartId);
+        }
+      } catch {
+        // Ignore malformed JSON
+      }
+    }
+    return undefined;
+  }
+
+  getWorksheet(): FWorksheet | null {
+    const live = this._findLiveChartInWorkbook();
+    if (!live || !live.sheetId) {
+      return null;
+    }
+    const wb = this._host.getWorkbook();
+    const ws = wb.getSheetBySheetId(live.sheetId) ?? wb.getSheetBySheetName(live.sheetId);
+    if (!ws) {
+      return null;
+    }
+    try {
+      const fWorkbook = this._host.getInjector().createInstance(FWorkbook, wb);
+      return fWorkbook.getSheetBySheetId(ws.getSheetId());
+    } catch {
+      return null;
+    }
   }
 
   protected _syncFromStore(): ISheetFloatingChart {
@@ -3285,14 +3739,75 @@ export class FChart {
   }
 }
 
-export class FSheetChart extends FChart {
+export interface IFSheetChartHostMixin {
+  getWorksheet(): FWorksheet | null;
+  isPrimary(): boolean;
+  moveTo(targetSheet: string | { getSheetId(): string }): Promise<FSheetChart>;
+}
+
+export class FSheetChart extends FChart implements IFSheetChartHostMixin {
   constructor(host: IFSheetFacadeHost, initialConfig: ISheetFloatingChart) {
     super(host, initialConfig, 'pro');
   }
 
-  isPrimary(): boolean {
+  get unitId(): string {
+    return this._host.getId();
+  }
+
+  get subUnitId(): string {
+    return this._syncFromStore().sheetId || '';
+  }
+
+  get chartId(): string {
+    return this._chartId;
+  }
+
+  getRange():
+    | {
+        rangeInfo: { unitId: string; subUnitId: string; range: IRange };
+        isRowDirection: boolean;
+        header?: Record<string, any>;
+      }
+    | undefined {
     const cfg = this._syncFromStore();
-    return Boolean(cfg.isChartSheet && cfg.isPrimaryChart !== false);
+    const rawRange = cfg.dataRange || cfg.categoryRange || cfg.valueRange || '';
+    const { sheetName, rangePart } = splitSheetPrefixAndRange(rawRange);
+    const wb = this._host.getWorkbook();
+    const srcSheet = resolveSheetOnWorkbook(
+      wb,
+      sheetName ?? cfg.sourceSheetId ?? cfg.sheetId
+    );
+    const parsed = parseA1Range(rangePart || rawRange);
+    if (!parsed) {
+      return undefined;
+    }
+    const spec = (cfg.proSpec as Record<string, any>) ?? {};
+    return {
+      rangeInfo: {
+        unitId: this._host.getId(),
+        subUnitId: srcSheet?.getSheetId() || cfg.sourceSheetId || cfg.sheetId || '',
+        range: parsed,
+      },
+      isRowDirection: cfg.seriesOrientation === 'rows',
+      ...(spec.header ? { header: Tools.deepClone(spec.header) } : {}),
+    };
+  }
+
+  setHeader(titles: Record<string, any> | string[]): this {
+    const cur = this._syncFromStore();
+    const spec = Tools.deepClone((cur.proSpec as Record<string, any>) ?? {});
+    spec.header = {
+      ...(spec.header ?? {}),
+      titles: Tools.deepClone(titles),
+    };
+    this._applyChartPatch({ proSpec: spec });
+    return this;
+  }
+
+  isPrimary(): boolean {
+    const live = this._findLiveChartInWorkbook();
+    if (!live) return false;
+    return Boolean(live.isChartSheet && live.isPrimaryChart !== false);
   }
 
   getPlotVisibleOnly(): boolean {
@@ -3305,28 +3820,53 @@ export class FSheetChart extends FChart {
     return this;
   }
 
-  async moveTo(targetSheet: string | { getSheetId(): string }): Promise<FSheetChart> {
-    const cfg = this._syncFromStore();
-    if (this.isPrimary()) {
-      throw new Error('Primary chart of a Chart Sheet cannot be moved.');
+  async moveTo(targetSheet: string | { getSheetId(): string }): Promise<this> {
+    const live = this._findLiveChartInWorkbook();
+    if (!live) {
+      throw new Error('Cannot move a removed chart.');
+    }
+    const oldSheetId = live.sheetId;
+    const wasPrimary = this.isPrimary();
+    if (wasPrimary) {
+      const tplSvc = this._host.getInjector().get(ISheetTemplateService);
+      const hasChildren = tplSvc
+        .getCharts(this._host.getId())
+        .some((c) => c.id !== this._chartId && c.sheetId === oldSheetId);
+      if (hasChildren) {
+        throw new Error('Primary chart of a Chart Sheet cannot be moved while child charts remain.');
+      }
     }
     const rawIdOrName =
       typeof targetSheet === 'string' ? targetSheet : targetSheet.getSheetId();
-    const dest = resolveSheetOnWorkbook(this._host.getWorkbook(), rawIdOrName);
+    const wb = this._host.getWorkbook();
+    const dest = resolveSheetOnWorkbook(wb, rawIdOrName);
     if (!dest) {
       throw new Error(`Target sheet not found: ${rawIdOrName}`);
     }
     const destId = dest.getSheetId();
+    if (destId === oldSheetId) {
+      return this;
+    }
     const isDestChartSheet = (dest.getConfig() as Record<string, any>).type === 1;
     this._applyChartPatch({
       sheetId: destId,
-      sourceSheetId: cfg.sourceSheetId || cfg.sheetId,
+      sourceSheetId: live.sourceSheetId || oldSheetId,
       isChartSheet: isDestChartSheet,
       isPrimaryChart: false,
     });
+    if (wasPrimary && oldSheetId && wb.getSheetBySheetId(oldSheetId)) {
+      try {
+        const fWorkbook = this._host.getInjector().createInstance(FWorkbook, wb);
+        fWorkbook.deleteSheet(oldSheetId);
+      } catch {
+        wb.removeSheet(oldSheetId);
+      }
+    }
     return this;
   }
 }
+
+export class FSheetChartHostMixin extends FSheetChart {}
 
 export class FChartBuilder {
   private _id?: string;
@@ -3430,6 +3970,26 @@ export class FChartBuilder {
   setDataRange(rangeA1OrIRange: string | IRange): this {
     this._dataRange = formatRangeInputToA1(rangeA1OrIRange);
     return this;
+  }
+
+  setRange(rangeInput: SheetChartRangeLike): this {
+    if (
+      rangeInput &&
+      typeof rangeInput === 'object' &&
+      'getRange' in rangeInput &&
+      typeof (rangeInput as { getRange?: unknown }).getRange === 'function'
+    ) {
+      return this.setDataRange((rangeInput as { getRange(): IRange }).getRange());
+    }
+    return this.setSource(rangeInput as SheetChartSourceInput);
+  }
+
+  setDataSource(source: SheetChartRangeLike): this {
+    return this.setRange(source);
+  }
+
+  addRange(rangeInput: SheetChartRangeLike): this {
+    return this.setRange(rangeInput);
   }
 
   setCategoryRange(rangeA1OrIRange: string | IRange): this {
@@ -3662,6 +4222,7 @@ export class FChartBuilder {
 }
 
 export {
+  FPivotChart,
   FPivotTable,
   FSheetPivotChart,
   FSheetShape,

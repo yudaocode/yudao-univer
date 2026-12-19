@@ -32,6 +32,7 @@ import {
   type ISheetFloatingShape,
   ISheetIoService,
   type ISheetOutlineGroup,
+  type ISheetPivotConfig,
   type ISheetPrintConfig,
   type ISheetResolvedChartData,
   type ISheetSlicerConfig,
@@ -967,16 +968,269 @@ const BuiltinSvgChart: React.FC<{
   );
 };
 
+interface IPivotChartFieldBadgeItem {
+  id: string;
+  area: 'row' | 'column' | 'value' | 'filter';
+  label: string;
+}
+
+function resolveOverlayPivotConfigForChart(
+  chart: ISheetFloatingChart,
+  pivots: ISheetPivotConfig[] | undefined,
+  pivotSources: Record<string, { sourceSheetId: string; config: ISheetPivotConfig }> | undefined
+): ISheetPivotConfig | undefined {
+  if (!chart.pivotId) return undefined;
+  const spec = (chart.proSpec as Record<string, any> | undefined) ?? {};
+  const targetPid = (spec.pivotTableId as string | undefined) || chart.pivotId;
+  const fromList = (pivots ?? []).find(
+    (p) => p.id === targetPid || p.id === chart.pivotId || p.targetSheetId === targetPid
+  );
+  if (fromList) return fromList;
+  const fromSource = pivotSources?.[targetPid] ?? pivotSources?.[chart.pivotId];
+  if (fromSource) {
+    return {
+      ...fromSource.config,
+      id: fromSource.config.id || targetPid,
+      sourceSheetId: fromSource.config.sourceSheetId || fromSource.sourceSheetId,
+      targetSheetId: fromSource.config.targetSheetId || targetPid,
+    };
+  }
+  return undefined;
+}
+
+function extractPivotChartFieldBadges(
+  workbook: Workbook,
+  fallbackSheetId: string,
+  pivCfg: ISheetPivotConfig | undefined
+): IPivotChartFieldBadgeItem[] {
+  if (!pivCfg) return [];
+  const rawRange = (pivCfg.sourceRange || 'A1:G10').trim();
+  const bangIdx = rawRange.indexOf('!');
+  const sheetName = bangIdx >= 0 ? rawRange.slice(0, bangIdx).replace(/^'|'$/g, '') : undefined;
+  const rangePart = bangIdx >= 0 ? rawRange.slice(bangIdx + 1) : rawRange;
+  const srcSheet =
+    (pivCfg.sourceSheetId ? workbook.getSheetBySheetId(pivCfg.sourceSheetId) : null) ??
+    (sheetName ? workbook.getSheetBySheetName(sheetName) : null) ??
+    workbook.getSheetBySheetId(fallbackSheetId) ??
+    workbook.getActiveSheet();
+  const parsed = parseA1Range(rangePart);
+  const headerRow = parsed?.startRow ?? 0;
+  const cellData = srcSheet?.getConfig().cellData ?? {};
+  const renames =
+    ((pivCfg.proFieldSettings as Record<string, any> | undefined)?.__renames as
+      | Record<string, string>
+      | undefined) ?? {};
+
+  const resolveFieldLabel = (rawSpec: string | number): { id: string; label: string } => {
+    const id = typeof rawSpec === 'number' ? `src_field_${rawSpec}` : String(rawSpec);
+    if (renames[id]) return { id, label: renames[id] };
+    const m = /^src_field_(\d+)$/i.exec(id);
+    const colIdx =
+      typeof rawSpec === 'number'
+        ? rawSpec
+        : m
+          ? Number.parseInt(m[1], 10)
+          : undefined;
+    if (colIdx !== undefined) {
+      const hdr = cellData[headerRow]?.[colIdx]?.v;
+      if (hdr !== undefined && hdr !== null && String(hdr).trim() !== '') {
+        return { id, label: String(hdr).trim() };
+      }
+      return { id, label: colIndexToLetter(colIdx) };
+    }
+    return { id, label: id };
+  };
+
+  const badges: IPivotChartFieldBadgeItem[] = [];
+  const rows =
+    pivCfg.rowFields && pivCfg.rowFields.length > 0
+      ? pivCfg.rowFields
+      : (pivCfg.rowDimCols ?? []);
+  for (const rf of rows) {
+    const resolved = resolveFieldLabel(rf);
+    badges.push({ id: resolved.id, area: 'row', label: resolved.label });
+  }
+  const cols =
+    pivCfg.columnFields && pivCfg.columnFields.length > 0
+      ? pivCfg.columnFields
+      : (pivCfg.colDimCols ?? []);
+  for (const cf of cols) {
+    const resolved = resolveFieldLabel(cf);
+    badges.push({ id: resolved.id, area: 'column', label: resolved.label });
+  }
+  const vals =
+    pivCfg.valueFields && pivCfg.valueFields.length > 0
+      ? pivCfg.valueFields
+      : pivCfg.valueCol !== undefined
+        ? [{ colIndex: pivCfg.valueCol, field: pivCfg.valueCol, aggFunc: pivCfg.aggFunc ?? 'SUM' }]
+        : [];
+  vals.forEach((vf, idx) => {
+    const base = vf.field ?? vf.colIndex ?? idx;
+    const resolved = resolveFieldLabel(base);
+    badges.push({
+      id: typeof base === 'number' ? `val_field_${base}` : `val_${base}`,
+      area: 'value',
+      label: vf.name || `${vf.aggFunc ?? 'SUM'}(${resolved.label})`,
+    });
+  });
+  for (const ff of pivCfg.filterFields ?? []) {
+    const raw = typeof ff === 'object' && ff ? (ff.field ?? ff.colIndex ?? '') : ff;
+    const resolved = resolveFieldLabel(raw);
+    badges.push({ id: resolved.id, area: 'filter', label: resolved.label });
+  }
+  return badges;
+}
+
+function computeOverlayPivotResolvedData(
+  workbook: Workbook,
+  fallbackSheetId: string,
+  pivCfg: ISheetPivotConfig
+): ISheetResolvedChartData {
+  const rawRange = (pivCfg.sourceRange || 'A1:G10').trim();
+  const bangIdx = rawRange.indexOf('!');
+  const sheetName = bangIdx >= 0 ? rawRange.slice(0, bangIdx).replace(/^'|'$/g, '') : undefined;
+  const rangePart = bangIdx >= 0 ? rawRange.slice(bangIdx + 1) : rawRange;
+  const srcSheet =
+    (pivCfg.sourceSheetId ? workbook.getSheetBySheetId(pivCfg.sourceSheetId) : null) ??
+    (sheetName ? workbook.getSheetBySheetName(sheetName) : null) ??
+    workbook.getSheetBySheetId(fallbackSheetId) ??
+    workbook.getActiveSheet();
+  const parsed = parseA1Range(rangePart);
+  if (!srcSheet || !parsed) {
+    return { categories: [], series: [] };
+  }
+  const srcCells = srcSheet.getConfig().cellData ?? {};
+  const resolveColIdx = (spec: string | number | undefined): number => {
+    if (typeof spec === 'number') return spec;
+    if (typeof spec === 'string') {
+      const m = /^src_field_(\d+)$/i.exec(spec);
+      if (m) return Number.parseInt(m[1], 10);
+      for (let c = parsed.startColumn; c <= parsed.endColumn; c++) {
+        const hdr = String(srcCells[parsed.startRow]?.[c]?.v ?? '').trim();
+        if (hdr.toLowerCase() === spec.toLowerCase()) return c;
+      }
+    }
+    return parsed.startColumn;
+  };
+  const rawRows =
+    pivCfg.rowFields && pivCfg.rowFields.length > 0
+      ? pivCfg.rowFields
+      : (pivCfg.rowDimCols ?? []);
+  const rawVals =
+    pivCfg.valueFields && pivCfg.valueFields.length > 0
+      ? pivCfg.valueFields
+      : pivCfg.valueCol !== undefined
+        ? [{ colIndex: pivCfg.valueCol, field: pivCfg.valueCol, aggFunc: pivCfg.aggFunc ?? 'SUM' }]
+        : [];
+  if (rawRows.length === 0 && rawVals.length === 0) {
+    return { categories: [], series: [] };
+  }
+  const rowSpecs = rawRows.map((rf) => {
+    const colIdx = resolveColIdx(rf);
+    const token = typeof rf === 'number' ? `src_field_${rf}` : String(rf);
+    return { raw: String(rf), token, colIdx };
+  });
+  const hc = ((pivCfg.proOptions as Record<string, any> | undefined)?.hierarchyCollapse ?? {}) as {
+    collapsedFields?: Record<string, boolean>;
+    collapsedItems?: Record<string, Record<string, boolean>>;
+    categoryLevelFieldId?: string;
+  };
+  const collapsedFields = hc.collapsedFields ?? {};
+  const collapsedItems = hc.collapsedItems ?? {};
+  let maxDepth = Math.max(0, rowSpecs.length - 1);
+  if (hc.categoryLevelFieldId) {
+    const idx = rowSpecs.findIndex(
+      (r) => r.token === hc.categoryLevelFieldId || r.raw === hc.categoryLevelFieldId
+    );
+    if (idx >= 0) maxDepth = idx;
+  }
+
+  const valColIdx = rawVals.length > 0 ? resolveColIdx(rawVals[0].colIndex ?? rawVals[0].field) : parsed.startColumn;
+  const valHeader =
+    rawVals[0]?.name ||
+    String(srcCells[parsed.startRow]?.[valColIdx]?.v ?? '').trim() ||
+    'Values';
+
+  const categories: string[] = [];
+  const sums = new Map<string, number>();
+  for (let r = parsed.startRow + 1; r <= parsed.endRow; r++) {
+    let catKey = 'Total';
+    if (rowSpecs.length > 0) {
+      const parts: string[] = [];
+      for (let lvl = 0; lvl <= maxDepth && lvl < rowSpecs.length; lvl++) {
+        const rs = rowSpecs[lvl];
+        const vStr = String(srcCells[r]?.[rs.colIdx]?.v ?? '(blank)');
+        parts.push(vStr);
+        if (
+          collapsedFields[rs.token] ||
+          collapsedFields[rs.raw] ||
+          collapsedItems[rs.token]?.[vStr] ||
+          collapsedItems[rs.raw]?.[vStr]
+        ) {
+          break;
+        }
+      }
+      catKey = parts.join(' / ');
+    }
+    if (!sums.has(catKey)) {
+      categories.push(catKey);
+      sums.set(catKey, 0);
+    }
+    const num = rawVals.length > 0 ? Number(srcCells[r]?.[valColIdx]?.v ?? 0) : 1;
+    sums.set(catKey, (sums.get(catKey) ?? 0) + (Number.isFinite(num) ? num : 0));
+  }
+
+  return {
+    categories,
+    series: [
+      {
+        name: valHeader,
+        values: categories.map((c) => sums.get(c) ?? 0),
+      },
+    ],
+  };
+}
+
 const FloatingChartCard: React.FC<{
   chart: ISheetFloatingChart;
   data: ISheetResolvedChartData;
+  pivotFieldBadges?: IPivotChartFieldBadgeItem[];
+  onExpandHierarchy?: () => void;
+  onCollapseHierarchy?: () => void;
   onMove: (left: number, top: number) => void;
   onRemove: () => void;
   onClearFilter: () => void;
   onSelectSeriesItem?: (item: IChartItemClickPayload) => void;
   customRenderer?: ISheetIoAdapterRenderFn;
-}> = ({ chart, data, onMove, onRemove, onClearFilter, onSelectSeriesItem, customRenderer }) => {
+}> = ({
+  chart,
+  data,
+  pivotFieldBadges,
+  onExpandHierarchy,
+  onCollapseHierarchy,
+  onMove,
+  onRemove,
+  onClearFilter,
+  onSelectSeriesItem,
+  customRenderer,
+}) => {
   const hostRef = useRef<HTMLDivElement | null>(null);
+  const isPivotChart = Boolean(chart.pivotId);
+  const rawControls =
+    ((chart.proSpec as Record<string, any> | undefined)?.controls as
+      | Record<string, any>
+      | undefined) ??
+    ((chart as unknown as { controls?: Record<string, any> }).controls ?? undefined);
+  const showFieldButtons = isPivotChart
+    ? Boolean(rawControls?.fieldButtonsVisible ?? rawControls?.showFieldButtons ?? true)
+    : false;
+  const showExpandCollapseButtons = isPivotChart
+    ? Boolean(
+        rawControls?.expandCollapseButtonsVisible ??
+          rawControls?.showExpandCollapseButtons ??
+          true
+      )
+    : false;
 
   useEffect(() => {
     if (!customRenderer || !hostRef.current) return;
@@ -1007,6 +1261,9 @@ const FloatingChartCard: React.FC<{
 
   return (
     <div
+      data-testid="yudao-floating-chart-card"
+      data-chart-id={chart.id}
+      data-pivot-chart={isPivotChart ? 'true' : 'false'}
       style={{
         position: 'absolute',
         left: chart.left,
@@ -1078,6 +1335,128 @@ const FloatingChartCard: React.FC<{
           </button>
         </span>
       </div>
+      {isPivotChart && (showFieldButtons || showExpandCollapseButtons) && (
+        <div
+          data-testid="yudao-pivot-chart-controls-bar"
+          style={{
+            padding: '4px 8px',
+            background: '#F8FAFC',
+            borderBottom: '1px solid #EEF1F5',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 6,
+            flexWrap: 'wrap',
+          }}
+        >
+          {showFieldButtons && (
+            <div
+              data-testid="yudao-pivot-chart-field-badges"
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                flexWrap: 'wrap',
+                gap: 4,
+              }}
+            >
+              {(pivotFieldBadges && pivotFieldBadges.length > 0
+                ? pivotFieldBadges
+                : [{ id: 'default_fields', area: 'row' as const, label: 'Pivot Fields' }]
+              ).map((badge) => (
+                <span
+                  key={`${badge.area}_${badge.id}`}
+                  data-testid={`yudao-pivot-field-badge-${badge.id}`}
+                  data-field-area={badge.area}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 3,
+                    padding: '1px 6px',
+                    borderRadius: 4,
+                    border: '1px solid #D2DAFA',
+                    background: badge.area === 'value' ? '#EEF2FF' : '#FFFFFF',
+                    color: '#31363F',
+                    fontSize: 9.5,
+                    fontWeight: 500,
+                    lineHeight: 1.4,
+                  }}
+                >
+                  <strong style={{ color: '#2C53F1', fontWeight: 600 }}>
+                    {badge.area === 'row'
+                      ? 'R'
+                      : badge.area === 'column'
+                        ? 'C'
+                        : badge.area === 'value'
+                          ? 'V'
+                          : 'F'}
+                  </strong>
+                  <span>{badge.label}</span>
+                </span>
+              ))}
+            </div>
+          )}
+          {showExpandCollapseButtons && (
+            <div
+              data-testid="yudao-pivot-chart-expand-collapse"
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 3,
+                marginLeft: 'auto',
+              }}
+            >
+              <button
+                type="button"
+                data-testid="yudao-pivot-chart-expand-btn"
+                title="Expand category hierarchy"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onExpandHierarchy?.();
+                }}
+                style={{
+                  width: 18,
+                  height: 18,
+                  borderRadius: 4,
+                  border: '1px solid #D2DAFA',
+                  background: '#FFFFFF',
+                  color: '#2C53F1',
+                  fontSize: 11,
+                  fontWeight: 700,
+                  lineHeight: 1,
+                  padding: 0,
+                  cursor: 'pointer',
+                }}
+              >
+                +
+              </button>
+              <button
+                type="button"
+                data-testid="yudao-pivot-chart-collapse-btn"
+                title="Collapse category hierarchy"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onCollapseHierarchy?.();
+                }}
+                style={{
+                  width: 18,
+                  height: 18,
+                  borderRadius: 4,
+                  border: '1px solid #D2DAFA',
+                  background: '#FFFFFF',
+                  color: '#2C53F1',
+                  fontSize: 11,
+                  fontWeight: 700,
+                  lineHeight: 1,
+                  padding: 0,
+                  cursor: 'pointer',
+                }}
+              >
+                -
+              </button>
+            </div>
+          )}
+        </div>
+      )}
       <div ref={hostRef} style={{ flex: 1, minHeight: 0, padding: '4px 6px' }}>
         {!customRenderer && (
           <BuiltinSvgChart chart={chart} data={data} onSelectItem={onSelectSeriesItem} />
@@ -3122,76 +3501,147 @@ export const SheetRichOverlayHost: React.FC = () => {
       })}
 
       {/* Floating Interactive Charts Layer */}
-      {charts.map((ch) => (
-        <FloatingChartCard
-          key={ch.id}
-          chart={{
-            ...ch,
-            left: ch.left - overlayState.scrollX,
-            top: ch.top - overlayState.scrollY,
-          }}
-          data={resolveSheetChartData(sheetCfg, ch, overlayState.workbookSnapshot)}
-          customRenderer={ioAdapter.renderChart}
-          onMove={(nextVisL, nextVisT) => {
+      {charts.map((ch) => {
+        const linkedPivotCfg = ch.pivotId
+          ? resolveOverlayPivotConfigForChart(
+              ch,
+              overlayState.metadata.pivots,
+              overlayState.metadata.pivotSources
+            )
+          : undefined;
+        const pivotFieldBadges =
+          ch.pivotId && workbook
+            ? extractPivotChartFieldBadges(workbook, sheetId, linkedPivotCfg)
+            : undefined;
+        const applyOverlayHierarchyCollapse = (collapsed: boolean) => {
+          if (!workbook || !linkedPivotCfg) return;
+          const rows =
+            linkedPivotCfg.rowFields && linkedPivotCfg.rowFields.length > 0
+              ? linkedPivotCfg.rowFields
+              : (linkedPivotCfg.rowDimCols ?? []);
+          if (rows.length === 0) return;
+          const firstToken =
+            typeof rows[0] === 'number' ? `src_field_${rows[0]}` : String(rows[0]);
+          const nextPivotCfg: ISheetPivotConfig = {
+            ...linkedPivotCfg,
+            proOptions: {
+              ...(linkedPivotCfg.proOptions ?? {}),
+              hierarchyCollapse: collapsed
+                ? {
+                    collapsedFields: { [firstToken]: true },
+                    collapsedItems: {},
+                    ...(rows.length > 1 ? { categoryLevelFieldId: firstToken } : {}),
+                  }
+                : {
+                    collapsedFields: {},
+                    collapsedItems: {},
+                  },
+            },
+          };
+          const prevMeta = templateService.getTemplateMetadata(unitId);
+          const nextPivots = [...(prevMeta.pivots ?? [])];
+          const pIdx = nextPivots.findIndex(
+            (p) => p.id === nextPivotCfg.id || p.targetSheetId === nextPivotCfg.id
+          );
+          if (pIdx >= 0) nextPivots[pIdx] = nextPivotCfg;
+          else nextPivots.push(nextPivotCfg);
+          templateService.setTemplateMetadata(unitId, {
+            ...prevMeta,
+            pivots: nextPivots,
+          });
+          const resolvedData = computeOverlayPivotResolvedData(workbook, sheetId, nextPivotCfg);
+          const siblingCharts = templateService.getCharts(unitId).filter((c) => {
+            const cSpec = (c.proSpec as Record<string, any> | undefined) ?? {};
+            return (
+              c.id === ch.id ||
+              (nextPivotCfg.id &&
+                (c.pivotId === nextPivotCfg.id || cSpec.pivotTableId === nextPivotCfg.id))
+            );
+          });
+          for (const targetCh of siblingCharts) {
             templateService.addOrUpdateChart(unitId, {
-              ...ch,
-              left: nextVisL + overlayState.scrollX,
-              top: nextVisT + overlayState.scrollY,
+              ...targetCh,
+              proSpec: {
+                ...((targetCh.proSpec as Record<string, any> | undefined) ?? {}),
+                pivotResolvedData: resolvedData,
+              },
             });
-          }}
-          onRemove={() => templateService.removeChart(unitId, ch.id)}
-          onClearFilter={() =>
-            templateService.addOrUpdateChart(unitId, {
-              ...ch,
-              activeFilterCategory: undefined,
-            })
           }
-          onSelectSeriesItem={(item) => {
-            const nextFilter =
-              ch.activeFilterCategory === item.category ? undefined : item.category;
-            // Apply in-page filter linkage to sibling charts on the same sheet (or target chart)
-            const siblingCharts = charts.filter((other) => other.id !== ch.id);
-            if (siblingCharts.length > 0) {
-              for (const sib of siblingCharts) {
+        };
+        return (
+          <FloatingChartCard
+            key={ch.id}
+            chart={{
+              ...ch,
+              left: ch.left - overlayState.scrollX,
+              top: ch.top - overlayState.scrollY,
+            }}
+            data={resolveSheetChartData(sheetCfg, ch, overlayState.workbookSnapshot)}
+            pivotFieldBadges={pivotFieldBadges}
+            onExpandHierarchy={() => applyOverlayHierarchyCollapse(false)}
+            onCollapseHierarchy={() => applyOverlayHierarchyCollapse(true)}
+            customRenderer={ioAdapter.renderChart}
+            onMove={(nextVisL, nextVisT) => {
+              templateService.addOrUpdateChart(unitId, {
+                ...ch,
+                left: nextVisL + overlayState.scrollX,
+                top: nextVisT + overlayState.scrollY,
+              });
+            }}
+            onRemove={() => templateService.removeChart(unitId, ch.id)}
+            onClearFilter={() =>
+              templateService.addOrUpdateChart(unitId, {
+                ...ch,
+                activeFilterCategory: undefined,
+              })
+            }
+            onSelectSeriesItem={(item) => {
+              const nextFilter =
+                ch.activeFilterCategory === item.category ? undefined : item.category;
+              // Apply in-page filter linkage to sibling charts on the same sheet (or target chart)
+              const siblingCharts = charts.filter((other) => other.id !== ch.id);
+              if (siblingCharts.length > 0) {
+                for (const sib of siblingCharts) {
+                  templateService.addOrUpdateChart(unitId, {
+                    ...sib,
+                    activeFilterCategory: nextFilter,
+                  });
+                }
+              } else {
                 templateService.addOrUpdateChart(unitId, {
-                  ...sib,
+                  ...ch,
                   activeFilterCategory: nextFilter,
                 });
               }
-            } else {
-              templateService.addOrUpdateChart(unitId, {
-                ...ch,
-                activeFilterCategory: nextFilter,
-              });
-            }
 
-            ioService.triggerDrillDown({
-              unitId,
-              sheetId,
-              row: item.index,
-              col: 0,
-              cellRef: ch.categoryRange,
-              cellValue: item.category,
-              config: ch.drillDown ?? {
-                mode: 'chart',
-                target: ch.id,
-                paramName: 'category',
-              },
-              rowValues: {
-                category: item.category,
-                seriesName: item.seriesName,
-                value: item.value,
-              },
-            });
-            setDrillToast(
-              nextFilter
-                ? `图表联动筛选：${item.category}（${item.seriesName}: ${item.value}）`
-                : `已取消图表筛选`
-            );
-            setTimeout(() => setDrillToast(null), 2600);
-          }}
-        />
-      ))}
+              ioService.triggerDrillDown({
+                unitId,
+                sheetId,
+                row: item.index,
+                col: 0,
+                cellRef: ch.categoryRange,
+                cellValue: item.category,
+                config: ch.drillDown ?? {
+                  mode: 'chart',
+                  target: ch.id,
+                  paramName: 'category',
+                },
+                rowValues: {
+                  category: item.category,
+                  seriesName: item.seriesName,
+                  value: item.value,
+                },
+              });
+              setDrillToast(
+                nextFilter
+                  ? `图表联动筛选：${item.category}（${item.seriesName}: ${item.value}）`
+                  : `已取消图表筛选`
+              );
+              setTimeout(() => setDrillToast(null), 2600);
+            }}
+          />
+        );
+      })}
 
       {/* Compact Row & Column Outline Gutter Bar (Level Quick-Jump Buttons + Span Brackets + +/- Badges) */}
       {(overlayState.maxRowOutlineLevel > 0 || overlayState.maxColOutlineLevel > 0) && (

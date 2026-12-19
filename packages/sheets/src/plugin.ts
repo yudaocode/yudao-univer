@@ -109,6 +109,7 @@ import type {
   ISheetTimelineConfig,
 } from './types/sheet-report';
 import {
+  YUDAO_SHEETS_DRAWING_COMMENTS,
   YUDAO_SHEETS_FILTER_VIEWS,
   YUDAO_SHEETS_NAMED_FUNCTIONS,
   YUDAO_SHEETS_SCENARIOS,
@@ -767,6 +768,35 @@ export class UniverSheetsExtPlugin extends Plugin {
               ...prevMeta,
               filterViews: model,
               activeFilterViewBySheet: activeMap,
+            });
+          },
+          onUnLoad: () => {},
+        })
+      );
+
+      this.disposeWithMe(
+        resourceManager.registerPluginResource({
+          pluginName: YUDAO_SHEETS_DRAWING_COMMENTS as any,
+          businesses: [UniverInstanceType.UNIVER_SHEET],
+          toJson: (unitId: string) =>
+            JSON.stringify(templateService.getTemplateMetadata(unitId).drawingComments ?? {}),
+          parseJson: (json: string) => {
+            try {
+              const parsed = JSON.parse(json);
+              return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+            } catch {
+              return {};
+            }
+          },
+          onLoad: (unitId: string, model: Record<string, Array<Record<string, any>>>) => {
+            if (!model || typeof model !== 'object' || Object.keys(model).length === 0) return;
+            const prevMeta = templateService.getTemplateMetadata(unitId);
+            templateService.setTemplateMetadata(unitId, {
+              ...prevMeta,
+              drawingComments: {
+                ...(prevMeta.drawingComments ?? {}),
+                ...model,
+              },
             });
           },
           onUnLoad: () => {},

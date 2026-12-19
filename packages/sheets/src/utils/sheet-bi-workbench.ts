@@ -590,11 +590,42 @@ export function computeWorksheetVisibilityMaps(input: ISheetVisibilityComputeInp
  * Evaluates display text for a formula-backed `ISheetFloatingShape`.
  * When `shape.formula` is set (e.g. `'=F10'` or `'=SUM(F6:F9)'`), evaluates live against `sheet`.
  */
+function formatShapeNumericPattern(val: unknown, pattern: string | undefined): string {
+  if (val == null || val === '') return '';
+  if (!pattern || !pattern.trim()) return String(val);
+  const num = typeof val === 'number' ? val : Number(val);
+  if (typeof val === 'string' && val.trim() === '') return '';
+  if (!Number.isFinite(num)) return String(val);
+
+  const pat = pattern.trim();
+  const isPercent = pat.includes('%');
+  const scaled = isPercent ? num * 100 : num;
+  const decMatch = pat.match(/\.(0+|#+)/);
+  const decimals = decMatch ? (decMatch[1].match(/0/g)?.length ?? decMatch[1].length) : 0;
+  const useGrouping = pat.includes(',');
+  const absFixed = Math.abs(scaled).toFixed(decimals);
+  const [intPart, fracPart] = absFixed.split('.');
+  const formattedInt = useGrouping
+    ? intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ',')
+    : intPart;
+  const core = fracPart !== undefined ? `${formattedInt}.${fracPart}` : formattedInt;
+  const prefixMatch = pat.match(/^([^0#.,%-]+)/);
+  const prefix = prefixMatch ? prefixMatch[1].replace(/"/g, '') : '';
+  const sign = scaled < 0 ? '-' : '';
+  return `${sign}${prefix}${core}${isPercent ? '%' : ''}`;
+}
+
 export function resolveShapeDisplayText(
   sheet: Partial<IWorksheetData> | undefined,
   shape: ISheetFloatingShape
 ): string {
-  const rawFormula = shape.formula?.trim();
+  const fb = (
+    shape.shapeData as
+      | { formulaBinding?: { formula?: string; numberFormat?: { pattern?: string } } }
+      | undefined
+  )?.formulaBinding;
+  const rawFormula = (shape.formula ?? fb?.formula)?.trim();
+  const numPattern = fb?.numberFormat?.pattern;
   if (!rawFormula) {
     return shape.text ?? '';
   }
@@ -632,7 +663,7 @@ export function resolveShapeDisplayText(
       targetCell?.v !== undefined && targetCell?.v !== null && String(targetCell.v) !== ''
         ? targetCell.v
         : resolveSheetCellRawValue({ ...sheet, cellData: scratchCells }, directCoords.row, directCoords.col);
-    const textVal = resolvedVal == null ? '' : String(resolvedVal);
+    const textVal = formatShapeNumericPattern(resolvedVal, numPattern);
     if (shape.text && shape.text.includes('{value}')) {
       return shape.text.replace(/\{value\}/g, textVal);
     }
@@ -645,7 +676,7 @@ export function resolveShapeDisplayText(
   };
   evaluateBasicSheetFormulas(scratchCells, undefined, sheet.mergeData);
   const computed = scratchCells[probeRow]?.[0]?.v;
-  const outStr = computed == null ? '' : String(computed);
+  const outStr = formatShapeNumericPattern(computed, numPattern);
   if (shape.text && shape.text.includes('{value}')) {
     return shape.text.replace(/\{value\}/g, outStr);
   }

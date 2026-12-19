@@ -152,6 +152,7 @@ export interface IPivotSourceRangeInput {
 export interface IPivotAnchorCellInfo {
   unitId?: string;
   subUnitId?: string;
+  sheetName?: string;
   row: number;
   col: number;
 }
@@ -1278,11 +1279,11 @@ export interface IFWorksheetProMixin {
   getShapes(): Array<FSheetShape | FConnectorShape>;
 
   // Slicers & Timelines (8)
-  newSlicer(fieldId: string): FSheetSlicerBuilder;
+  newSlicer(fieldId?: string): FSheetSlicerBuilder;
   insertSlicer(info: ISheetSlicerInfo | Partial<ISheetSlicerInfo>): Promise<FSheetSlicer>;
   getSlicer(viewId: string): FSheetSlicer | null;
   getSlicers(): FSheetSlicer[];
-  newTimeline(fieldId: string): FSheetTimelineBuilder;
+  newTimeline(fieldId?: string): FSheetTimelineBuilder;
   insertTimeline(info: ISheetTimelineInfo | Partial<ISheetTimelineInfo>): Promise<FSheetTimeline>;
   getTimeline(viewId: string): FSheetTimeline | null;
   getTimelines(): FSheetTimeline[];
@@ -1338,7 +1339,11 @@ export class FWorksheetProMixin extends FWorksheet implements IFWorksheetProMixi
   override newChart(
     type: ChartTypeString | SheetFloatingChartType | string = ChartTypeString.Column
   ): FChartBuilderBase & Record<string, any> {
-    return createTypedChartBuilder(String(type), this._getProHost(), this.getSheetId());
+    return createTypedChartBuilder(
+      String(type || ChartTypeString.Column),
+      this._getProHost(),
+      this.getSheetId()
+    );
   }
 
   override async insertChart(
@@ -1580,7 +1585,11 @@ export class FWorksheetProMixin extends FWorksheet implements IFWorksheetProMixi
   override newPivotChart(
     type: ChartTypeString | SheetFloatingChartType | string = ChartTypeString.Column
   ): FSheetPivotChartBuilder {
-    return new FSheetPivotChartBuilder(type, this._getProHost(), this.getSheetId());
+    return new FSheetPivotChartBuilder(
+      type || ChartTypeString.Column,
+      this._getProHost(),
+      this.getSheetId()
+    );
   }
 
   override async insertPivotChart(info: ISheetPivotChartInfo): Promise<FSheetPivotChart> {
@@ -1604,6 +1613,9 @@ export class FWorksheetProMixin extends FWorksheet implements IFWorksheetProMixi
       collectWorkbookChartsWithResourceFallback(host).find((c) => c.id === chartCfg.id) ??
       chartCfg;
     const facade = new FSheetPivotChart(host, saved, 'pro');
+    if (facade.getDataState() === 'ready') {
+      facade._syncVisualRangesFromReport();
+    }
     fireSheetsProEvent(this._injector, 'PivotChartAdded', {
       unitId: this._workbook.getUnitId(),
       subUnitId: sheetId,
@@ -1668,11 +1680,10 @@ export class FWorksheetProMixin extends FWorksheet implements IFWorksheetProMixi
 
   // --- Slicers & Timelines ---
 
-  override newSlicer(fieldId: string): FSheetSlicerBuilder {
-    if (!fieldId || !String(fieldId).trim()) {
-      throw new Error('fieldId is required for newSlicer.');
-    }
-    return new FSheetSlicerBuilder(this._getProHost(), String(fieldId), this.getSheetId());
+  override newSlicer(fieldId?: string): FSheetSlicerBuilder {
+    const normalized =
+      fieldId !== undefined && String(fieldId).trim() !== '' ? String(fieldId) : undefined;
+    return new FSheetSlicerBuilder(this._getProHost(), normalized, this.getSheetId());
   }
 
   override async insertSlicer(
@@ -1744,14 +1755,13 @@ export class FWorksheetProMixin extends FWorksheet implements IFWorksheetProMixi
       .map((cfg) => new FSheetSlicer(host, cfg, 'pro'));
   }
 
-  override newTimeline(fieldId: string): FSheetTimelineBuilder {
-    if (!fieldId || !String(fieldId).trim()) {
-      throw new Error('fieldId is required for newTimeline.');
-    }
-    if (/^col_/i.test(String(fieldId).trim())) {
+  override newTimeline(fieldId?: string): FSheetTimelineBuilder {
+    const normalized =
+      fieldId !== undefined && String(fieldId).trim() !== '' ? String(fieldId) : undefined;
+    if (normalized && /^col_/i.test(normalized.trim())) {
       throw new Error('Table columns cannot be used as Timeline sources.');
     }
-    return new FSheetTimelineBuilder(this._getProHost(), String(fieldId), this.getSheetId());
+    return new FSheetTimelineBuilder(this._getProHost(), normalized, this.getSheetId());
   }
 
   override async insertTimeline(

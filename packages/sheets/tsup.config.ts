@@ -7,6 +7,9 @@ const BASE_EXTERNALS = [
   '@univerjs/engine-formula/facade',
   '@univerjs/sheets',
   '@univerjs/sheets/facade',
+  '@univerjs/sheets-drawing',
+  '@univerjs/sheets-drawing/facade',
+  '@univerjs/thread-comment',
   'rxjs',
 ];
 const FACADE_EXTERNALS = [...BASE_EXTERNALS, '@yudaocode/univer-sheets'];
