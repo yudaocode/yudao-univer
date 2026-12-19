@@ -13,6 +13,7 @@ import {
   IBaseSelectionService,
   SetActiveBaseTableCommand,
   SetActiveBaseViewCommand,
+  SetBaseWorkspaceModeCommand,
 } from '@yudaocode/univer-bases';
 import {
   type BaseSelection,
@@ -195,6 +196,32 @@ export class FBaseUI extends FCoreBase {
       tableId: owningTableId,
       viewId,
     });
+  }
+
+  async activateDashboard(dashboardId: string): Promise<void> {
+    let model = this._getActiveBaseModel();
+    if (!model || !model.getDashboards().some((d) => d.id === dashboardId)) {
+      const units = this._instanceService.getAllUnitsForType<BaseUnitModel>(
+        UniverInstanceType.UNIVER_BASE
+      );
+      const owner = units.find((u) => u.getDashboards().some((d) => d.id === dashboardId));
+      if (owner) {
+        this._instanceService.setCurrentUnitForType(owner.getUnitId());
+        model = owner;
+      }
+    }
+    if (!model) return;
+    this._commandService.syncExecuteCommand(SetBaseWorkspaceModeCommand.id, {
+      unitId: model.getUnitId(),
+      mode: 'dashboard',
+      dashboardId,
+    });
+  }
+
+  getActiveDashboardId(): string | null {
+    const model = this._getActiveBaseModel();
+    if (!model) return null;
+    return model.getActiveDashboard()?.id ?? null;
   }
 
   openLeftSidebar(): void {

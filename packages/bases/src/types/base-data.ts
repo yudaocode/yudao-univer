@@ -552,8 +552,20 @@ export type BasePivotShowValuesAs =
   | 'percentOfColumnTotal';
 
 export type BasePivotDisplayMode = 'table' | 'chart' | 'chart-and-table';
+export type BasePivotViewDisplayMode = BasePivotDisplayMode;
 
 export type BasePivotChartType = 'column' | 'bar' | 'line' | 'pie' | 'doughnut' | 'funnel';
+
+export interface IBasePivotChartConfig {
+  type?: BasePivotChartType | string | number;
+  title?: string | { text?: string; visible?: boolean };
+  subtitle?: string | { text?: string; visible?: boolean };
+  legend?: Record<string, unknown>;
+  theme?: string;
+  palette?: string[];
+  appearance?: Record<string, unknown>;
+  [key: string]: unknown;
+}
 
 export interface IBasePivotValueSpec {
   fieldId?: string;
@@ -569,8 +581,8 @@ export interface IBasePivotViewConfig extends IBaseViewCommonConfig {
   displayMode: BasePivotDisplayMode;
   chartType?: BasePivotChartType;
   showGrandTotals?: boolean;
-  chart?: Record<string, unknown>;
-  pivot?: Record<string, unknown>;
+  chart?: IBasePivotChartConfig;
+  pivot?: Partial<IBasePivotViewConfig> | Record<string, unknown>;
 }
 
 export interface IBaseFilterRule {
@@ -875,6 +887,8 @@ export interface IBaseView<TConfig extends ViewSpecificConfig = ViewSpecificConf
 export type IViewSnapshot<TConfig extends ViewSpecificConfig = ViewSpecificConfig> =
   IBaseView<TConfig>;
 
+export type IBasePivotViewSnapshot = IBaseView<IBasePivotViewConfig>;
+
 export interface IBaseRecordCommentReply {
   id: string;
   author: string;
@@ -932,6 +946,26 @@ export interface IBaseTable {
 
 export type ITableSnapshot = IBaseTable;
 
+export const BaseDashboardWidgetType = {
+  PivotChart: 'pivotChart',
+  TableFilter: 'tableFilter',
+  Text: 'text',
+  Image: 'image',
+  FormulaShape: 'formulaShape',
+  KPI: 'kpi',
+  Bar: 'bar',
+  Line: 'line',
+  Pie: 'pie',
+  Doughnut: 'doughnut',
+  Funnel: 'funnel',
+  Scatter: 'scatter',
+} as const;
+
+export type BaseDashboardWidgetType =
+  (typeof BaseDashboardWidgetType)[keyof typeof BaseDashboardWidgetType];
+
+export type BaseDashboardImageDisplayMode = 'contain' | 'cover';
+
 export type BaseDashboardChartType =
   | 'kpi'
   | 'bar'
@@ -955,11 +989,16 @@ export interface IBaseDashboardWidgetLayout {
   rowSpan: number;
 }
 
+export type IBaseDashboardLayout = IBaseDashboardWidgetLayout;
+
 export interface IBaseDashboardWidgetAppearance {
   backgroundColor?: string;
   textColor?: string;
   alignment?: 'left' | 'center' | 'right';
 }
+
+export type IBaseDashboardTextAppearance = IBaseDashboardWidgetAppearance;
+export type IBaseDashboardFormulaShapeAppearance = IBaseDashboardWidgetAppearance;
 
 export interface IBaseFormulaShapeData {
   formula?: string;
@@ -980,8 +1019,10 @@ export interface IBaseDashboardWidget {
   widthSpan?: 1 | 2;
   layout?: IBaseDashboardWidgetLayout;
   subtitle?: string;
+  description?: string;
   // Pivot chart widget options
   pivotConfig?: Partial<IBasePivotViewConfig>;
+  chart?: IBasePivotChartConfig;
   presentation?: Record<string, unknown>;
   // Interactive global dashboard tableFilter options
   filter?: IFilterConfig | null;

@@ -4,12 +4,16 @@ import './f-univer';
 
 export {
   FBase,
+  FBase as FBaseDatabase,
+  FBase as FBaseUnit,
   type ICreateBaseSharedViewOptions,
   type IDuplicateBaseTableOptions,
   type IInsertBaseTableOptions,
   type IOpenBaseSharedViewResult,
 } from './f-base';
 export {
+  type BasePivotFieldAreaInput,
+  createBaseDashboardFacade,
   FBaseDashboard,
   FBaseField,
   FBaseObjectPermission,
@@ -29,11 +33,15 @@ export {
   type IAddBaseDashboardTableFilterOptions,
   type IAddBaseDashboardTextOptions,
   type IAddBaseTableFieldOptions,
+  type IBaseDashboardWidgetCreateOptions,
   type IBaseObjectPermissionBatchItem,
+  type IBasePivotViewCreateConfig,
   type IBaseTableSearchMatch,
   type IBaseTableSearchRequest,
   type IBaseTableSearchResult,
   type IBaseViewProjection,
+  type ICreateBaseDashboardOptions,
+  type ICreateBasePivotViewOptions,
   type IDetachedBasePivotTableBuilder,
   type IFacadeCommentNode,
   type IFacadeRecordThreadComment,

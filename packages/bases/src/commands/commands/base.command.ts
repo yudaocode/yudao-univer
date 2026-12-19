@@ -548,6 +548,9 @@ export const AddBaseTableCommand: ICommand<IAddBaseTableCommandParams> = {
         ? params.tableSnapshot.primaryFieldId
         : defaultFields.find((f) => f.isPrimary)?.id ?? defaultFields[0].id;
     fieldsMap[primaryFieldId].isPrimary = true;
+    if (params?.primaryFieldName?.trim()) {
+      fieldsMap[primaryFieldId].name = params.primaryFieldName.trim();
+    }
 
     const displayName = params?.name?.trim() || params?.tableSnapshot?.name?.trim() || `数据表 ${after.tableOrder.length + 1}`;
     const usedFormulaNames = new Set<string>(

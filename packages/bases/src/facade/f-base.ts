@@ -92,6 +92,9 @@ import {
   FBasePermission,
   FBasePivotView,
   FBaseTable,
+  type IBasePivotViewCreateConfig,
+  type ICreateBaseDashboardOptions,
+  type ICreateBasePivotViewOptions,
   registerBaseFacadeResolver,
 } from './f-base-entities';
 
@@ -108,12 +111,15 @@ export interface IOpenBaseSharedViewResult extends IBaseSharedViewAccessResult {
 }
 
 export interface IInsertBaseTableOptions {
+  name?: string;
   index?: number;
   primaryFieldName?: string;
   table?: Partial<Omit<ITableSnapshot, 'name'>>;
 }
 
 export interface IDuplicateBaseTableOptions {
+  name?: string;
+  index?: number;
   includeRecords?: boolean;
   regenerateViewIds?: boolean;
 }
@@ -254,10 +260,18 @@ export class FBase extends FCoreBase {
     return this.getTables();
   }
 
-  insertTable(displayName: string, options?: IInsertBaseTableOptions): FBaseTable {
+  insertTable(displayName: string, options?: IInsertBaseTableOptions): FBaseTable;
+  insertTable(options: IInsertBaseTableOptions & { name: string }): FBaseTable;
+  insertTable(
+    displayNameOrOptions: string | (IInsertBaseTableOptions & { name: string }),
+    maybeOptions?: IInsertBaseTableOptions
+  ): FBaseTable {
     if (this.isSharedReadOnly()) {
       throw new Error('[UniverBases] Cannot insert table into a read-only shared Base.');
     }
+    const isString = typeof displayNameOrOptions === 'string';
+    const displayName = isString ? displayNameOrOptions : displayNameOrOptions.name;
+    const options = isString ? maybeOptions : displayNameOrOptions;
     const existingNames = this._baseModel.getTables().map((t) => t.name);
     assertValidBaseTableName(displayName, existingNames);
 
@@ -297,7 +311,10 @@ export class FBase extends FCoreBase {
     }
 
     const cloned = Tools.deepClone(src);
-    const nextName = this._baseModel.uniqueTableName(`${src.name} Copy`);
+    const nextName =
+      options?.name && options.name.trim()
+        ? options.name.trim()
+        : this._baseModel.uniqueTableName(`${src.name} Copy`);
     const nextId = `tbl_${generateRandomId(6)}`;
     cloned.id = nextId;
     cloned.name = nextName;
@@ -348,7 +365,7 @@ export class FBase extends FCoreBase {
 
     const srcIdx = this._baseModel.getSnapshot().tableOrder.indexOf(srcId);
     return this.insertTable(nextName, {
-      index: srcIdx >= 0 ? srcIdx + 1 : undefined,
+      index: options?.index !== undefined ? options.index : srcIdx >= 0 ? srcIdx + 1 : undefined,
       table: cloned,
     });
   }
@@ -371,66 +388,165 @@ export class FBase extends FCoreBase {
     return new FBaseDashboard(this._baseModel, this._commandService, active.id);
   }
 
+  createDashboard(name: string, options?: ICreateBaseDashboardOptions): FBaseDashboard;
+  createDashboard(options?: ICreateBaseDashboardOptions): FBaseDashboard;
   createDashboard(
-    name: string,
-    options?: { id?: string; dashboardId?: string; index?: number; makeActive?: boolean }
+    nameOrOptions?: string | ICreateBaseDashboardOptions,
+    maybeOptions?: ICreateBaseDashboardOptions
   ): FBaseDashboard {
+    const isString = typeof nameOrOptions === 'string';
+    const options: ICreateBaseDashboardOptions | undefined = isString
+      ? maybeOptions
+      : nameOrOptions && typeof nameOrOptions === 'object'
+        ? nameOrOptions
+        : maybeOptions;
+    const rawName = isString
+      ? nameOrOptions
+      : typeof options?.name === 'string'
+        ? options.name
+        : '';
+    const trimmedName =
+      rawName.trim() || `Dashboard ${this._baseModel.getDashboards().length + 1}`;
+
     let createdId = '';
     const requestedId = options?.id ?? options?.dashboardId;
     const ok = this._commandService.syncExecuteCommand(CreateBaseDashboardCommand.id, {
       unitId: this.getId(),
       dashboardId: requestedId,
       index: options?.index,
-      name: name.trim() || '新建仪表盘',
+      name: trimmedName,
       makeActive: options?.makeActive !== false,
       onCreated: (did: string) => {
         createdId = did;
       },
     });
     if (!ok || !createdId) {
-      throw new Error(`[UniverBases] Failed to create dashboard "${name}".`);
+      throw new Error(`[UniverBases] Failed to create dashboard "${trimmedName}".`);
     }
     return new FBaseDashboard(this._baseModel, this._commandService, createdId);
+  }
+
+  insertDashboard(name: string, options?: ICreateBaseDashboardOptions): FBaseDashboard;
+  insertDashboard(options?: ICreateBaseDashboardOptions): FBaseDashboard;
+  insertDashboard(
+    nameOrOptions?: string | ICreateBaseDashboardOptions,
+    maybeOptions?: ICreateBaseDashboardOptions
+  ): FBaseDashboard {
+    if (typeof nameOrOptions === 'string') {
+      return this.createDashboard(nameOrOptions, maybeOptions);
+    }
+    return this.createDashboard(nameOrOptions);
   }
 
   createPivotView(
     name: string,
     tableId: string,
-    options?: {
-      id?: string;
-      viewId?: string;
-      index?: number;
-      makeActive?: boolean;
-      config?: Partial<IBasePivotViewConfig>;
-      view?: Partial<IBaseView>;
+    options?: ICreateBasePivotViewOptions
+  ): FBasePivotView;
+  createPivotView(options: ICreateBasePivotViewOptions): FBasePivotView;
+  createPivotView(
+    name: string,
+    configOrOptions: (IBasePivotViewCreateConfig | ICreateBasePivotViewOptions) & {
+      tableId?: string;
     }
+  ): FBasePivotView;
+  createPivotView(
+    nameOrOptions: string | ICreateBasePivotViewOptions,
+    tableIdOrConfig?:
+      | string
+      | ((IBasePivotViewCreateConfig | ICreateBasePivotViewOptions) & { tableId?: string }),
+    maybeOptions?: ICreateBasePivotViewOptions
   ): FBasePivotView {
-    const tbl = this.getTableById(tableId);
+    let viewName = 'Pivot View';
+    let resolvedTableId = '';
+    let resolvedOptions: ICreateBasePivotViewOptions = {};
+
+    if (typeof nameOrOptions === 'string') {
+      viewName = nameOrOptions.trim() || 'Pivot View';
+      if (typeof tableIdOrConfig === 'string') {
+        resolvedTableId = tableIdOrConfig;
+        resolvedOptions = maybeOptions ?? {};
+      } else if (tableIdOrConfig && typeof tableIdOrConfig === 'object') {
+        const hasEnvelope =
+          'config' in tableIdOrConfig ||
+          'viewId' in tableIdOrConfig ||
+          'index' in tableIdOrConfig ||
+          'makeActive' in tableIdOrConfig ||
+          'view' in tableIdOrConfig;
+        if (hasEnvelope) {
+          const env = tableIdOrConfig as ICreateBasePivotViewOptions;
+          resolvedOptions = env;
+          resolvedTableId =
+            env.tableId ??
+            env.config?.tableId ??
+            this._baseModel.getActiveTableId() ??
+            this._baseModel.getSnapshot().tableOrder[0] ??
+            '';
+        } else {
+          const cfg = tableIdOrConfig as IBasePivotViewCreateConfig;
+          resolvedOptions = { config: cfg };
+          resolvedTableId =
+            cfg.tableId ??
+            this._baseModel.getActiveTableId() ??
+            this._baseModel.getSnapshot().tableOrder[0] ??
+            '';
+        }
+      } else {
+        resolvedTableId =
+          this._baseModel.getActiveTableId() ??
+          this._baseModel.getSnapshot().tableOrder[0] ??
+          '';
+      }
+    } else if (nameOrOptions && typeof nameOrOptions === 'object') {
+      resolvedOptions = nameOrOptions;
+      viewName =
+        typeof nameOrOptions.name === 'string' && nameOrOptions.name.trim()
+          ? nameOrOptions.name.trim()
+          : 'Pivot View';
+      resolvedTableId =
+        nameOrOptions.tableId ??
+        nameOrOptions.config?.tableId ??
+        this._baseModel.getActiveTableId() ??
+        this._baseModel.getSnapshot().tableOrder[0] ??
+        '';
+    }
+
+    const tbl = this.getTableById(resolvedTableId);
     if (!tbl) {
-      throw new Error(`[UniverBases] Table "${tableId}" does not exist.`);
+      throw new Error(`[UniverBases] Table "${resolvedTableId}" does not exist.`);
     }
-    const created = tbl.createView(name, 'pivot', {
-      id: options?.id ?? options?.viewId,
-      index: options?.index,
-      makeActive: options?.makeActive ?? false,
-      view: {
-        ...(options?.view ?? {}),
-        ...(options?.config
-          ? {
-              pivotConfig: options.config as IBasePivotViewConfig,
-              config: options.config as IBasePivotViewConfig,
-            }
-          : {}),
-      },
+    return tbl.createPivotView(viewName, {
+      ...resolvedOptions,
+      makeActive: resolvedOptions.makeActive ?? false,
     });
-    if (created instanceof FBasePivotView) {
-      return created;
+  }
+
+  insertPivotView(
+    name: string,
+    tableId: string,
+    options?: ICreateBasePivotViewOptions
+  ): FBasePivotView;
+  insertPivotView(options: ICreateBasePivotViewOptions): FBasePivotView;
+  insertPivotView(
+    name: string,
+    configOrOptions: (IBasePivotViewCreateConfig | ICreateBasePivotViewOptions) & {
+      tableId?: string;
     }
-    const asPivot = created.asPivotView();
-    if (!asPivot) {
-      throw new Error(`[UniverBases] Failed to create Pivot View "${name}".`);
+  ): FBasePivotView;
+  insertPivotView(
+    nameOrOptions: string | ICreateBasePivotViewOptions,
+    tableIdOrConfig?:
+      | string
+      | ((IBasePivotViewCreateConfig | ICreateBasePivotViewOptions) & { tableId?: string }),
+    maybeOptions?: ICreateBasePivotViewOptions
+  ): FBasePivotView {
+    if (typeof nameOrOptions === 'string') {
+      if (typeof tableIdOrConfig === 'string') {
+        return this.createPivotView(nameOrOptions, tableIdOrConfig, maybeOptions);
+      }
+      return this.createPivotView(nameOrOptions, tableIdOrConfig ?? {});
     }
-    return asPivot;
+    return this.createPivotView(nameOrOptions);
   }
 
   getPivotView(tableId: string, viewId: string): FBasePivotView | null {

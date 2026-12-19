@@ -4,6 +4,7 @@ import type {
   BasePivotDisplayMode,
   BasePivotShowValuesAs,
   IBaseField,
+  IBasePivotChartConfig,
   IBasePivotValueSpec,
   IBasePivotViewConfig,
   IBaseTable,
@@ -72,6 +73,12 @@ export interface IBasePivotSubtotalNode {
   children: IBasePivotSubtotalNode[];
 }
 
+export interface IBasePivotViewDataView {
+  dataView: number[][];
+  rowHeaders: IBasePivotDimensionHeader[];
+  columnHeaders: IBasePivotDimensionHeader[];
+}
+
 export interface IBasePivotComputedResult {
   tableId: string;
   viewId: string;
@@ -90,7 +97,10 @@ export interface IBasePivotComputedResult {
   grandTotal: IBasePivotMatrixCell;
   totalRecordCount: number;
   chartSvg: string;
+  view: IBasePivotViewDataView;
 }
+
+export type IBasePivotCalculationResult = IBasePivotComputedResult;
 
 function escapeXml(str: string): string {
   return str
@@ -144,7 +154,26 @@ export function buildDefaultPivotConfig(table: IBaseTable): IBasePivotViewConfig
     displayMode: 'chart-and-table',
     chartType: 'column',
     showGrandTotals: true,
+    chart: { type: 'column' },
   };
+}
+
+function coercePivotChartType(
+  raw: unknown,
+  fallback: BasePivotChartType = 'column'
+): BasePivotChartType {
+  if (
+    raw === 'column' ||
+    raw === 'bar' ||
+    raw === 'line' ||
+    raw === 'pie' ||
+    raw === 'doughnut' ||
+    raw === 'funnel'
+  ) {
+    return raw;
+  }
+  if (raw === 'donut') return 'doughnut';
+  return fallback;
 }
 
 export function normalizeBasePivotConfig(
@@ -154,17 +183,46 @@ export function normalizeBasePivotConfig(
   const defaults = buildDefaultPivotConfig(table);
   if (!partial) return defaults;
 
-  const rowFieldIds = Array.isArray(partial.rowFieldIds)
-    ? partial.rowFieldIds.filter((id) => Boolean(table.fields[id]))
-    : defaults.rowFieldIds;
-  const columnFieldIds = Array.isArray(partial.columnFieldIds)
-    ? partial.columnFieldIds.filter((id) => Boolean(table.fields[id]))
-    : defaults.columnFieldIds;
+  const nestedPivot =
+    partial.pivot && typeof partial.pivot === 'object'
+      ? (partial.pivot as Partial<IBasePivotViewConfig> & {
+          fields?: { rows?: string[]; columns?: string[]; values?: IBasePivotValueSpec[] };
+        })
+      : undefined;
 
-  const rawSpecs =
+  const candidateRows = Array.isArray(partial.rowFieldIds)
+    ? partial.rowFieldIds
+    : Array.isArray(nestedPivot?.rowFieldIds)
+      ? nestedPivot.rowFieldIds
+      : Array.isArray(nestedPivot?.fields?.rows)
+        ? nestedPivot.fields.rows
+        : undefined;
+
+  const candidateCols = Array.isArray(partial.columnFieldIds)
+    ? partial.columnFieldIds
+    : Array.isArray(nestedPivot?.columnFieldIds)
+      ? nestedPivot.columnFieldIds
+      : Array.isArray(nestedPivot?.fields?.columns)
+        ? nestedPivot.fields.columns
+        : undefined;
+
+  const candidateSpecs =
     Array.isArray(partial.valueSpecs) && partial.valueSpecs.length > 0
       ? partial.valueSpecs
-      : defaults.valueSpecs;
+      : Array.isArray(nestedPivot?.valueSpecs) && nestedPivot.valueSpecs.length > 0
+        ? nestedPivot.valueSpecs
+        : Array.isArray(nestedPivot?.fields?.values) && nestedPivot.fields.values.length > 0
+          ? nestedPivot.fields.values
+          : undefined;
+
+  const rowFieldIds = candidateRows
+    ? candidateRows.filter((id) => Boolean(table.fields[id]))
+    : defaults.rowFieldIds;
+  const columnFieldIds = candidateCols
+    ? candidateCols.filter((id) => Boolean(table.fields[id]))
+    : defaults.columnFieldIds;
+
+  const rawSpecs = candidateSpecs ?? defaults.valueSpecs;
 
   const valueSpecs: IBasePivotValueSpec[] = rawSpecs.map((spec) => {
     const field = spec.fieldId ? table.fields[spec.fieldId] : undefined;
@@ -188,15 +246,25 @@ export function normalizeBasePivotConfig(
     };
   });
 
+  const rawMode = partial.displayMode ?? nestedPivot?.displayMode;
   const displayMode: BasePivotDisplayMode =
-    partial.displayMode === 'table' ||
-    partial.displayMode === 'chart' ||
-    partial.displayMode === 'chart-and-table'
-      ? partial.displayMode
+    rawMode === 'table' || rawMode === 'chart' || rawMode === 'chart-and-table'
+      ? rawMode
       : defaults.displayMode;
 
-  const chartType: BasePivotChartType =
-    partial.chartType ?? defaults.chartType ?? 'column';
+  const chartType: BasePivotChartType = coercePivotChartType(
+    partial.chartType ?? partial.chart?.type ?? nestedPivot?.chartType,
+    defaults.chartType ?? 'column'
+  );
+
+  const chart: IBasePivotChartConfig = {
+    type: chartType,
+    ...(nestedPivot?.chart && typeof nestedPivot.chart === 'object' ? nestedPivot.chart : {}),
+    ...(partial.chart && typeof partial.chart === 'object' ? partial.chart : {}),
+  };
+  if (partial.chartType && (!partial.chart || partial.chart.type === undefined)) {
+    chart.type = chartType;
+  }
 
   return {
     rowFieldIds,
@@ -204,7 +272,9 @@ export function normalizeBasePivotConfig(
     valueSpecs,
     displayMode,
     chartType,
-    showGrandTotals: partial.showGrandTotals ?? true,
+    showGrandTotals: partial.showGrandTotals ?? nestedPivot?.showGrandTotals ?? true,
+    chart,
+    ...(partial.pivot ? { pivot: partial.pivot } : {}),
   };
 }
 
@@ -1013,6 +1083,11 @@ export function computeBasePivotView(
     grandTotal,
     totalRecordCount: query.filteredRecordCount,
     chartSvg: '',
+    view: {
+      dataView: matrix.map((row) => row.map((cell) => cell.primaryValue)),
+      rowHeaders,
+      columnHeaders,
+    },
   };
 
   partialResult.chartSvg = renderBasePivotChartSvg(partialResult, config.chartType);

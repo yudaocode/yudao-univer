@@ -43,6 +43,7 @@ import {
   type IBaseAttachment,
   type IBaseConditionalColorRule,
   type IBaseDashboard,
+  type IBaseDashboardSnapshot,
   type IBaseDashboardWidget,
   type IBaseDashboardWidgetAppearance,
   type IBaseDashboardWidgetLayout,
@@ -57,9 +58,11 @@ import {
   type IBaseGroupNode,
   type IBaseGroupRule,
   type IBasePermissionsState,
+  type IBasePivotChartConfig,
   type IBasePivotComputedResult,
   type IBasePivotValueSpec,
   type IBasePivotViewConfig,
+  type IBasePivotViewSnapshot,
   type IBaseRecord,
   type IBaseRecordComment,
   type IBaseRowAccessRule,
@@ -194,15 +197,28 @@ export interface IBaseViewProjection {
   filteredRecordCount: number;
 }
 
+export type BasePivotFieldAreaInput =
+  | 'row'
+  | 'column'
+  | 'value'
+  | 'filter'
+  | 'page'
+  | 'Row'
+  | 'Column'
+  | 'Value'
+  | 'Filter'
+  | 'Page'
+  | number;
+
 export interface IDetachedBasePivotTableBuilder {
   addField(
     sourceId: string,
-    dimension: 'row' | 'column' | 'value',
+    dimension: BasePivotFieldAreaInput,
     options?: { aggregation?: BasePivotAggregation; label?: string }
   ): IDetachedBasePivotTableBuilder;
   addFieldWithSourceId(
     sourceId: string,
-    dimension: 'row' | 'column' | 'value',
+    dimension: BasePivotFieldAreaInput,
     options?: { aggregation?: BasePivotAggregation; label?: string }
   ): IDetachedBasePivotTableBuilder;
   setChartType(chartType: BasePivotChartType): IDetachedBasePivotTableBuilder;
@@ -210,49 +226,76 @@ export interface IDetachedBasePivotTableBuilder {
   toJSON(): IBasePivotViewConfig;
 }
 
-export interface IAddBaseDashboardFormulaShapeOptions {
+export interface ICreateBaseDashboardOptions {
   id?: string;
-  title?: string;
-  shapeType?: string;
-  shapeData: IBaseFormulaShapeData;
-  appearance?: IBaseDashboardWidgetAppearance;
-  layout?: IBaseDashboardWidgetLayout;
+  dashboardId?: string;
+  name?: string;
+  index?: number;
+  makeActive?: boolean;
 }
 
-export interface IAddBaseDashboardImageOptions {
+export interface IBasePivotViewCreateConfig extends Partial<IBasePivotViewConfig> {
+  tableId?: string;
+  pivot?: Partial<IBasePivotViewConfig> | Record<string, unknown>;
+  chart?: IBasePivotChartConfig;
+  displayMode?: BasePivotDisplayMode;
+}
+
+export interface ICreateBasePivotViewOptions {
   id?: string;
+  viewId?: string;
+  name?: string;
+  tableId?: string;
+  index?: number;
+  makeActive?: boolean;
+  config?: IBasePivotViewCreateConfig;
+  view?: Partial<IBaseView>;
+}
+
+export interface IBaseDashboardWidgetCreateOptions {
+  id?: string;
+  layout?: IBaseDashboardWidgetLayout;
+  index?: number;
   title?: string;
-  source: string;
+}
+
+export interface IAddBaseDashboardFormulaShapeOptions extends IBaseDashboardWidgetCreateOptions {
+  shapeType?: string | number;
+  shapeData?: IBaseFormulaShapeData;
+  formula?: string;
+  description?: string;
+  appearance?: IBaseDashboardWidgetAppearance;
+}
+
+export interface IAddBaseDashboardImageOptions extends IBaseDashboardWidgetCreateOptions {
+  source?: string;
+  url?: string;
+  imageUrl?: string;
   sourceType?: string | number;
   alt?: string;
   displayMode?: 'contain' | 'cover';
   appearance?: IBaseDashboardWidgetAppearance;
-  layout?: IBaseDashboardWidgetLayout;
 }
 
-export interface IAddBaseDashboardPivotChartOptions {
-  id?: string;
-  title?: string;
+export interface IAddBaseDashboardPivotChartOptions extends IBaseDashboardWidgetCreateOptions {
   chartType?: BasePivotChartType;
+  chart?: IBasePivotChartConfig;
   appearance?: IBaseDashboardWidgetAppearance;
-  layout?: IBaseDashboardWidgetLayout;
 }
 
-export interface IAddBaseDashboardTableFilterOptions {
-  id?: string;
-  title?: string;
-  filter?: IFilterConfig;
+export interface IAddBaseDashboardTableFilterOptions extends IBaseDashboardWidgetCreateOptions {
+  filter?: IFilterConfig | null;
+  fieldId?: string;
+  filterFieldId?: string;
+  selectedFilterValue?: string;
   appearance?: IBaseDashboardWidgetAppearance;
-  layout?: IBaseDashboardWidgetLayout;
 }
 
-export interface IAddBaseDashboardTextOptions {
-  id?: string;
-  title?: string;
+export interface IAddBaseDashboardTextOptions extends IBaseDashboardWidgetCreateOptions {
   document?: IDocumentData;
+  text?: string;
   markdownContent?: string;
   appearance?: IBaseDashboardWidgetAppearance;
-  layout?: IBaseDashboardWidgetLayout;
 }
 
 function buildTextDocData(text: string): IDocumentData {
@@ -2010,9 +2053,63 @@ export class FBaseTableView extends FCoreBase {
 export const FBaseView = FBaseTableView;
 export type FBaseView = FBaseTableView;
 
+function attachNonEnumerablePromiseMethods<T extends object>(plain: T): T & Promise<T> {
+  const hybrid = Object.assign({}, plain) as T & Promise<T>;
+  let cachedPromise: Promise<T> | null = null;
+  const getPromise = () => {
+    if (!cachedPromise) {
+      cachedPromise = Promise.resolve(plain);
+    }
+    return cachedPromise;
+  };
+  Object.defineProperties(hybrid, {
+    then: {
+      value: <TResult1 = T, TResult2 = never>(
+        onfulfilled?: ((value: T) => TResult1 | PromiseLike<TResult1>) | null,
+        onrejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null
+      ) => getPromise().then(onfulfilled, onrejected),
+      enumerable: false,
+      configurable: true,
+    },
+    catch: {
+      value: <TResult = never>(
+        onrejected?: ((reason: unknown) => TResult | PromiseLike<TResult>) | null
+      ) => getPromise().catch(onrejected),
+      enumerable: false,
+      configurable: true,
+    },
+    finally: {
+      value: (onfinally?: (() => void) | null) => getPromise().finally(onfinally),
+      enumerable: false,
+      configurable: true,
+    },
+  });
+  return hybrid;
+}
+
+function normalizePivotAreaDimension(
+  dimension: BasePivotFieldAreaInput
+): 'row' | 'column' | 'value' | 'filter' {
+  if (typeof dimension === 'number') {
+    if (dimension === 1) return 'row';
+    if (dimension === 2) return 'column';
+    if (dimension === 3) return 'value';
+    return 'filter';
+  }
+  const lower = String(dimension).toLowerCase();
+  if (lower === 'row') return 'row';
+  if (lower === 'column' || lower === 'col') return 'column';
+  if (lower === 'filter' || lower === 'page') return 'filter';
+  return 'value';
+}
+
 export class FBasePivotView extends FBaseTableView {
   override getConfig<T = IBasePivotViewConfig>(): T {
     return this.getPivotConfig() as unknown as T;
+  }
+
+  setConfig(config: Partial<IBasePivotViewConfig>): boolean {
+    return this.updateConfig(config);
   }
 
   override updateConfig(patch: Partial<IBasePivotViewConfig> & Record<string, unknown>): boolean {
@@ -2030,6 +2127,7 @@ export class FBasePivotView extends FBaseTableView {
         displayMode: 'chart-and-table',
         chartType: 'column',
         showGrandTotals: true,
+        chart: { type: 'column' },
       };
     }
     return normalizeBasePivotConfig(
@@ -2039,11 +2137,30 @@ export class FBasePivotView extends FBaseTableView {
   }
 
   setPivotConfig(config: Partial<IBasePivotViewConfig>): boolean {
+    const tbl = this._baseModel.getTable(this._tableId);
     const current = this.getPivotConfig();
-    const merged: IBasePivotViewConfig = {
+    const rawMerged: Partial<IBasePivotViewConfig> = {
       ...current,
       ...Tools.deepClone(config),
     };
+    if (config.chart && typeof config.chart === 'object' && !config.chartType) {
+      const ct = config.chart.type;
+      if (
+        ct === 'column' ||
+        ct === 'bar' ||
+        ct === 'line' ||
+        ct === 'pie' ||
+        ct === 'doughnut' ||
+        ct === 'funnel'
+      ) {
+        rawMerged.chartType = ct;
+      } else if (ct === 'donut') {
+        rawMerged.chartType = 'doughnut';
+      }
+    }
+    const merged: IBasePivotViewConfig = tbl
+      ? normalizeBasePivotConfig(tbl, rawMerged)
+      : (rawMerged as IBasePivotViewConfig);
     return this.update({
       pivotConfig: merged,
       config: merged,
@@ -2062,22 +2179,77 @@ export class FBasePivotView extends FBaseTableView {
     return this.setPivotConfig({ valueSpecs });
   }
 
+  getDisplayMode(): BasePivotDisplayMode {
+    return this.getPivotConfig().displayMode;
+  }
+
   setDisplayMode(displayMode: BasePivotDisplayMode): boolean {
     return this.setPivotConfig({ displayMode });
   }
 
+  getChartConfig(): IBasePivotChartConfig {
+    const cfg = this.getPivotConfig();
+    return Tools.deepClone(cfg.chart ?? { type: cfg.chartType ?? 'column' });
+  }
+
+  setChartConfig(chartConfig: Partial<IBasePivotChartConfig>): boolean {
+    const current = this.getPivotConfig();
+    const mergedChart: IBasePivotChartConfig = {
+      ...(current.chart ?? { type: current.chartType ?? 'column' }),
+      ...Tools.deepClone(chartConfig),
+    };
+    return this.setPivotConfig({ chart: mergedChart });
+  }
+
   setChartType(chartType: BasePivotChartType): boolean {
-    return this.setPivotConfig({ chartType });
+    const current = this.getPivotConfig();
+    return this.setPivotConfig({
+      chartType,
+      chart: { ...(current.chart ?? {}), type: chartType },
+    });
   }
 
   setShowGrandTotals(showGrandTotals: boolean): boolean {
     return this.setPivotConfig({ showGrandTotals });
   }
 
-  calculate(filters?: IFilterConfig | IBaseFilterRule[]): IBasePivotComputedResult {
+  private _computeSync(
+    filters?: Array<IFilterConfig | null> | IFilterConfig | IBaseFilterRule[]
+  ): IBasePivotComputedResult {
     let queryOverrides: IBaseViewQueryOverrides | undefined;
     if (Array.isArray(filters)) {
-      queryOverrides = { filters };
+      const nonNull = filters.filter((item): item is IFilterConfig | IBaseFilterRule =>
+        Boolean(item)
+      );
+      if (nonNull.length > 0) {
+        const isFilterConfigArray = nonNull.some(
+          (item) => 'conditions' in item || 'conjunction' in item || 'filters' in item
+        );
+        if (isFilterConfigArray) {
+          const combinedRules: IBaseFilterRule[] = [];
+          let conjunction: BaseFilterConjunction = 'and';
+          nonNull.forEach((cfg, cfgIdx) => {
+            const fc = cfg as IFilterConfig;
+            if (fc.conjunction) conjunction = fc.conjunction;
+            const conds = fc.conditions ?? fc.filters ?? [];
+            conds.forEach((c, cIdx) => {
+              combinedRules.push({
+                id: c.id || `pflt_${cfgIdx}_${cIdx}`,
+                fieldId: c.fieldId,
+                operator: c.operator,
+                value: c.operand !== undefined ? c.operand : c.value,
+                operand: c.operand,
+              });
+            });
+          });
+          queryOverrides = {
+            filterConjunction: conjunction,
+            filters: combinedRules,
+          };
+        } else {
+          queryOverrides = { filters: nonNull as IBaseFilterRule[] };
+        }
+      }
     } else if (filters && Array.isArray(filters.conditions)) {
       queryOverrides = {
         filterConjunction: filters.conjunction ?? 'and',
@@ -2095,8 +2267,15 @@ export class FBasePivotView extends FBaseTableView {
     });
   }
 
+  calculate(
+    filters?: Array<IFilterConfig | null> | IFilterConfig | IBaseFilterRule[]
+  ): IBasePivotComputedResult & Promise<IBasePivotComputedResult> {
+    const plain = this._computeSync(filters);
+    return attachNonEnumerablePromiseMethods(plain);
+  }
+
   compute(): IBasePivotComputedResult {
-    return this.calculate();
+    return this._computeSync();
   }
 
   renderChartSvg(chartType?: BasePivotChartType): string {
@@ -2125,11 +2304,12 @@ export class FBasePivotView extends FBaseTableView {
     const draft = Tools.deepClone(this.getPivotConfig());
     const builder: IDetachedBasePivotTableBuilder = {
       addField(sourceId, dimension, options) {
-        if (dimension === 'row') {
+        const area = normalizePivotAreaDimension(dimension);
+        if (area === 'row') {
           if (!draft.rowFieldIds.includes(sourceId)) draft.rowFieldIds.push(sourceId);
-        } else if (dimension === 'column') {
+        } else if (area === 'column') {
           if (!draft.columnFieldIds.includes(sourceId)) draft.columnFieldIds.push(sourceId);
-        } else {
+        } else if (area === 'value') {
           draft.valueSpecs.push({
             fieldId: sourceId,
             aggregation: options?.aggregation ?? 'sum',
@@ -2144,6 +2324,7 @@ export class FBasePivotView extends FBaseTableView {
       },
       setChartType(chartType) {
         draft.chartType = chartType;
+        draft.chart = { ...(draft.chart ?? {}), type: chartType };
         return builder;
       },
       setDisplayMode(displayMode) {
@@ -2157,8 +2338,19 @@ export class FBasePivotView extends FBaseTableView {
     return builder;
   }
 
-  getSnapshot(): IViewSnapshot {
-    return this.getView();
+  getSnapshot(): IBasePivotViewSnapshot {
+    const vw = this._getRawView();
+    if (!vw || vw.type !== 'pivot') {
+      throw new Error(
+        `[UniverBases] Pivot View "${this._viewId}" not found or has changed to another view type.`
+      );
+    }
+    const cfg = this.getPivotConfig();
+    return {
+      ...Tools.deepClone(vw),
+      config: cfg,
+      pivotConfig: cfg,
+    };
   }
 }
 
@@ -2378,6 +2570,7 @@ export type FBaseRange = FBaseTableRange;
 export interface IAddBaseTableFieldOptions {
   id?: string;
   fieldId?: string;
+  fieldKey?: BaseFieldKeyEnum;
   index?: number;
   width?: number;
   required?: boolean;
@@ -2590,6 +2783,7 @@ export class FBaseTable extends FCoreBase {
   ): FBaseTableField;
   addField(params: {
     fieldId?: string;
+    fieldKey?: BaseFieldKeyEnum;
     name: string;
     type: BaseFieldType;
     width?: number;
@@ -2609,6 +2803,7 @@ export class FBaseTable extends FCoreBase {
       | string
       | {
           fieldId?: string;
+          fieldKey?: BaseFieldKeyEnum;
           name: string;
           type: BaseFieldType;
           width?: number;
@@ -2626,11 +2821,26 @@ export class FBaseTable extends FCoreBase {
     type?: BaseFieldType,
     options?: IAddBaseTableFieldOptions
   ): FBaseTableField | null {
+    const tbl = this._getRawTable();
+    const resolveConfigFieldRefs = (
+      rawCfg: IBaseFieldConfig | undefined,
+      fieldKey?: BaseFieldKeyEnum
+    ): IBaseFieldConfig | undefined => {
+      if (!rawCfg || !tbl || fieldKey === BaseFieldKeyEnum.Id) return rawCfg;
+      const clonedCfg = Tools.deepClone(rawCfg);
+      if (typeof clonedCfg.linkFieldId === 'string' && !tbl.fields[clonedCfg.linkFieldId]) {
+        const byName = Object.values(tbl.fields).find((f) => f.name === clonedCfg.linkFieldId);
+        if (byName) clonedCfg.linkFieldId = byName.id;
+      }
+      return clonedCfg;
+    };
+
     let cmdParams: Parameters<typeof AddBaseFieldCommand.handler>[1];
     const isPositional = typeof nameOrParams === 'string';
 
     if (isPositional) {
       const nested = options?.field;
+      const rawCfg = nested?.config ?? options?.config;
       cmdParams = {
         unitId: this._baseModel.getUnitId(),
         tableId: this._tableId,
@@ -2643,9 +2853,10 @@ export class FBaseTable extends FCoreBase {
         readonly: nested?.readonly ?? options?.readonly,
         system: nested?.system ?? options?.system,
         hidden: nested?.hidden ?? options?.hidden,
-        defaultValue: nested?.defaultValue !== undefined ? nested.defaultValue : options?.defaultValue,
+        defaultValue:
+          nested?.defaultValue !== undefined ? nested.defaultValue : options?.defaultValue,
         description: nested?.description ?? options?.description,
-        config: nested?.config ?? options?.config,
+        config: resolveConfigFieldRefs(rawCfg, options?.fieldKey),
         externalReferences: options?.externalReferences,
         createSymmetric: options?.createSymmetric,
         symmetricFieldName: options?.symmetricFieldName,
@@ -2656,6 +2867,7 @@ export class FBaseTable extends FCoreBase {
         unitId: this._baseModel.getUnitId(),
         tableId: this._tableId,
         ...nameOrParams,
+        config: resolveConfigFieldRefs(nameOrParams.config, nameOrParams.fieldKey),
         source: BaseEventSource.Facade,
       };
     }
@@ -2722,13 +2934,30 @@ export class FBaseTable extends FCoreBase {
   ): FBaseTableRecord;
   addRecord(
     cells?: Record<string, BaseCellValue>,
-    options?: { recordId?: string; createdBy?: string; index?: number }
-  ): FBaseTableRecord | null;
+    options?: {
+      recordId?: string;
+      id?: string;
+      fieldKey?: BaseFieldKeyEnum;
+      record?: Partial<Omit<IRecordSnapshot, 'id' | 'values'>> & { id?: string; index?: number };
+      createdBy?: string;
+      index?: number;
+    }
+  ): FBaseTableRecord;
   addRecord(
     valuesOrCells?: Record<string, BaseCellValue>,
     fieldKeyOrOptions?:
       | BaseFieldKeyEnum
-      | { recordId?: string; createdBy?: string; index?: number },
+      | {
+          recordId?: string;
+          id?: string;
+          fieldKey?: BaseFieldKeyEnum;
+          record?: Partial<Omit<IRecordSnapshot, 'id' | 'values'>> & {
+            id?: string;
+            index?: number;
+          };
+          createdBy?: string;
+          index?: number;
+        },
     recordMeta?: Partial<Omit<IRecordSnapshot, 'id' | 'values'>> & { id?: string; index?: number }
   ): FBaseTableRecord | null {
     const tbl = this._getRawTable();
@@ -2737,12 +2966,15 @@ export class FBaseTable extends FCoreBase {
     }
 
     const isFieldKey = typeof fieldKeyOrOptions === 'string' || fieldKeyOrOptions === undefined;
-    const fieldKey: BaseFieldKeyEnum =
-      typeof fieldKeyOrOptions === 'string' ? fieldKeyOrOptions : BaseFieldKeyEnum.Auto;
     const legacyOpts =
       typeof fieldKeyOrOptions === 'object' && fieldKeyOrOptions !== null
         ? fieldKeyOrOptions
         : undefined;
+    const fieldKey: BaseFieldKeyEnum =
+      typeof fieldKeyOrOptions === 'string'
+        ? fieldKeyOrOptions
+        : (legacyOpts?.fieldKey ?? BaseFieldKeyEnum.Auto);
+    const effectiveRecordMeta = recordMeta ?? legacyOpts?.record;
 
     const mappedCells = mapValuesByFieldKey(tbl, valuesOrCells, fieldKey);
 
@@ -2750,13 +2982,13 @@ export class FBaseTable extends FCoreBase {
     const ok = this._commandService.syncExecuteCommand(AddBaseRecordCommand.id, {
       unitId: this._baseModel.getUnitId(),
       tableId: this._tableId,
-      recordId: recordMeta?.id ?? legacyOpts?.recordId,
-      orderKey: recordMeta?.orderKey,
-      createdAt: recordMeta?.createdAt,
-      updatedAt: recordMeta?.updatedAt,
-      createdBy: recordMeta?.createdBy ?? legacyOpts?.createdBy,
-      updatedBy: recordMeta?.updatedBy,
-      index: recordMeta?.index ?? legacyOpts?.index,
+      recordId: effectiveRecordMeta?.id ?? legacyOpts?.recordId ?? legacyOpts?.id,
+      orderKey: effectiveRecordMeta?.orderKey,
+      createdAt: effectiveRecordMeta?.createdAt,
+      updatedAt: effectiveRecordMeta?.updatedAt,
+      createdBy: effectiveRecordMeta?.createdBy ?? legacyOpts?.createdBy,
+      updatedBy: effectiveRecordMeta?.updatedBy,
+      index: effectiveRecordMeta?.index ?? legacyOpts?.index,
       cells: mappedCells,
       source: BaseEventSource.Facade,
       onCreated: (rid: string) => {
@@ -2764,7 +2996,7 @@ export class FBaseTable extends FCoreBase {
       },
     });
     if (!ok || !createdId) {
-      if (isFieldKey && recordMeta !== undefined) {
+      if (isFieldKey && effectiveRecordMeta !== undefined) {
         throw new Error(`[UniverBases] Failed to create record in table "${this._tableId}".`);
       }
       return null;
@@ -2999,22 +3231,82 @@ export class FBaseTable extends FCoreBase {
     return this.getViewById(createdId);
   }
 
+  createPivotView(options?: ICreateBasePivotViewOptions): FBasePivotView;
   createPivotView(
-    name?: string,
-    config?: Partial<IBasePivotViewConfig>
-  ): FBasePivotView | null {
-    const created = this.addView({
-      name: name ?? '透视分析视图',
-      type: 'pivot',
-      view: config
-        ? {
-            pivotConfig: config as IBasePivotViewConfig,
-            config: config as IBasePivotViewConfig,
-          }
-        : undefined,
-      makeActive: true,
+    name: string,
+    configOrOptions?: IBasePivotViewCreateConfig | ICreateBasePivotViewOptions
+  ): FBasePivotView;
+  createPivotView(
+    nameOrOptions?: string | ICreateBasePivotViewOptions,
+    configOrOptions?: IBasePivotViewCreateConfig | ICreateBasePivotViewOptions
+  ): FBasePivotView {
+    let viewName = '透视分析视图';
+    let viewId: string | undefined;
+    let index: number | undefined;
+    let makeActive = true;
+    let rawConfig: IBasePivotViewCreateConfig | undefined;
+    let extraView: Partial<IBaseView> | undefined;
+
+    if (typeof nameOrOptions === 'string') {
+      viewName = nameOrOptions.trim() || '透视分析视图';
+      if (configOrOptions && typeof configOrOptions === 'object') {
+        const hasEnvelopeKeys =
+          'config' in configOrOptions ||
+          'viewId' in configOrOptions ||
+          'index' in configOrOptions ||
+          'makeActive' in configOrOptions ||
+          'view' in configOrOptions;
+        if (hasEnvelopeKeys) {
+          const env = configOrOptions as ICreateBasePivotViewOptions;
+          viewId = env.id ?? env.viewId;
+          index = env.index;
+          if (env.makeActive !== undefined) makeActive = env.makeActive;
+          rawConfig = env.config;
+          extraView = env.view;
+        } else {
+          rawConfig = configOrOptions as IBasePivotViewCreateConfig;
+        }
+      }
+    } else if (nameOrOptions && typeof nameOrOptions === 'object') {
+      viewName =
+        typeof nameOrOptions.name === 'string' && nameOrOptions.name.trim()
+          ? nameOrOptions.name.trim()
+          : '透视分析视图';
+      viewId = nameOrOptions.id ?? nameOrOptions.viewId;
+      index = nameOrOptions.index;
+      if (nameOrOptions.makeActive !== undefined) makeActive = nameOrOptions.makeActive;
+      rawConfig = nameOrOptions.config;
+      extraView = nameOrOptions.view;
+    }
+
+    const tbl = this._getRawTable();
+    const normalizedCfg =
+      rawConfig && tbl
+        ? normalizeBasePivotConfig(tbl, rawConfig)
+        : (rawConfig as IBasePivotViewConfig | undefined);
+
+    const created = this.createView(viewName, 'pivot', {
+      id: viewId,
+      index,
+      makeActive,
+      view: {
+        ...(extraView ?? {}),
+        ...(normalizedCfg
+          ? {
+              pivotConfig: normalizedCfg,
+              config: normalizedCfg,
+            }
+          : {}),
+      },
     });
-    return created instanceof FBasePivotView ? created : created?.asPivotView() ?? null;
+    if (created instanceof FBasePivotView) {
+      return created;
+    }
+    const asPivot = created.asPivotView();
+    if (!asPivot) {
+      throw new Error(`[UniverBases] Failed to create Pivot View "${viewName}".`);
+    }
+    return asPivot;
   }
 
   getHierarchyFieldId(): string {
@@ -3211,57 +3503,16 @@ export class FBaseDashboard extends FCoreBase {
     return this._baseModel.getDashboards().find((d) => d.id === this._dashboardId);
   }
 
-  getId(): string {
-    return this._dashboardId;
-  }
-
-  getName(): string {
-    return this._getRawDashboard()?.name ?? '';
-  }
-
-  setName(name: string): boolean {
-    return this._commandService.syncExecuteCommand(UpdateBaseDashboardCommand.id, {
-      unitId: this._baseModel.getUnitId(),
-      dashboardId: this._dashboardId,
-      patch: { name },
-    });
-  }
-
-  activate(): boolean {
-    return this._commandService.syncExecuteCommand(SetBaseWorkspaceModeCommand.id, {
-      unitId: this._baseModel.getUnitId(),
-      mode: 'dashboard',
-      dashboardId: this._dashboardId,
-    });
-  }
-
-  getSnapshot(): IBaseDashboard {
-    const dash = this._getRawDashboard();
-    if (!dash) {
-      throw new Error(`[UniverBases] Dashboard "${this._dashboardId}" not found.`);
-    }
-    return Tools.deepClone(dash);
-  }
-
-  getPermission(): FBaseObjectPermission {
-    return new FBaseObjectPermission(
-      this._baseModel,
-      this._commandService,
-      '*',
-      getBaseDashboardPermissionObjectId(this._baseModel.getUnitId(), this._dashboardId)
+  private _resolveDefaultTableId(explicitTableId?: string): string {
+    if (explicitTableId) return explicitTableId;
+    return (
+      this._baseModel.getActiveTableId() ||
+      this._baseModel.getSnapshot().tableOrder[0] ||
+      ''
     );
   }
 
-  getWidgets(): IBaseDashboardWidget[] {
-    return Tools.deepClone(this._getRawDashboard()?.widgets ?? []);
-  }
-
-  getWidgetById(widgetId: string): IBaseDashboardWidget | null {
-    const found = this._getRawDashboard()?.widgets.find((w) => w.id === widgetId);
-    return found ? Tools.deepClone(found) : null;
-  }
-
-  upsertWidget(
+  private _upsertAndReturnWidget(
     widget: Omit<IBaseDashboardWidget, 'id'> & { id?: string },
     index?: number
   ): IBaseDashboardWidget {
@@ -3300,15 +3551,109 @@ export class FBaseDashboard extends FCoreBase {
     return Tools.deepClone(fullWidget);
   }
 
-  moveWidget(widgetId: string, index: number): boolean {
+  getId(): string {
+    return this._dashboardId;
+  }
+
+  getName(): string {
+    return this._getRawDashboard()?.name ?? '';
+  }
+
+  setName(name: string): boolean {
+    return this._commandService.syncExecuteCommand(UpdateBaseDashboardCommand.id, {
+      unitId: this._baseModel.getUnitId(),
+      dashboardId: this._dashboardId,
+      patch: { name },
+    });
+  }
+
+  activate(): boolean {
+    return this._commandService.syncExecuteCommand(SetBaseWorkspaceModeCommand.id, {
+      unitId: this._baseModel.getUnitId(),
+      mode: 'dashboard',
+      dashboardId: this._dashboardId,
+    });
+  }
+
+  getSnapshot(): IBaseDashboardSnapshot {
+    const dash = this._getRawDashboard();
+    if (!dash) {
+      throw new Error(`[UniverBases] Dashboard "${this._dashboardId}" not found.`);
+    }
+    const widgetsMap: Record<string, IBaseDashboardWidget> = {};
+    const widgetOrder: string[] = [];
+    for (const w of dash.widgets) {
+      widgetsMap[w.id] = Tools.deepClone(w);
+      widgetOrder.push(w.id);
+    }
+    return {
+      id: dash.id,
+      name: dash.name,
+      widgets: widgetsMap,
+      widgetOrder,
+    };
+  }
+
+  getPermission(): FBaseObjectPermission {
+    return new FBaseObjectPermission(
+      this._baseModel,
+      this._commandService,
+      '*',
+      getBaseDashboardPermissionObjectId(this._baseModel.getUnitId(), this._dashboardId)
+    );
+  }
+
+  getWidgets(): IBaseDashboardWidget[] {
+    return Tools.deepClone(this._getRawDashboard()?.widgets ?? []);
+  }
+
+  getWidgetById(widgetId: string): IBaseDashboardWidget | null {
+    const found = this._getRawDashboard()?.widgets.find((w) => w.id === widgetId);
+    return found ? Tools.deepClone(found) : null;
+  }
+
+  upsertWidget(
+    widget: Omit<IBaseDashboardWidget, 'id'> & { id?: string },
+    index?: number
+  ): boolean {
+    this._upsertAndReturnWidget(widget, index);
+    return true;
+  }
+
+  moveWidget(widgetId: string, index: number): boolean;
+  moveWidget(widgetId: string, layout: Partial<IBaseDashboardWidgetLayout>): boolean;
+  moveWidget(
+    widgetId: string,
+    indexOrLayout: number | Partial<IBaseDashboardWidgetLayout>
+  ): boolean {
     const dash = this._getRawDashboard();
     if (!dash) return false;
     const curIdx = dash.widgets.findIndex((w) => w.id === widgetId);
     if (curIdx < 0) return false;
     const nextList = Tools.deepClone(dash.widgets);
-    const [moved] = nextList.splice(curIdx, 1);
-    const clamped = Math.max(0, Math.min(nextList.length, Math.trunc(index)));
-    nextList.splice(clamped, 0, moved);
+
+    if (typeof indexOrLayout === 'number') {
+      const [moved] = nextList.splice(curIdx, 1);
+      const clamped = Math.max(0, Math.min(nextList.length, Math.trunc(indexOrLayout)));
+      nextList.splice(clamped, 0, moved);
+    } else if (indexOrLayout && typeof indexOrLayout === 'object') {
+      const prevLayout = nextList[curIdx].layout ?? {
+        column: 0,
+        row: 0,
+        columnSpan: 4,
+        rowSpan: 3,
+      };
+      nextList[curIdx] = {
+        ...nextList[curIdx],
+        layout: {
+          ...prevLayout,
+          ...Tools.deepClone(indexOrLayout),
+        },
+      };
+    } else {
+      return false;
+    }
+
     return this._commandService.syncExecuteCommand(UpdateBaseDashboardCommand.id, {
       unitId: this._baseModel.getUnitId(),
       dashboardId: this._dashboardId,
@@ -3323,90 +3668,183 @@ export class FBaseDashboard extends FCoreBase {
   addFormulaShape(
     tableId: string,
     options: IAddBaseDashboardFormulaShapeOptions
+  ): IBaseDashboardWidget;
+  addFormulaShape(
+    options: IAddBaseDashboardFormulaShapeOptions & { tableId?: string }
+  ): IBaseDashboardWidget;
+  addFormulaShape(
+    tableIdOrOptions:
+      | string
+      | (IAddBaseDashboardFormulaShapeOptions & { tableId?: string }),
+    maybeOptions?: IAddBaseDashboardFormulaShapeOptions
   ): IBaseDashboardWidget {
-    return this.upsertWidget({
-      id: options.id,
-      title: options.title ?? 'Formula Shape',
-      type: 'formulaShape',
-      tableId,
-      shapeType: options.shapeType,
-      shapeData: options.shapeData,
-      formulaExpression: options.shapeData?.formula,
-      appearance: options.appearance,
-      layout: options.layout ?? { column: 0, row: 0, columnSpan: 4, rowSpan: 3 },
-    });
+    const isPositional = typeof tableIdOrOptions === 'string';
+    const opts: IAddBaseDashboardFormulaShapeOptions & { tableId?: string } = isPositional
+      ? (maybeOptions ?? {})
+      : (tableIdOrOptions ?? {});
+    const tableId = this._resolveDefaultTableId(
+      isPositional ? tableIdOrOptions : opts.tableId
+    );
+    const resolvedFormula = opts.formula ?? opts.shapeData?.formula;
+    const resolvedShapeData: IBaseFormulaShapeData | undefined = opts.shapeData
+      ? { ...Tools.deepClone(opts.shapeData), ...(resolvedFormula ? { formula: resolvedFormula } : {}) }
+      : resolvedFormula
+        ? { formula: resolvedFormula }
+        : undefined;
+
+    return this._upsertAndReturnWidget(
+      {
+        id: opts.id,
+        title: opts.title ?? opts.description ?? 'Formula Shape',
+        type: 'formulaShape',
+        tableId,
+        shapeType: opts.shapeType,
+        shapeData: resolvedShapeData,
+        description: opts.description,
+        formulaExpression: resolvedFormula,
+        appearance: opts.appearance,
+        layout: opts.layout ?? { column: 0, row: 0, columnSpan: 4, rowSpan: 3 },
+      },
+      opts.index
+    );
   }
 
   addImage(options: IAddBaseDashboardImageOptions): IBaseDashboardWidget {
-    return this.upsertWidget({
-      id: options.id,
-      title: options.title ?? options.alt ?? 'Image',
-      type: 'image',
-      source: options.source,
-      imageUrl: options.source,
-      sourceType: options.sourceType,
-      alt: options.alt,
-      displayMode: options.displayMode ?? 'contain',
-      objectFit: options.displayMode ?? 'contain',
-      appearance: options.appearance,
-      layout: options.layout ?? { column: 0, row: 0, columnSpan: 4, rowSpan: 4 },
-    });
+    const resolvedSource = options.source ?? options.url ?? options.imageUrl ?? '';
+    const mode = options.displayMode ?? 'cover';
+    return this._upsertAndReturnWidget(
+      {
+        id: options.id,
+        title: options.title ?? options.alt ?? 'Image',
+        type: 'image',
+        source: resolvedSource,
+        imageUrl: resolvedSource,
+        sourceType: options.sourceType,
+        alt: options.alt,
+        displayMode: mode,
+        objectFit: mode,
+        appearance: options.appearance,
+        layout: options.layout ?? { column: 0, row: 0, columnSpan: 4, rowSpan: 4 },
+      },
+      options.index
+    );
   }
 
   addPivotChart(
     tableId: string,
     pivotViewId: string,
     options?: IAddBaseDashboardPivotChartOptions
+  ): IBaseDashboardWidget;
+  addPivotChart(
+    options: IAddBaseDashboardPivotChartOptions & { tableId?: string; pivotViewId?: string }
+  ): IBaseDashboardWidget;
+  addPivotChart(
+    tableIdOrOptions:
+      | string
+      | (IAddBaseDashboardPivotChartOptions & { tableId?: string; pivotViewId?: string }),
+    pivotViewId?: string,
+    maybeOptions?: IAddBaseDashboardPivotChartOptions
   ): IBaseDashboardWidget {
+    const isPositional = typeof tableIdOrOptions === 'string';
+    const opts: IAddBaseDashboardPivotChartOptions & {
+      tableId?: string;
+      pivotViewId?: string;
+    } = isPositional ? (maybeOptions ?? {}) : (tableIdOrOptions ?? {});
+    const tableId = this._resolveDefaultTableId(
+      isPositional ? tableIdOrOptions : opts.tableId
+    );
     const tbl = this._baseModel.getTable(tableId);
-    const vw = tbl?.views[pivotViewId];
-    return this.upsertWidget({
-      id: options?.id,
-      title: options?.title ?? vw?.name ?? 'Pivot Chart',
-      type: 'pivotChart',
-      tableId,
-      pivotViewId,
-      pivotConfig: (vw?.config as IBasePivotViewConfig | undefined) ?? vw?.pivotConfig,
-      appearance: options?.appearance,
-      layout: options?.layout ?? { column: 0, row: 0, columnSpan: 6, rowSpan: 4 },
-    });
+    const resolvedPivotViewId =
+      (isPositional ? pivotViewId : opts.pivotViewId) ??
+      (tbl
+        ? tbl.viewOrder.find((vid) => tbl.views[vid]?.type === 'pivot') ?? ''
+        : '');
+    const vw = tbl?.views[resolvedPivotViewId];
+    const resolvedChart: IBasePivotChartConfig | undefined = opts.chart
+      ? Tools.deepClone(opts.chart)
+      : opts.chartType
+        ? { type: opts.chartType }
+        : undefined;
+
+    return this._upsertAndReturnWidget(
+      {
+        id: opts.id,
+        title: opts.title ?? vw?.name ?? 'Pivot Chart',
+        type: 'pivotChart',
+        tableId,
+        pivotViewId: resolvedPivotViewId,
+        pivotConfig: (vw?.config as IBasePivotViewConfig | undefined) ?? vw?.pivotConfig,
+        ...(resolvedChart ? { chart: resolvedChart } : {}),
+        appearance: opts.appearance,
+        layout: opts.layout ?? { column: 0, row: 0, columnSpan: 6, rowSpan: 4 },
+      },
+      opts.index
+    );
   }
 
   addTableFilter(
     tableId: string,
     options?: IAddBaseDashboardTableFilterOptions
+  ): IBaseDashboardWidget;
+  addTableFilter(
+    options: IAddBaseDashboardTableFilterOptions & { tableId?: string }
+  ): IBaseDashboardWidget;
+  addTableFilter(
+    tableIdOrOptions:
+      | string
+      | (IAddBaseDashboardTableFilterOptions & { tableId?: string }),
+    maybeOptions?: IAddBaseDashboardTableFilterOptions
   ): IBaseDashboardWidget {
-    const firstCond = options?.filter?.conditions?.[0];
-    return this.upsertWidget({
-      id: options?.id,
-      title: options?.title ?? 'Filter',
-      type: 'tableFilter',
-      tableId,
-      filter: options?.filter,
-      filterFieldId: firstCond?.fieldId,
-      selectedFilterValue:
-        firstCond?.operand !== undefined
-          ? String(firstCond.operand)
-          : firstCond?.value !== undefined
-            ? String(firstCond.value)
-            : undefined,
-      appearance: options?.appearance,
-      layout: options?.layout ?? { column: 0, row: 0, columnSpan: 4, rowSpan: 2 },
-    });
+    const isPositional = typeof tableIdOrOptions === 'string';
+    const opts: IAddBaseDashboardTableFilterOptions & { tableId?: string } = isPositional
+      ? (maybeOptions ?? {})
+      : (tableIdOrOptions ?? {});
+    const tableId = this._resolveDefaultTableId(
+      isPositional ? tableIdOrOptions : opts.tableId
+    );
+    const firstCond = opts.filter?.conditions?.[0];
+    return this._upsertAndReturnWidget(
+      {
+        id: opts.id,
+        title: opts.title ?? 'Filter',
+        type: 'tableFilter',
+        tableId,
+        filter: opts.filter ?? null,
+        filterFieldId: opts.filterFieldId ?? opts.fieldId ?? firstCond?.fieldId,
+        selectedFilterValue:
+          opts.selectedFilterValue ??
+          (firstCond?.operand !== undefined
+            ? String(firstCond.operand)
+            : firstCond?.value !== undefined
+              ? String(firstCond.value)
+              : undefined),
+        appearance: opts.appearance,
+        layout: opts.layout ?? { column: 0, row: 0, columnSpan: 4, rowSpan: 2 },
+      },
+      opts.index
+    );
   }
 
-  addText(options: IAddBaseDashboardTextOptions): IBaseDashboardWidget {
-    const stream = options.document?.body?.dataStream;
-    const md = options.markdownContent ?? (stream ? stream.replace(/\r\n?$/g, '') : '');
-    return this.upsertWidget({
-      id: options.id,
-      title: options.title ?? 'Text',
-      type: 'text',
-      document: options.document ?? buildTextDocData(md),
-      markdownContent: md,
-      appearance: options.appearance,
-      layout: options.layout ?? { column: 0, row: 0, columnSpan: 6, rowSpan: 4 },
-    });
+  addText(options: IAddBaseDashboardTextOptions | string): IBaseDashboardWidget {
+    const opts: IAddBaseDashboardTextOptions =
+      typeof options === 'string' ? { text: options } : options;
+    const stream = opts.document?.body?.dataStream;
+    const md =
+      opts.markdownContent ??
+      opts.text ??
+      (stream ? stream.replace(/\r\n?$/g, '') : '');
+    return this._upsertAndReturnWidget(
+      {
+        id: opts.id,
+        title: opts.title ?? 'Text',
+        type: 'text',
+        document: opts.document ?? buildTextDocData(md),
+        markdownContent: md,
+        appearance: opts.appearance,
+        layout: opts.layout ?? { column: 0, row: 0, columnSpan: 6, rowSpan: 4 },
+      },
+      opts.index
+    );
   }
 
   addWidget(widget: Omit<IBaseDashboardWidget, 'id'> & { id?: string }): string | null {
@@ -3475,4 +3913,15 @@ export class FBaseDashboard extends FCoreBase {
     const d = this._getRawDashboard();
     return d ? Tools.deepClone(d) : undefined;
   }
+}
+
+export function createBaseDashboardFacade(
+  base: FBase,
+  name?: string | ICreateBaseDashboardOptions,
+  options?: ICreateBaseDashboardOptions
+): FBaseDashboard {
+  if (typeof name === 'string') {
+    return base.createDashboard(name, options);
+  }
+  return base.createDashboard(name);
 }
