@@ -7,10 +7,10 @@
 *补齐 **Univer 开源生态** 六大办公产品矩阵、纯前端多格式双向读写、工作树可视化审阅与实时多人协同 · 深度拓展 **中国式复杂报表 / 物理毫米套打 / 结构化合同公文 / 多维项目管理 / 自动化汇报演示 / 架构白板** 场景*
 
 [![License](https://img.shields.io/badge/License-Apache%202.0-2563eb.svg)](./LICENSE)
-[![Version](https://img.shields.io/badge/Version-1.6.303-059669.svg)](./package.json)
+[![Version](https://img.shields.io/badge/Version-1.6.304-059669.svg)](./package.json)
 [![Univer](https://img.shields.io/badge/Univer-1.6.3-274fee.svg)](https://github.com/dream-num/univer)
 [![Packages](https://img.shields.io/badge/NPM%20Packages-13-7c3aed.svg)](./packages)
-[![E2E](https://img.shields.io/badge/Playwright-53%20E2E%20Cases%20Verified-16a34a.svg)](./e2e)
+[![E2E](https://img.shields.io/badge/Playwright-57%20E2E%20Cases%20Verified-16a34a.svg)](./e2e)
 
 </div>
 
@@ -27,25 +27,25 @@
 
 为此，`yudao-univer` 站在 Univer 开源微内核肩膀上，严格遵循 `@univerjs/design` 原生极简视觉规范，采用 **100% Clean-Room 独立研发（Apache-2.0 开源协议，纯宽松协议依赖、零 GPL 传染依赖）**，一次性补齐并贯通 **六大核心办公引擎 + 跨端协同审阅底座**：
 
-1. **① Excel 的深度优化（`@yudaocode/univer-sheets` · 标准 `.xlsx / .xlsb / .ods / .xls / .docx / .pdf`）**：补齐开源版满血 `.xlsx` 原生双向往返（含 **纯前端 `.xlsx` 口令加密与验密解密**、**纯 TS BIFF12 `.xlsb` 二进制工作簿与 OpenDocument `.ods` 双向无损读写**、**`xl/chartsheets` 独立图表工作表（Chart Sheet）**、**交互式切片器（`FSheetSlicer`）与日期时间轴（`FSheetTimeline`）双向保存**、**`xl/pivotTables` 原生数据透视表（支持占比/累计/排名/环比差 8 类值显示方式与计算项、`FGenericPivotTable`）及联动透视图**、**48 类二维/三维图表与 28 类类型化 `*ChartBuilder` 构建器、对数坐标轴（`<c:logBase>`）、多级层级分类轴、`<c:trendline>` 趋势线与 `<c:errBars>` 误差线**、**`<x14:sparklineGroups>` 迷你图**、**行列 `outlineLevel` 大纲分级折叠条**、**`<xdr:sp>` 公式驱动浮动形状与智能连接线（`FSheetShape / FConnectorShape / FShapeText`）**、**`FRange.getScreenshot` 区域矢量截图**、按工作表严格隔离的页面打印配置与可拖拽分页预览线）、**单/双变量模拟运算表与方案管理器**、**操作宏录制回放与 JS 脚本生成**、命名函数（`LAMBDA`）、动态溢出引用（`#`）、类 SQL **`=QUERY()`** 及标准 `FWorkbook / FWorksheet / FRange / FFormula` 原型混入；同时深度融合中国式复杂报表与 20 类行式填报。
+1. **① Excel 的深度优化（`@yudaocode/univer-sheets` · 标准 `.xlsx / .xlsb / .ods / .xls / .docx / .pdf`）**：补齐开源版满血 `.xlsx` 原生双向往返（含 **纯前端 `.xlsx` 口令加密与验密解密**、**纯 TS BIFF12 `.xlsb` 二进制工作簿与 OpenDocument `.ods` 双向无损读写**、**`xl/chartsheets` 独立图表工作表（Chart Sheet）**、**交互式切片器（`FSheetSlicer`）与日期时间轴（`FSheetTimeline`，含零参构建器与序列日历边界）双向保存**、**`xl/pivotTables` 原生数据透视表（支持占比/累计/排名/环比差 8 类值显示方式与计算项、`FGenericPivotTable`）及 73+ 方法联动透视图（`FSheetPivotChart` 多层级钻取折叠、画布字段浮层控制与切片器/时间轴直连）**、**48 类二维/三维图表与 28 类类型化 `*ChartBuilder` 构建器、对数坐标轴（`<c:logBase>`）、多级层级分类轴、`<c:trendline>` 趋势线与 `<c:errBars>` 误差线**、**`<x14:sparklineGroups>` 迷你图**、**行列 `outlineLevel` 大纲分级折叠条**、**`<xdr:sp>` 公式驱动浮动形状、智能连接线与浮动图片批注线程（`FOverGridImage`）**、**`FRange.getScreenshot` 区域矢量截图**、按工作表严格隔离的页面打印配置与可拖拽分页预览线）、**单/双变量模拟运算表与方案管理器**、**操作宏录制回放与 JS 脚本生成**、命名函数（`LAMBDA`）、动态溢出引用（`#`）、类 SQL **`=QUERY()`** 及标准 `FWorkbook / FWorksheet / FRange / FFormula` 原型混入；同时深度融合中国式复杂报表与 20 类行式填报。
 2. **② PDF 的从零新增与深化（`@yudaocode/univer-pdfs` · 标准 `.pdf / .docx / .xlsx / .pptx`）**：基于 `UNIVER_PDF` 构建完整版式单元，涵盖 **64+ 套 `univer*` 表格主题预设（`getPdfTableThemePresets`）与 12 类有序/无序列表预设（`PdfListPresetId`）**、**双版本 PDF 文本与版式差异比对弹窗（`PdfCompareModal`）**、**纯前端 `.pdf -> 可编辑 .docx / .xlsx / .pptx / .csv` 全套转换器**、**ISO 32000 PDF Portfolio 文件包（`/Collection`）构建与提取**、**PDF/X-1a 印前预检（低 DPI/极细线/出血安全距）与 `/TrimBox` `/BleedBox` CMYK 套准线输出**、**智能识别下划线与方框自动生成可填表单域（`AutoDetectPdfFormFieldsCommand`）**、**二进制级主动脚本与元数据脱敏（`sanitizePdfBytes`）**、**PDF/UA 无障碍阅读顺序树（`/StructTreeRoot`）检查与自动修复**、**按页码区间拆分提取与画布 8 手柄拖拽裁切框**、**8 款标准审批动态图章库与五态批注回复线程**、**多级 `/Outlines` 书签树与 `/OCProperties` 图层面板**、**128-bit 口令加密/解密与权限控制**、`AcroForm` + `XFDF/FDF` 双向往返；全面融合 **[pdfme](https://github.com/pdfme/pdfme)** 物理毫米（`mm`）套打、13 类工业条码与 SHA-256 电子签章核验。
-3. **③ Word 的结构化与富块优化（`@yudaocode/univer-docs` · 标准 `.docx / .odt / .doc / .rtf` 引擎）**：*(注：包名沿用上游 `@univerjs/docs` 命名体系，实质为完整的 **A4 分页 Word 文档与 `.docx` 引擎**)* 通过标准 `FDocument / FDocumentParagraph / FDocumentTextRange` 原型混入统一暴露完整门面，新增 **纯前端 `.docx` 敏捷口令加密与验密解密（MS-OFFCRYPTO Agile Encryption）**、**OpenDocument `.odt` 双向无损读写（`exportDocToOdtBytes / importOdtBytes`）**、**页面边框与装订线（`<w:pgBorders>` / `<w:pgMar w:gutter>`）、小数点/竖线制表位（`decimal / bar`）及 SHA-512 内容摘要数字印鉴**、**跨表格与跨工作簿实时行内数据公式（`FDocumentFormula`）**、**12 类国际与国标引文参考文献（`GB/T 7714 / APA / IEEE / MLA / Chicago / Harvard / Vancouver / AMA / Turabian / ISO 690 / CSE / Bluebook` 与 `<b:Sources>` 往返）及法规判例引证表（`Table of Authorities`）**、**拼音分组多页术语索引（`XE / INDEX`）**、**多审阅人合同副本修订合并引擎（`combineReviewedDocuments`）**、**双击交互 `SmartArt` 节点树编辑器**、**正文页边行号尺（`<w:lnNumType>`）**、**自动编号题注、图表目录与交叉引用（`SEQ / REF`）**、**多栏分栏 `FDocumentColumn`、多级列表 `FDocumentList` 与 45+ 方法 `FDocumentTable`**、**画布提示块 / 引用块 / 10 语言语法高亮代码块**、**26 种原生 `word/charts/chart*.xml` 图表双向往返**、**可计算内嵌迷你表格**、**底端实时脚注/尾注栏**，以及 **17 类 `<w:sdt>` 结构化控件与跨页矢量骑缝章**。
+3. **③ Word 的结构化与富块优化（`@yudaocode/univer-docs` · 标准 `.docx / .odt / .doc / .rtf / .md` 引擎）**：*(注：包名沿用上游 `@univerjs/docs` 命名体系，实质为完整的 **A4 分页 Word 文档与 `.docx` 引擎**)* 通过标准 `FDocument / FDocumentParagraph / FDocumentTextRange` 原型混入统一暴露完整门面，新增 **带精确行列号 `SourceMap` 的双向 Markdown 文档即代码增量编译器（`compileDocMarkdown / compileDocMarkdownUpdate / readDocMarkdown`）**、**`RichTextBuilder.latex()` 行内数学公式构建器与文档插图批注线程（`FDocumentImage`）**、**纯前端 `.docx` 敏捷口令加密与验密解密（MS-OFFCRYPTO Agile Encryption）**、**OpenDocument `.odt` 双向无损读写（`exportDocToOdtBytes / importOdtBytes`）**、**页面边框与装订线（`<w:pgBorders>` / `<w:pgMar w:gutter>`）、小数点/竖线制表位（`decimal / bar`）及 SHA-512 内容摘要数字印鉴**、**跨表格与跨工作簿实时行内数据公式（`FDocumentFormula`）**、**12 类国际与国标引文参考文献（`GB/T 7714 / APA / IEEE / MLA / Chicago / Harvard / Vancouver / AMA / Turabian / ISO 690 / CSE / Bluebook` 与 `<b:Sources>` 往返）及法规判例引证表（`Table of Authorities`）**、**拼音分组多页术语索引（`XE / INDEX`）**、**多审阅人合同副本修订合并引擎（`combineReviewedDocuments`）**、**双击交互 `SmartArt` 节点树编辑器**、**正文页边行号尺（`<w:lnNumType>`）**、**自动编号题注、图表目录与交叉引用（`SEQ / REF`）**、**多栏分栏 `FDocumentColumn`、多级列表 `FDocumentList` 与 45+ 方法 `FDocumentTable`**、**画布提示块 / 引用块 / 10 语言语法高亮代码块**、**26 种原生 `word/charts/chart*.xml` 图表双向往返**、**可计算内嵌迷你表格**、**底端实时脚注/尾注栏**，以及 **17 类 `<w:sdt>` 结构化控件与跨页矢量骑缝章**。
 4. **④ Bases 多维关系表格的新增（`@yudaocode/univer-bases` · `.xlsx / .csv / .pdf`）**：基于原生 `UNIVER_BASE` 从零构建多表关系型数据库工作台，支持 **30+ 种字段类型与标准枚举**（新增 `Progress` 进度条、`Group` 用户组、`RecordLink`、`Numbering`、`RecordId`、`CreatedAt / UpdatedAt / UpdatedBy`、`{ text, url }` 超链接，含双向对称关联 `link`、关联查找 `lookup`、多维汇总 `rollup`、计数 `count` 与支持 **`Table[[#This Row],[Field]]` / `Table[Field]` 结构化引用** 的公式引擎），内置 **表格、看板、日历、画廊、带前置依赖连线的甘特图、时间轴、支持条件显隐规则（`visibleWhen`）的表单视图、父子缩进折叠的层级列表视图，以及支持「表格 / 图表 / 图表+表格」三态切换的交叉透视视图（`Pivot View`）**（共 **9 大表视图**），搭配 **12 列自由网格数据仪表盘 2.0（支持交互式全局筛选器 `tableFilter` 跨卡片联动、透视图、公式指标卡与富文本卡）**、**记录级锚定评论回复线程**、**口令/域名/有效期受控只读分享包（`createBaseSharedViewLink`）**、**多页中文矢量 `.pdf` 与分页打印导出**、**可视化多步自动化工作流（含沙箱派生转换步骤 `evaluateTransform`）**、**单/双向/多源跨库同步**、**行级读范围脱敏**，以及完整的 `FBase / FBaseTable / FBaseUI`（`univerAPI.getBaseUI()`）与 12 项可取消 `BeforeBase* / Base*` 事件体系。
 5. **⑤ Slides 演示文稿的新增（`@yudaocode/univer-slides` · 标准 `.pptx / .pdf / .png`）**：基于原生 `UNIVER_SLIDE` 构建适配 `1.6.x` 的 `16:9 / 4:3 / A4` 幻灯片设计与放映引擎，内置 **纯前端 `.pptx` 敏捷口令加密与解密**、**`FSlideTableBuilder` 流式表格构建器与 48 方法 `FSlideTable`（区域合并/底色/边框/文本样式）**、**OOXML OfficeArt URN 智能图示引擎（`insertSmartArt`）与可交互节点树升降级大纲窗格**、**多图元编组与等比缩放解组（`FGroup` 与 `<p:grpSp>` 双向往返）**、**全稿跨页查找替换栏（`Ctrl+F`）及拼写与术语一致性检查器**、**五种二维平面布尔运算合并形状（`union / intersect / subtract / fragment / combine`）**、**路径弯曲艺术字（`<a:prstTxWarp>`）**、**自定义运动路径动画（`<p:animMotion>`）与交互对象点击触发器**、**音视频起止剪裁、淡入淡出与媒体书签（`<p14:media>`）**、**页面与元素锚定评论线程**、**无障碍阅读顺序与替代文本检查器**、**细粒度权限（`FPresentationPermission`）**、**跨页平滑变形（Morph）60fps 插值过渡**、**可视化母版版式编辑**、**25 种矢量图表与 `FSlideChartBuilder`**、**`${}`/`#{}` 数据集超行自动克隆续页**，以及讲义备注多版式打印（`printSlidesAsync`）与双窗全屏演讲者提词视图。
-6. **⑥ Boards 无限画布白板的新增（`@yudaocode/univer-boards` · `.svg / .pdf / .pptx / .png / .csv`）**：基于原生 `UNIVER_BOARD` 构建无限缩放平移协作白板，新增 **横向/纵向多泳道容器（拖拽调宽/折叠显隐）与 `parentId + laneId` 任意层级嵌套容器联动平移**、**五大标准图元构建函数（`createBoardSwimlaneElement` 等）与 `BoardConnectorSite` 四向连接桩**、**UML 类图 / 时序图 / ER 实体关系图连线构建器与 128+ 项 `FBoard` 标准门面方法**、**零依赖纯 TS LaTeX 数学公式卡片与便签/图形行内 `$...$` 矢量渲染**、**4 套静态矢量资源模具库（`#resource=` 云架构/BPMN 流程/UI 线框/状态徽章）与 5 套整板场景模板**、**高清多倍率（`1x~4x`）多格式打印与导出弹窗**、**画框演讲者备注、遮幕逐步揭示（`concealed`）与主讲人聚光灯移交（`handoffSpotlight`）**、**激光笔自动消隐轨迹与分组讨论画框（Breakout Frame）权限绑定**、**私密头脑风暴揭晓**、**配额投票会话与排行榜**、**多页 `.pdf / .pptx` 拆页自动平铺上墙**、**16 种画布图表**，以及 **5 类 Mermaid 代码与原生图元双向互转引擎**。
+6. **⑥ Boards 无限画布白板的新增（`@yudaocode/univer-boards` · `.svg / .pdf / .pptx / .png / .csv`）**：基于原生 `UNIVER_BOARD` 构建无限缩放平移协作白板，新增 **三次贝塞尔矢量钢笔拟合与锚点/切线手柄交互编辑引擎（`convertBrushModelToPenModel`、`corner / smooth / symmetric` 切柄锁定与画布实时拖拽）**、**横向/纵向多泳道容器（拖拽调宽/折叠显隐）与 `parentId + laneId` 任意层级嵌套容器联动平移**、**五大标准图元构建函数（`createBoardSwimlaneElement` 等）与 `BoardConnectorSite` 四向连接桩**、**UML 类图 / 时序图 / ER 实体关系图连线构建器与 128+ 项 `FBoard` 标准门面方法**、**零依赖纯 TS LaTeX 数学公式卡片与便签/图形行内 `$...$` 矢量渲染**、**4 套静态矢量资源模具库（`#resource=` 云架构/BPMN 流程/UI 线框/状态徽章）与 5 套整板场景模板**、**高清多倍率（`1x~4x`）多格式打印与导出弹窗**、**画框演讲者备注、遮幕逐步揭示（`concealed`）与主讲人聚光灯移交（`handoffSpotlight`）**、**激光笔自动消隐轨迹与分组讨论画框（Breakout Frame）权限绑定**、**私密头脑风暴揭晓**、**配额投票会话与排行榜**、**多页 `.pdf / .pptx` 拆页自动平铺上墙**、**全类型画布图表（`FBoardChartBuilder` / `FBoardChart`）**，以及 **5 类 Mermaid 代码与原生图元双向互转引擎**。
 
 ### 五大核心工程设计
 - **双模按需开关（`features`）**：默认关闭增强开关时即 **100% 纯净通用办公编辑器**；按需开启 `features` 即刻切换为 **企业级报表 / 合同 / 套打 / 经营汇报设计器工作台**。
 - **前后端双通道按次可选导入导出（`target: 'browser' | 'server'`）**：每次导入导出均支持按操作自由选择 **浏览器纯前端处理**（内置零依赖纯 TS `.xlsx / .docx / .pptx / .pdf / .svg / .csv` 编解码器，离线可用）或 **服务端处理**（无缝委托后端 Spring Boot），内置导出保真预检与 `*IoTargetError` 零静默降级保护。
 - **快照绑定的单调保存令牌（`getSnapshotWithSaveToken` & `markSaved`）**：六端句柄统一内置不透明版本化保存令牌，防止异步持久化飞行期间用户二次编辑被旧请求误标为干净状态，并在跨实例误传令牌时主动抛出 `FOREIGN_SAVE_TOKEN`。
 - **首屏零负担按需分包、双向数据绑定、六端版本历史、工作树审阅与多人协同（`@yudaocode/univer-runtime-bundle`）**：提供统一的 `mountDesigner({ type: 'excel' | 'word' | 'pdf' | 'bases' | 'slides' | 'boards' })`、**12 路自包含 CDN 浏览器分发入口（含 W3C `sha384` SRI 清单校验）**、**`renderHtmlView` + `window.univerBinding` 声明式多单元双向 HTML 数据绑定引擎**、**`FCollaboration` 协同门面与跨六端通用版本历史抽屉（`mountVersionHistoryDrawer` / `prepareUnitComparison`）**、**七类 `FEmbedHostSurface` 交互式跨端嵌入画块**、**六端确定性矢量截图与墨迹/连线智能巡检**、**多单元原子三路合并工作树审阅（`Worktree`）**、**FIFO 独占租约池 `acquireLease`**、**7 套主题与 19 种语言映射**，以及 **标准 WebSocket / `BroadcastChannel` 实时多人协同状态栏**。
-- **单元测试 + Playwright 真实浏览器 E2E 双重保障**：内置 **106 套共 573 项 Vitest 单元与契约测试** 及 **21 套共 53 项真实 Chrome 端到端回归测试**（`pnpm test:e2e`），持续守护迭代稳定性。
+- **单元测试 + Playwright 真实浏览器 E2E 双重保障**：内置 **112 套 Vitest 单元与契约测试** 及 **22 套共 57 项真实 Chrome 端到端回归测试**（`pnpm test:e2e`），持续守护迭代稳定性。
 
 ---
 
 ## Monorepo 子包矩阵与版本号约定
 
-> **版本号规则**：采用标准三段式 SemVer `Major.Minor.(Patch×100 + 修订号)` 与上游版本对齐。当前 **`1.6.303`** 表示基于 **`@univerjs/*@1.6.3`** 官方开源底座构建的第三个正式修订版本（后续迭代依次为 `1.6.304`、`1.6.305`），全仓共 **13 个公开发布 npm 包**。
+> **版本号规则**：采用标准三段式 SemVer `Major.Minor.(Patch×100 + 修订号)` 与上游版本对齐。当前 **`1.6.304`** 表示基于 **`@univerjs/*@1.6.3`** 官方开源底座构建的第四个正式修订版本（后续迭代依次为 `1.6.305`、`1.6.306`），全仓共 **13 个公开发布 npm 包**。
 
 | 对应办公文档形态 | 核心内核包 (Model / Engine / IO SPI) | 可开关工作台 UI 包 (Ribbon / Sidebar / Canvas) | 统一挂载 `type` | 自包含 CDN `browser/` 入口 | 核心亮点概览 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -63,7 +63,7 @@
 
 ### 1.1 能力补齐与横向对比（对比 `@univerjs/sheets` 基础底座 / 帆软 FineReport / UReport2）
 
-| 能力维度 | `@univerjs/sheets` 通用开源底座 | 帆软 FineReport / UReport2 等报表方案 | `@yudaocode/univer-sheets` (`1.6.303`) |
+| 能力维度 | `@univerjs/sheets` 通用开源底座 | 帆软 FineReport / UReport2 等报表方案 | `@yudaocode/univer-sheets` (`1.6.304`) |
 | :--- | :--- | :--- | :--- |
 | **现代电子表格与分级分组体验** | ✔ 提供公式、验证、条件格式、筛选、超级表等独立包 | ⚠ 偏传统报表设计，现代协同交互较重 | ✔ **一站式预装配官方插件 + `<row>/<col>` `outlineLevel` 原生 `.xlsx` 往返与外置分级折叠条 + 独立协作筛选视图 + 按色排序** |
 | **`.xlsx / .ods / .xls / .docx / .pdf` 双向高保真** | ➖ 开源底座未内置文件编解码 | ⚠ 强依赖后端导出，前端无法离线独立运行 | ✔ **纯 TS `.xlsx` 原生双向往返（含口令加密解密、工作表级打印隔离、透视表、扩展图表、迷你图、形状连接线）+ OpenDocument `.ods` 双向读写 + 旧版 `.xls` + 矢量 `.pdf`** |
@@ -102,7 +102,7 @@
 
 ### 2.1 能力补齐与横向对比（对比 Univer 开源底座 / `pdfme`）
 
-| 能力维度 | Univer 官方开源底座 | `pdfme` (`@pdfme/ui` / `@pdfme/schemas`, MIT) | `@yudaocode/univer-pdfs` (`1.6.303`) |
+| 能力维度 | Univer 官方开源底座 | `pdfme` (`@pdfme/ui` / `@pdfme/schemas`, MIT) | `@yudaocode/univer-pdfs` (`1.6.304`) |
 | :--- | :--- | :--- | :--- |
 | **书签树、图层树、版本比对、拆分裁切与查找替换** | ➖ 开源仓暂未包含 PDF 模块 | ⚠ 仅叠加图层，无法管理书签、比对、拆分与裁切 | ✔ **原生 `UNIVER_PDF` + 双版本文本与布局可视化比对弹窗 + 拆分提取弹窗 + 8 手柄裁切框 + `/Outlines` 书签树 + `/OCProperties` 图层面板 + 跨页查找替换** |
 | **口令加密、脚本脱敏、无障碍结构树与全格式互转** | ➖ 无 | ➖ 无加密、脚本脱敏、PDF/UA 与 Office 互转 | ✔ **128-bit 口令加密解密 + 二进制脚本与元数据脱敏 (`sanitizePdfBytes`) + PDF/UA `/StructTreeRoot` 无障碍检查修复 + 智能识表 + 纯 TS 转 `.docx / .xlsx / .pptx / .csv`** |
@@ -142,7 +142,7 @@
 
 ### 3.1 能力补齐与横向对比（对比 `@univerjs/docs` 基础底座 / `canvas-editor`）
 
-| 能力维度 | `@univerjs/docs` 通用开源底座 | `@hufe921/canvas-editor` (MIT) | `@yudaocode/univer-docs` (`1.6.303`) |
+| 能力维度 | `@univerjs/docs` 通用开源底座 | `@hufe921/canvas-editor` (MIT) | `@yudaocode/univer-docs` (`1.6.304`) |
 | :--- | :--- | :--- | :--- |
 | **画布实时富块、`/` 快捷指令与语法高亮** | ➖ 仅基础段落文本编辑 | ⚠ 偏传统表单控件，缺现代富块与代码高亮 | ✔ **画布提示块（信息/警告/成功/危险）、引用块、10 语言语法高亮代码块（行号/切换/复制）实时装饰 + `/` 斜杠快捷菜单与 Markdown 自动转换** |
 | **26 种原生图表、跨单元行内公式与内嵌表格** | ➖ 不支持原生图表或行内数据公式 | ➖ 无原生 `<c:chartSpace>` 与跨工作簿公式引擎 | ✔ **`word/charts/chart*.xml` 26 种图表双向读写 + 跨表格与跨工作簿实时行内数据公式 (`FDocumentFormula`) + 可计算内嵌迷你表格** |
@@ -178,7 +178,7 @@
 
 ### 4.1 能力补齐与横向对比（对比 Univer 开源底座 / 独立多维表组件）
 
-| 能力维度 | Univer 官方开源底座 | 常规轻量看板 / 数据表格组件 | `@yudaocode/univer-bases` (`1.6.303`) |
+| 能力维度 | Univer 官方开源底座 | 常规轻量看板 / 数据表格组件 | `@yudaocode/univer-bases` (`1.6.304`) |
 | :--- | :--- | :--- | :--- |
 | **微内核统一与多表关系建模** | ➖ 仅预留 `UNIVER_BASE` 枚举，无开源实现 | ⚠ 单表扁平 JSON，无跨表关系与共享撤销栈 | ✔ **原生挂载 `UNIVER_BASE` + 多数据表目录 + 双向对称关联 `link` (`symmetricFieldId` 自动反向同步) + 共享 `IUndoRedoService` 撤销重做** |
 | **30+ 种字段类型与结构化公式引擎** | ➖ 无 | ⚠ 仅文本/数字/单选等基础列 | ✔ **覆盖 `Progress` 进度条、`Group` 用户组、`RecordLink`、`Numbering`、`{ text, url }` 超链接等 30+ 类业务/审计/关系字段 + 支持 `Table[[#This Row],[Field]]` / `Table[Field]` 结构化引用与 `SUMIF/COUNTIF/AVERAGEIF` 表级聚合的公式引擎** |
@@ -208,7 +208,7 @@
 
 ### 5.1 能力补齐与横向对比（对比上游历史 `@univerjs/slides@1.3.1` / 常规网页幻灯片库）
 
-| 能力维度 | 上游开源仓历史包 | 常规 HTML 演示库（如 Reveal.js 等） | `@yudaocode/univer-slides` (`1.6.303`) |
+| 能力维度 | 上游开源仓历史包 | 常规 HTML 演示库（如 Reveal.js 等） | `@yudaocode/univer-slides` (`1.6.304`) |
 | :--- | :--- | :--- | :--- |
 | **`1.6.x` 兼容、编组 `<p:grpSp>`、平滑变形与母版** | ⚠ 停更于 `1.3.1`，无法与 `@univerjs/core@1.6.3` 混装 | ⚠ 纯代码或富文本展示，缺编组、自由舞台与母版 | ✔ **适配 `1.6.3` + 多元素编组/等比缩放解组 (`FGroup` 与 `<p:grpSp>` 往返) + 跨页平滑变形 (`Morph`) + 可视化母版视图 + 全稿跨页查找替换栏 (`Ctrl+F`)** |
 | **`.pptx` 口令加密、双向读写、评论与权限** | ➖ 无 `.pptx` 导入导出与加密权限 | ✖ 无法无损读写或加密保护标准 `.pptx` | ✔ **纯 TS `.pptx` 敏捷口令加密与双向编解码（含 `<p:grpSp>`、`<a:prstTxWarp>`、`<a:custGeom>`、`<p159:morph>`、`<a:hlinkClick>`）+ 评论线程 + 无障碍阅读顺序 + 对象级权限** |
@@ -230,7 +230,7 @@
 
 ### 6.1 能力补齐与横向对比（对比 Univer 开源底座 / 通用绘图白板库）
 
-| 能力维度 | Univer 官方开源底座 | 通用手绘白板或纯静态 Mermaid 渲染器 | `@yudaocode/univer-boards` (`1.6.303`) |
+| 能力维度 | Univer 官方开源底座 | 通用手绘白板或纯静态 Mermaid 渲染器 | `@yudaocode/univer-boards` (`1.6.304`) |
 | :--- | :--- | :--- | :--- |
 | **多泳道嵌套容器、私密风暴、激光笔与分组画框** | ➖ 仅预留 `UNIVER_BOARD` 枚举，无开源实现 | ⚠ 偏自由涂鸦，缺多泳道层级容器、主持控场与匿名共创 | ✔ **原生挂载 `UNIVER_BOARD` + 横向/纵向多泳道容器（拖拽调宽/折叠）与 `parentId + laneId` 嵌套联动平移 + 128+ 项 `FBoard` 标准门面 + 私密头脑风暴揭晓 + 全员聚光灯 + 配额投票排行榜 + 分组画框 (`Breakout Frame`)** |
 | **LaTeX 矢量公式、静态资源模具库与整板模板** | ➖ 无 | ⚠ 缺离线数学公式排版与标准化架构/流程模具 | ✔ **零依赖 LaTeX 数学公式卡片与行内 `$...$` 矢量渲染 + 4 套静态资源模具库 (`#resource=` 云架构/BPMN/线框/徽章) + 5 套多画框整板场景模板** |
@@ -253,12 +253,12 @@
 
 除六大办公引擎外，`@yudaocode/univer-runtime-bundle` 还内置了面向 **AI Agent 辅助起草审阅**、**跨文档实时数据联动** 与 **私有化轻量多人协同** 的跨端底座能力：
 
-1. **全栈六端 MCP 智能体工具集、确定性截图、内容执行器与编译器（`createUniverAgentTooling` + `renderUnitScreenshotSvg` + `prepareContentExecutionProgram`）**：
-   - 开箱提供覆盖 `Sheets / Docs / PDFs / Bases / Slides / Boards` 全部六端的标准 MCP 工具协议（含六端确定性 SVG 截图生成、幻灯片字形墨迹越界检测、白板实际路由连线穿模/交叉检测、`showUniverApiSymbols / inspectContent / prepareContentExecutionProgram` 智能体审阅编排，以及 **SVG 转可编辑幻灯片与 Typst 转分页文档编译器**）。
+1. **全栈六端 MCP 智能体工具集、统一 PDF 打印与版式校验器、API 符号检索与内容执行器（`createUniverAgentTooling` + `createUnitPdfPrinter` + `createUnitLayoutLint` + `createStandardApiReference` + `executeContentProgram`）**：
+   - 开箱提供覆盖 `Sheets / Docs / PDFs / Bases / Slides / Boards` 全部六端的标准 MCP 工具协议与编程式工厂（含六端统一 PDF 打印导出器 `createUnitPdfPrinter`、幻灯片与白板版式越界/连线穿模校验器 `createUnitLayoutLint`、全门面符号搜索渲染器 `createStandardApiReference`、带 `read` 只读变异拦截保护的内容执行器 `executeContentProgram`、`FUniver.runOnServer` 服务端脚本桥，以及 **SVG 转可编辑幻灯片、Typst 转分页文档与 SourceMap 双向 Markdown 编译器**）。
 2. **多单元声明式双向 HTML 数据绑定与 `window.univerBinding` 桥接（`renderHtmlView` + `createHtmlDataBindingEngine` + `mountBoundHtmlView`）**：
    - 支持通过 `renderHtmlView`、`window.univerBinding`、`data-univer-cell-text`、`data-univer-cell-model`（`<input> / <select> / <textarea> / checkbox / range` 双向同步并自动触发公式重算级联）、`data-univer-cell-subscribe` 与 `data-univer-range-subscribe` 将业务 HTML 视图与多个 `Sheets` 工作簿或 `Bases` 记录实时双向绑定。
-3. **跨六端七宿主面交互式联动嵌入与共享静态资源目录（`FEmbedHostSurface` + `createEmbedRegistry` + `mountEmbedBlockView` + `createStaticResourceCatalog`）**：
-   - 支持 `#unit=...` 与 `#resource=...` 标准资源引用解析（`parseResourceRef`）、七类宿主嵌入面（`doc-block / sheet-float / sheet-tab / pdf-page / slide-element / board-card / base-dashboard`）、`UniverChartEmbedPlugin` 跨文档图表数据源，以及 4 套跨端静态矢量模具目录。
+3. **跨六端七宿主面交互式联动嵌入、同构 SVG 安全清洗与 `ResourcePicker` 静态资源选择器（`FEmbedHostSurface` + `ResourcePicker` + `sanitizeResourceSvg` + `createStaticResourceCatalog`）**：
+   - 支持 `#unit=...` 与 `#resource=...` 标准资源引用解析（`parseResourceRef`）、带键盘导航与同构 SVG 安全脱敏（`sanitizeResourceSvg`）的 `ResourcePicker` 模态图标/模具选择器、七类宿主嵌入面（`doc-block / sheet-float / sheet-tab / pdf-page / slide-element / board-card / base-dashboard`）、`UniverChartEmbedPlugin` 跨文档图表数据源，以及 4 套跨端静态矢量模具目录。
 4. **跨六端版本历史抽屉、`FUnitComparison` 与多单元原子三路合并工作树（`mountVersionHistoryDrawer` + `prepareUnitComparison` + `Worktree`）**：
    - 支持全部六大引擎的时间窗口版本分组、里程碑命名与非破坏性历史恢复，提供 `univerAPI.prepareUnitComparison / compareUnitData` 分页比对会话，并支持跨多单元原子冻结、冲突检测与逐条采纳合并的 `Worktree` 审阅抽屉。
 5. **`FCollaboration` 协同门面、FIFO 独占租约池、7 套主题与 19 种语言（`univerAPI.getCollaboration()` + `acquireLease` + `createRealtimeCollabClient`）**：
@@ -281,7 +281,7 @@ pnpm dev
 # 构建全部 13 个 npm 子包 (ESM + CJS + .d.ts + CSS + 12 路自包含 browser/ CDN 包)
 pnpm build
 
-# 运行全仓发包门禁校验 + 597 项 Vitest 单测 + 20 组 Playwright 真实 Chrome E2E 测试
+# 运行全仓发包门禁校验 + 112 套 Vitest 单测 + 22 组 57 项 Playwright 真实 Chrome E2E 测试
 pnpm run release:check
 pnpm test
 pnpm test:e2e
@@ -323,13 +323,13 @@ const fileBytes = await handle.exportFile({ format: 'xlsx', target: 'browser' })
 无需本地配置 Vite / Webpack 或安装复杂依赖，浏览器直接通过原生 ESM `import()` 按需加载任意引擎与样式（已内置 `pdf.worker.min.js`、CMap 与标准字体资源）：
 
 ```ts
-import { createBrowserLoader } from 'https://cdn.jsdmirror.com/npm/@yudaocode/univer-runtime-bundle@1.6.303/browser/index.js';
+import { createBrowserLoader } from 'https://cdn.jsdmirror.com/npm/@yudaocode/univer-runtime-bundle@1.6.304/browser/index.js';
 
 const loader = createBrowserLoader(
-  'https://cdn.jsdmirror.com/npm/@yudaocode/univer-runtime-bundle@1.6.303/browser/',
+  'https://cdn.jsdmirror.com/npm/@yudaocode/univer-runtime-bundle@1.6.304/browser/',
   {
-    expectedVersion: '1.6.303',
-    expectedManifestIntegrity: 'sha384-SquZjjeoXAACR20X/ogtwACLmblgJzptFnLLyuAxvyBG+2cjWBncNKwclQqXYaoA',
+    expectedVersion: '1.6.304',
+    expectedManifestIntegrity: 'sha384-99PzH0IkcnvjtGI6NWXIPn6Mb5HVUsgaVc7++PH5iBecg2cqUvJi6N1/dzQMR7gC',
   }
 );
 

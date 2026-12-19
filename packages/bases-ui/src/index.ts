@@ -1,4 +1,4 @@
-export const VERSION = '1.6.303';
+export const VERSION = '1.6.304';
 
 export * from './plugin';
 export * from './services/base-ui-state.service';

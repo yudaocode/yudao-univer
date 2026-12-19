@@ -1,6 +1,6 @@
 {
   "name": "@yudaocode/univer-sheets",
-  "version": "1.6.303",
+  "version": "1.6.304",
   "description": "Univer Sheets enterprise enhancement core plugin: zero-dependency OOXML XLSX/XLS/CSV/HTML/PDF IO, cross-tab dataset expansion, pivot/chart engine & backend IO SPI",
   "license": "Apache-2.0",
   "homepage": "https://github.com/yudaocode/yudao-univer#readme",
@@ -56,7 +56,17 @@
     "@univerjs/core": "^1.6.3",
     "@univerjs/engine-formula": "^1.6.3",
     "@univerjs/sheets": "^1.6.3",
+    "@univerjs/sheets-drawing": "^1.6.3",
+    "@univerjs/thread-comment": "^1.6.3",
     "rxjs": ">=7.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@univerjs/sheets-drawing": {
+      "optional": true
+    },
+    "@univerjs/thread-comment": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "@univerjs/core": "1.6.3",

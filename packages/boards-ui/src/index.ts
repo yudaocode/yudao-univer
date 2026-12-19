@@ -72,11 +72,15 @@ export {
 export { BoardsMainView } from './views/BoardsMainView';
 export {
   BoardsInfiniteCanvas,
+  BoardsInfiniteCanvas as BoardCanvasView,
   buildDropReparentElementUpdates,
   computeResizedSwimlaneContainer,
 } from './views/canvas/BoardsInfiniteCanvas';
 export { BoardsStatusBar } from './views/footer/BoardsStatusBar';
-export { BoardsInspectorPanel } from './views/inspector/BoardsInspectorPanel';
+export {
+  BoardsInspectorPanel,
+  BoardsInspectorPanel as BoardInspectorPanel,
+} from './views/inspector/BoardsInspectorPanel';
 export {
   BoardsLeftSidebar,
   type BoardsLeftTab,
@@ -104,4 +108,4 @@ export {
   type IBoardsVotingModalProps,
 } from './views/modals/BoardsVotingModal';
 
-export const VERSION = '1.6.303';
+export const VERSION = '1.6.304';
