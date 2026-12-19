@@ -32,6 +32,9 @@ export {
   type IBoardLoadedEventParams,
   type IBoardSelectionChangedEventParams,
   type IFBoardEventNameMixin,
+  type IFormulaShapeFacadeRef,
+  type IFormulaShapeResult,
   type IFormulaShapeResultChangedEventParams,
+  type IShapeRef,
 } from './f-event';
 export { FUniverBoardsMixin, type IFUniverBoardsMixin } from './f-univer';

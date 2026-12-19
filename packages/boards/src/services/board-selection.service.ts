@@ -106,6 +106,8 @@ export interface IBoardSelectionService {
   readonly spotlight$: Observable<IBoardSpotlightState>;
   readonly presenterHandoff$: Observable<IBoardPresenterHandoffEvent | null>;
   readonly laserStrokes$: Observable<IBoardLaserStroke[]>;
+  readonly inkAnchorEditElementId$: Observable<string | null>;
+  readonly inkActiveAnchorIndex$: Observable<number | null>;
 
   getSelectedIds(): string[];
   selectElements(ids: string[]): void;
@@ -114,6 +116,11 @@ export interface IBoardSelectionService {
 
   getEditingElementId(): string | null;
   setEditingElement(id: string | null): void;
+
+  getInkAnchorEditElementId(): string | null;
+  setInkAnchorEditElementId(id: string | null): void;
+  getInkActiveAnchorIndex(): number | null;
+  setInkActiveAnchorIndex(index: number | null): void;
 
   getActiveTool(): BoardActiveTool;
   setActiveTool(tool: BoardActiveTool): void;
@@ -247,6 +254,12 @@ export class BoardSelectionService extends Disposable implements IBoardSelection
   readonly laserStrokes$ = this._laserStrokes$.asObservable();
   private _laserSeq = 0;
 
+  private readonly _inkAnchorEditElementId$ = new BehaviorSubject<string | null>(null);
+  readonly inkAnchorEditElementId$ = this._inkAnchorEditElementId$.asObservable();
+
+  private readonly _inkActiveAnchorIndex$ = new BehaviorSubject<number | null>(null);
+  readonly inkActiveAnchorIndex$ = this._inkActiveAnchorIndex$.asObservable();
+
   constructor(
     @Optional(ICommandService) private readonly _commandService?: ICommandService,
     @Optional(IUniverInstanceService)
@@ -274,6 +287,8 @@ export class BoardSelectionService extends Disposable implements IBoardSelection
     this._spotlight$.complete();
     this._presenterHandoff$.complete();
     this._laserStrokes$.complete();
+    this._inkAnchorEditElementId$.complete();
+    this._inkActiveAnchorIndex$.complete();
   }
 
   getSelectedIds(): string[] {
@@ -283,20 +298,33 @@ export class BoardSelectionService extends Disposable implements IBoardSelection
   selectElements(ids: string[]): void {
     const unique = Array.from(new Set(ids));
     this._selectedIds$.next(unique);
+    const activeInkId = this._inkAnchorEditElementId$.getValue();
+    if (activeInkId && !unique.includes(activeInkId)) {
+      this._inkAnchorEditElementId$.next(null);
+      this._inkActiveAnchorIndex$.next(null);
+    }
   }
 
   toggleSelectElement(id: string): void {
     const current = this._selectedIds$.getValue();
-    if (current.includes(id)) {
-      this._selectedIds$.next(current.filter((item) => item !== id));
-    } else {
-      this._selectedIds$.next([...current, id]);
+    const next = current.includes(id)
+      ? current.filter((item) => item !== id)
+      : [...current, id];
+    this._selectedIds$.next(next);
+    const activeInkId = this._inkAnchorEditElementId$.getValue();
+    if (activeInkId && !next.includes(activeInkId)) {
+      this._inkAnchorEditElementId$.next(null);
+      this._inkActiveAnchorIndex$.next(null);
     }
   }
 
   clearSelection(): void {
     if (this._selectedIds$.getValue().length > 0) {
       this._selectedIds$.next([]);
+    }
+    if (this._inkAnchorEditElementId$.getValue() !== null) {
+      this._inkAnchorEditElementId$.next(null);
+      this._inkActiveAnchorIndex$.next(null);
     }
   }
 
@@ -306,6 +334,27 @@ export class BoardSelectionService extends Disposable implements IBoardSelection
 
   setEditingElement(id: string | null): void {
     this._editingElementId$.next(id);
+  }
+
+  getInkAnchorEditElementId(): string | null {
+    return this._inkAnchorEditElementId$.getValue();
+  }
+
+  setInkAnchorEditElementId(id: string | null): void {
+    this._inkAnchorEditElementId$.next(id);
+    if (id === null) {
+      this._inkActiveAnchorIndex$.next(null);
+    } else if (this._inkActiveAnchorIndex$.getValue() === null) {
+      this._inkActiveAnchorIndex$.next(0);
+    }
+  }
+
+  getInkActiveAnchorIndex(): number | null {
+    return this._inkActiveAnchorIndex$.getValue();
+  }
+
+  setInkActiveAnchorIndex(index: number | null): void {
+    this._inkActiveAnchorIndex$.next(index);
   }
 
   getActiveTool(): BoardActiveTool {

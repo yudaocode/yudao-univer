@@ -476,6 +476,154 @@ export class FShape extends FBase {
     return false;
   }
 
+  private _formatFormulaNumber(val: string | number | boolean | null | undefined, pattern?: string): string {
+    if (val === null || val === undefined) return '';
+    if (typeof val !== 'number' || !Number.isFinite(val) || !pattern) {
+      return String(val);
+    }
+    const prefixMatch = /^([^0#,.\-%]*)/.exec(pattern);
+    const prefix = prefixMatch ? prefixMatch[1] : '';
+    const isPercent = pattern.includes('%');
+    const scaled = isPercent ? val * 100 : val;
+    const decMatch = /\.([0#]+)/.exec(pattern);
+    const decimals = decMatch ? decMatch[1].length : 0;
+    const useGrouping = pattern.includes(',');
+    const formattedNum = scaled.toLocaleString('en-US', {
+      minimumFractionDigits: decimals,
+      maximumFractionDigits: decimals,
+      useGrouping,
+    });
+    return `${prefix}${formattedNum}${isPercent ? '%' : ''}`;
+  }
+
+  isFormulaShape(): boolean {
+    const el = this._model.getElement(this._elementId);
+    return Boolean(el && el.type === 'shape' && el.shapeData?.formulaBinding?.formula);
+  }
+
+  getFormula(): string | undefined {
+    const el = this._model.getElement(this._elementId);
+    return el && el.type === 'shape' ? el.shapeData?.formulaBinding?.formula : undefined;
+  }
+
+  setFormula(
+    expressionOrConfig:
+      | string
+      | { formula: string; externalReferences?: Array<Record<string, unknown>> }
+  ): this {
+    const el = this._model.getElement(this._elementId);
+    if (!el || el.type !== 'shape') return this;
+    const rawFormula =
+      typeof expressionOrConfig === 'string'
+        ? expressionOrConfig
+        : expressionOrConfig?.formula;
+    const trimmed = String(rawFormula ?? '').trim();
+    let evaluated: string | number = trimmed;
+    if (trimmed.startsWith('=')) {
+      const expr = trimmed.slice(1).trim();
+      if (/^[0-9+\-*/().\s]+$/.test(expr)) {
+        try {
+          const val = Function(`"use strict"; return (${expr});`)();
+          if (typeof val === 'number' && Number.isFinite(val)) {
+            evaluated = val;
+          }
+        } catch {
+          evaluated = '#VALUE!';
+        }
+      }
+    }
+    const nextSd: IBoardShapeData = Tools.deepClone(el.shapeData ?? {});
+    const pattern = nextSd.formulaBinding?.numberFormat?.pattern;
+    const formatted = this._formatFormulaNumber(evaluated, pattern);
+    nextSd.formulaBinding = {
+      ...(nextSd.formulaBinding ?? { formula: trimmed }),
+      formula: trimmed,
+      ...(typeof expressionOrConfig === 'object' && expressionOrConfig?.externalReferences
+        ? { externalReferences: Tools.deepClone(expressionOrConfig.externalReferences) }
+        : {}),
+      lastValue: {
+        value: evaluated,
+        formatted,
+      },
+    };
+    this._commandService.syncExecuteCommand(UpdateBoardElementsCommand.id, {
+      unitId: this._model.getUnitId(),
+      updates: [{ id: this._elementId, patch: { text: formatted, shapeData: nextSd } }],
+    });
+    return this;
+  }
+
+  clearFormula(): this {
+    const el = this._model.getElement(this._elementId);
+    if (!el || el.type !== 'shape') return this;
+    const nextSd: IBoardShapeData = Tools.deepClone(el.shapeData ?? {});
+    delete nextSd.formulaBinding;
+    this._commandService.syncExecuteCommand(UpdateBoardElementsCommand.id, {
+      unitId: this._model.getUnitId(),
+      updates: [{ id: this._elementId, patch: { shapeData: nextSd } }],
+    });
+    return this;
+  }
+
+  getFormulaResult(): string | number | boolean | null | undefined {
+    const el = this._model.getElement(this._elementId);
+    return el && el.type === 'shape'
+      ? el.shapeData?.formulaBinding?.lastValue?.value
+      : undefined;
+  }
+
+  getFormulaNumberFormat(): string | undefined {
+    const el = this._model.getElement(this._elementId);
+    return el && el.type === 'shape'
+      ? el.shapeData?.formulaBinding?.numberFormat?.pattern
+      : undefined;
+  }
+
+  setFormulaNumberFormat(numberFormat: string): this {
+    const el = this._model.getElement(this._elementId);
+    if (!el || el.type !== 'shape') return this;
+    const nextSd: IBoardShapeData = Tools.deepClone(el.shapeData ?? {});
+    const prevVal = nextSd.formulaBinding?.lastValue?.value;
+    const formatted =
+      prevVal !== undefined ? this._formatFormulaNumber(prevVal, numberFormat) : el.text;
+    nextSd.formulaBinding = {
+      formula: nextSd.formulaBinding?.formula ?? '',
+      ...(nextSd.formulaBinding ?? {}),
+      numberFormat: { pattern: numberFormat },
+      ...(prevVal !== undefined
+        ? { lastValue: { value: prevVal, formatted } }
+        : {}),
+    };
+    this._commandService.syncExecuteCommand(UpdateBoardElementsCommand.id, {
+      unitId: this._model.getUnitId(),
+      updates: [{ id: this._elementId, patch: { text: formatted, shapeData: nextSd } }],
+    });
+    return this;
+  }
+
+  isFormulaAnimationEnabled(): boolean {
+    const el = this._model.getElement(this._elementId);
+    return Boolean(
+      el && el.type === 'shape' && el.shapeData?.formulaBinding?.animationEnabled
+    );
+  }
+
+  setFormulaAnimationEnabled(enabled: boolean): this {
+    const el = this._model.getElement(this._elementId);
+    if (!el || el.type !== 'shape') return this;
+    const nextSd: IBoardShapeData = Tools.deepClone(el.shapeData ?? {});
+    nextSd.formulaBinding = {
+      formula: nextSd.formulaBinding?.formula ?? '',
+      ...(nextSd.formulaBinding ?? {}),
+      animationEnabled: enabled,
+    };
+    this._commandService.syncExecuteCommand(UpdateBoardElementsCommand.id, {
+      unitId: this._model.getUnitId(),
+      updates: [{ id: this._elementId, patch: { shapeData: nextSd } }],
+    });
+    return this;
+  }
+
   private _reorderSingle(mode: 'front' | 'back' | 'forward' | 'backward'): boolean {
     const order = this._model.getElementOrder();
     const idx = order.indexOf(this._elementId);

@@ -170,10 +170,26 @@ export interface IBasicShapeData {
   textRectIncludesPresetInset?: boolean;
 }
 
+export interface IBoardShapeFormulaBinding {
+  formula: string;
+  externalReferences?: Array<Record<string, unknown>>;
+  numberFormat?: {
+    pattern: string;
+  };
+  animationEnabled?: boolean;
+  lastValue?: {
+    value?: string | number | boolean | null;
+    formatted?: string;
+  };
+}
+
 export interface IBoardShapePath {
+  path?: string;
   w?: number;
   h?: number;
-  fill?: string;
+  width?: number;
+  height?: number;
+  fill?: string | boolean;
   stroke?: boolean;
   fillColor?: string;
   strokeWidth?: number;
@@ -184,12 +200,15 @@ export interface IBoardShapePath {
 
 export interface IBoardShapeGeometry {
   pathLst?: IBoardShapePath[];
+  paths?: IBoardShapePath[];
   strokeReferenceSize?: { width: number; height: number };
   [key: string]: unknown;
 }
 
 export interface IBoardShapeData extends IBasicShapeData {
   customGeometry?: IBoardShapeGeometry;
+  geometry?: IBoardShapeGeometry;
+  formulaBinding?: IBoardShapeFormulaBinding;
   compartmentText?: boolean;
   strokeReferenceSize?: { width: number; height: number };
 }

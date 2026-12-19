@@ -1160,9 +1160,40 @@ export class FShape extends FPageElement {
     return this.getData()?.shapeData?.formulaBinding?.formula;
   }
 
-  setFormula(expression: string): this {
+  private _formatFormulaDisplayValue(
+    val: string | number | boolean | null | undefined,
+    pattern?: string
+  ): string {
+    if (val === null || val === undefined) return '';
+    if (typeof val !== 'number' || !Number.isFinite(val) || !pattern) {
+      return String(val);
+    }
+    const prefixMatch = /^([^0#,.\-%]*)/.exec(pattern);
+    const prefix = prefixMatch ? prefixMatch[1] : '';
+    const isPercent = pattern.includes('%');
+    const scaled = isPercent ? val * 100 : val;
+    const decMatch = /\.([0#]+)/.exec(pattern);
+    const decimals = decMatch ? decMatch[1].length : 0;
+    const useGrouping = pattern.includes(',');
+    const formattedNum = scaled.toLocaleString('en-US', {
+      minimumFractionDigits: decimals,
+      maximumFractionDigits: decimals,
+      useGrouping,
+    });
+    return `${prefix}${formattedNum}${isPercent ? '%' : ''}`;
+  }
+
+  setFormula(
+    expressionOrConfig:
+      | string
+      | { formula: string; externalReferences?: Array<Record<string, unknown>> }
+  ): this {
     const sd = this.getShapeData();
-    const trimmed = String(expression ?? '').trim();
+    const rawExpr =
+      typeof expressionOrConfig === 'string'
+        ? expressionOrConfig
+        : expressionOrConfig?.formula;
+    const trimmed = String(rawExpr ?? '').trim();
     let evaluated: string | number = trimmed;
     if (trimmed.startsWith('=')) {
       const expr = trimmed.slice(1).trim();
@@ -1177,17 +1208,23 @@ export class FShape extends FPageElement {
         }
       }
     }
+    const pattern = sd.formulaBinding?.numberFormat?.pattern;
+    const formatted = this._formatFormulaDisplayValue(evaluated, pattern);
     sd.formulaBinding = {
       ...(sd.formulaBinding ?? { formula: trimmed }),
       formula: trimmed,
-      lastValue: { value: evaluated, formatted: String(evaluated) },
+      lastValue: { value: evaluated, formatted },
     };
     const patch: Record<string, unknown> = { shapeData: sd };
     if (this.getData()?.type === 'shape' || this.getData()?.type === 'text') {
-      patch.text = String(evaluated);
+      patch.text = formatted;
     }
     this._patchElement(patch as Partial<ISlideElement>);
     return this;
+  }
+
+  clearFormula(): this {
+    return this.removeFormula();
   }
 
   removeFormula(): this {
@@ -1207,12 +1244,27 @@ export class FShape extends FPageElement {
 
   setFormulaNumberFormat(numberFormat: string): this {
     const sd = this.getShapeData();
+    const prevVal = sd.formulaBinding?.lastValue?.value;
+    const formatted =
+      prevVal !== undefined
+        ? this._formatFormulaDisplayValue(prevVal, numberFormat)
+        : undefined;
     sd.formulaBinding = {
       formula: sd.formulaBinding?.formula ?? '',
       ...sd.formulaBinding,
       numberFormat: { pattern: numberFormat },
+      ...(prevVal !== undefined
+        ? { lastValue: { value: prevVal, formatted } }
+        : {}),
     };
-    this._patchElement({ shapeData: sd });
+    const patch: Record<string, unknown> = { shapeData: sd };
+    if (
+      formatted !== undefined &&
+      (this.getData()?.type === 'shape' || this.getData()?.type === 'text')
+    ) {
+      patch.text = formatted;
+    }
+    this._patchElement(patch as Partial<ISlideElement>);
     return this;
   }
 

@@ -14,16 +14,20 @@ import {
   AssignBoardBreakoutFrameCommand,
   BoardSelectionService,
   type BoardUnitModel,
+  buildPenSvgPath,
   CastBoardSessionVoteCommand,
+  convertBrushModelToPenModel,
   createBoardContainerElement,
   createBoardSwimlaneElement,
   createBoardTextBoxShapeElement,
   createSampleArchitectureBoardData,
+  getInkModelBounds,
   IBoardSelectionService,
   RevealPrivateBrainstormCommand,
   StartBoardVotingSessionCommand,
   StartPrivateBrainstormCommand,
   UniverBoardsPlugin,
+  UpdateBoardElementsCommand,
 } from '@yudaocode/univer-boards';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -532,6 +536,109 @@ describe('@yudaocode/univer-boards-ui workbench plugin, SSR views, Mermaid studi
     expect(
       await commandService.executeCommand(ExportBoardImageOperation.id, { format: 'svg' })
     ).toBe(true);
+
+    errSpy.mockRestore();
+    univer.dispose();
+  });
+
+  it('renders Vector Ink Convert-to-Pen, Edit Anchors, and Bezier tangent handles on BoardsInspectorPanel and BoardsInfiniteCanvas', () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const univer = new Univer({ locale: LocaleType.ZH_CN });
+    univer.registerPlugin(UniverBoardsPlugin);
+
+    const injector = univer.__getInjector();
+    if (!injector.has(IBoardSelectionService)) {
+      injector.add([IBoardSelectionService, { useClass: BoardSelectionService }]);
+    }
+
+    const instanceService = injector.get(IUniverInstanceService);
+    const commandService = injector.get(ICommandService);
+    const selectionService = injector.get(IBoardSelectionService);
+
+    const unit = instanceService.createUnit<Record<string, unknown>, BoardUnitModel>(
+      UniverInstanceType.UNIVER_BOARD,
+      createSampleArchitectureBoardData({ id: 'board-ink-ui-test' }) as unknown as Record<string, unknown>
+    );
+
+    const rawPoints = [
+      { x: 40, y: 120, pressure: 0.5 },
+      { x: 100, y: 60, pressure: 0.7 },
+      { x: 180, y: 140, pressure: 0.6 },
+      { x: 260, y: 90, pressure: 0.5 },
+    ];
+    expect(
+      commandService.syncExecuteCommand(AddBoardElementsCommand.id, {
+        unitId: unit.getUnitId(),
+        elements: [
+          {
+            id: 'ink-wave-1',
+            type: 'ink',
+            points: rawPoints,
+            stroke: '#2563EB',
+            strokeWidth: 4,
+            opacity: 1,
+            x: 40,
+            y: 60,
+            width: 220,
+            height: 80,
+          },
+        ],
+      })
+    ).toBe(true);
+
+    selectionService.selectElements(['ink-wave-1']);
+
+    const ConnectedInspector = connectInjector(BoardsInspectorPanel, injector);
+    const ConnectedCanvas = connectInjector(BoardsInfiniteCanvas, injector);
+
+    const initialInspectorHtml = renderToStaticMarkup(React.createElement(ConnectedInspector));
+    expect(initialInspectorHtml).toContain('data-testid="boards-ink-inspector"');
+    expect(initialInspectorHtml).toContain('data-testid="board-ink-convert-to-pen"');
+    expect(initialInspectorHtml).toContain('转为贝塞尔钢笔路径');
+    expect(initialInspectorHtml).toContain('data-testid="board-ink-toggle-anchor-edit"');
+    expect(initialInspectorHtml).toContain('编辑锚点');
+
+    const penModel = convertBrushModelToPenModel({
+      kind: 'brush',
+      points: rawPoints.map((p, idx) => ({ ...p, t: idx })),
+      color: '#2563EB',
+      width: 4,
+      opacity: 1,
+    });
+    const pathData = buildPenSvgPath(penModel, { x: 0, y: 0 });
+    const bounds = getInkModelBounds(penModel);
+
+    expect(
+      commandService.syncExecuteCommand(UpdateBoardElementsCommand.id, {
+        unitId: unit.getUnitId(),
+        updates: [
+          {
+            id: 'ink-wave-1',
+            patch: {
+              penModel,
+              pathData,
+              x: bounds.left,
+              y: bounds.top,
+              width: Math.max(4, bounds.width),
+              height: Math.max(4, bounds.height),
+            },
+          },
+        ],
+      })
+    ).toBe(true);
+
+    selectionService.setInkAnchorEditElementId('ink-wave-1');
+    selectionService.setInkActiveAnchorIndex(1);
+
+    const editInspectorHtml = renderToStaticMarkup(React.createElement(ConnectedInspector));
+    expect(editInspectorHtml).toContain('data-testid="board-ink-cycle-anchor-type"');
+    expect(editInspectorHtml).toContain('data-testid="board-ink-delete-anchor"');
+
+    const editCanvasHtml = renderToStaticMarkup(React.createElement(ConnectedCanvas));
+    expect(editCanvasHtml).toContain('data-testid="board-ink-anchor-overlay"');
+    expect(editCanvasHtml).toContain('data-testid="board-ink-anchor-handle"');
+    expect(editCanvasHtml).toContain('data-testid="board-ink-tangent-line"');
+    expect(editCanvasHtml).toContain(' C ');
 
     errSpy.mockRestore();
     univer.dispose();

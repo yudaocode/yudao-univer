@@ -19,7 +19,7 @@ import {
   type BoardTableBorderPresetEnum,
   type BoardUnitModel,
   canUserEditBoardElement,
-  type ChartTypeString,
+  ChartTypeString,
   DeleteBoardElementsCommand,
   getBoardElementPermissionObjectId,
   getMindmapDescendantIds,
@@ -1201,8 +1201,59 @@ export interface IBoardChartBuildSpec {
   laneId?: string;
 }
 
+function normalizeBoardChartDataInput(
+  input:
+    | { categories?: string[]; series?: IBoardChartSeries[] }
+    | Array<Array<string | number | boolean | null | undefined>>
+    | Record<string, unknown>
+): { categories: string[]; series: IBoardChartSeries[] } | null {
+  if (Array.isArray(input)) {
+    if (input.length === 0) return { categories: [], series: [] };
+    const firstRow = Array.isArray(input[0]) ? input[0] : [];
+    const hasHeaderRow =
+      input.length > 1 && firstRow.slice(1).some((cell) => typeof cell === 'string' && isNaN(Number(cell)));
+    const dataRows = hasHeaderRow ? input.slice(1) : input;
+    const colCount = Math.max(2, ...input.map((r) => (Array.isArray(r) ? r.length : 0)));
+    const categories = dataRows.map((r, idx) => String((Array.isArray(r) ? r[0] : undefined) ?? `Item ${idx + 1}`));
+    const series: IBoardChartSeries[] = [];
+    const palette = ['#2563EB', '#10B981', '#F59E0B', '#EF4444', '#8B5CF6', '#06B6D4'];
+    for (let c = 1; c < colCount; c++) {
+      const headerCell = hasHeaderRow ? firstRow[c] : undefined;
+      series.push({
+        name: headerCell != null && String(headerCell).trim() ? String(headerCell) : `Series ${c}`,
+        values: dataRows.map((r) => {
+          const raw = Array.isArray(r) ? r[c] : 0;
+          const num = Number(raw);
+          return Number.isFinite(num) ? num : 0;
+        }),
+        color: palette[(c - 1) % palette.length],
+      });
+    }
+    return { categories, series };
+  }
+  if (input && typeof input === 'object') {
+    const obj = input as { categories?: unknown; series?: unknown; data?: unknown };
+    if (Array.isArray(obj.data)) {
+      return normalizeBoardChartDataInput(
+        obj.data as Array<Array<string | number | boolean | null | undefined>>
+      );
+    }
+    if (Array.isArray(obj.categories) && Array.isArray(obj.series)) {
+      return {
+        categories: obj.categories.map((c) => String(c)),
+        series: (obj.series as IBoardChartSeries[]).map((s, idx) => ({
+          name: s?.name ?? `Series ${idx + 1}`,
+          values: Array.isArray(s?.values) ? s.values.map((v) => Number(v) || 0) : [],
+          ...(s?.color ? { color: s.color } : {}),
+        })),
+      };
+    }
+  }
+  return null;
+}
+
 export class FBoardChartBuilder extends FBase {
-  private _spec: IBoardChartBuildSpec;
+  private _spec: IBoardChartBuildSpec & { extraConfig?: Record<string, unknown>; zOrder?: number };
 
   constructor(
     private readonly _model: BoardUnitModel,
@@ -1211,12 +1262,14 @@ export class FBoardChartBuilder extends FBase {
   ) {
     super();
     this._spec = {
-      chartType: initial?.chartType ?? 'column',
+      chartType: initial?.chartType || ChartTypeString.Column,
       title: initial?.title ?? 'Chart',
       ...(initial?.subtitle ? { subtitle: initial.subtitle } : {}),
-      categories: initial?.categories ? [...initial.categories] : ['Q1', 'Q2', 'Q3', 'Q4'],
-      series: initial?.series
-        ? initial.series.map((s) => ({ ...s, values: [...s.values] }))
+      categories: Array.isArray(initial?.categories)
+        ? [...initial.categories]
+        : ['Q1', 'Q2', 'Q3', 'Q4'],
+      series: Array.isArray(initial?.series)
+        ? initial.series.map((s) => ({ ...s, values: Array.isArray(s.values) ? [...s.values] : [] }))
         : [{ name: 'Series 1', values: [24, 36, 30, 48], color: '#2563EB' }],
       left: initial?.left ?? 120,
       top: initial?.top ?? 120,
@@ -1226,22 +1279,53 @@ export class FBoardChartBuilder extends FBase {
       ...(initial?.chartId ? { chartId: initial.chartId } : {}),
       ...(initial?.parentId ? { parentId: initial.parentId } : {}),
       ...(initial?.laneId ? { laneId: initial.laneId } : {}),
+      extraConfig: {},
     };
   }
 
+  private _patchExtra(key: string, value: unknown): this {
+    this._spec.extraConfig = { ...(this._spec.extraConfig ?? {}), [key]: value };
+    return this;
+  }
+
+  private _deleteExtra(key: string): this {
+    if (this._spec.extraConfig) {
+      delete this._spec.extraConfig[key];
+    }
+    return this;
+  }
+
+  getType(): BoardChartType {
+    return this._spec.chartType;
+  }
+
+  setType(chartType: ChartTypeString | BoardChartType): this {
+    this._spec.chartType = chartType || ChartTypeString.Column;
+    return this;
+  }
+
   setChartType(chartType: ChartTypeString | BoardChartType): this {
-    this._spec.chartType = chartType;
-    return this;
+    return this.setType(chartType);
   }
 
-  setTitle(title: string): this {
-    this._spec.title = title;
-    return this;
+  setTitle(title: string | { text?: string; [k: string]: unknown }): this {
+    this._spec.title = typeof title === 'string' ? title : String(title?.text ?? '');
+    return this._patchExtra('titleSpec', title);
   }
 
-  setSubtitle(subtitle: string): this {
-    this._spec.subtitle = subtitle;
-    return this;
+  clearTitle(): this {
+    this._spec.title = '';
+    return this._deleteExtra('titleSpec');
+  }
+
+  setSubtitle(subtitle: string | { text?: string; [k: string]: unknown }): this {
+    this._spec.subtitle = typeof subtitle === 'string' ? subtitle : String(subtitle?.text ?? '');
+    return this._patchExtra('subtitleSpec', subtitle);
+  }
+
+  clearSubtitle(): this {
+    delete this._spec.subtitle;
+    return this._deleteExtra('subtitleSpec');
   }
 
   setCategories(categories: string[]): this {
@@ -1249,8 +1333,19 @@ export class FBoardChartBuilder extends FBase {
     return this;
   }
 
-  setSeries(series: IBoardChartSeries[]): this {
-    this._spec.series = series.map((s) => ({ ...s, values: [...s.values] }));
+  setSeries(series: IBoardChartSeries[] | number, style?: unknown): this {
+    if (Array.isArray(series)) {
+      this._spec.series = series.map((s) => ({ ...s, values: [...s.values] }));
+      return this;
+    }
+    return this._patchExtra(`series_${series}`, style);
+  }
+
+  clearSeries(seriesIndex?: number): this {
+    if (typeof seriesIndex === 'number') {
+      return this._deleteExtra(`series_${seriesIndex}`);
+    }
+    this._spec.series = [];
     return this;
   }
 
@@ -1259,10 +1354,38 @@ export class FBoardChartBuilder extends FBase {
     return this;
   }
 
-  setDataSource(dataSource: { categories: string[]; series: IBoardChartSeries[] }): this {
-    this._spec.categories = [...dataSource.categories];
-    this._spec.series = dataSource.series.map((s) => ({ ...s, values: [...s.values] }));
+  setDataSource(
+    dataSource:
+      | { categories: string[]; series: IBoardChartSeries[] }
+      | Array<Array<string | number | boolean | null | undefined>>
+      | Record<string, unknown>
+  ): this {
+    const normalized = normalizeBoardChartDataInput(dataSource);
+    if (normalized) {
+      this._spec.categories = normalized.categories;
+      this._spec.series = normalized.series;
+    } else {
+      this._patchExtra('rawSource', dataSource);
+    }
     return this;
+  }
+
+  setSource(
+    source:
+      | { categories: string[]; series: IBoardChartSeries[] }
+      | Array<Array<string | number | boolean | null | undefined>>
+      | Record<string, unknown>
+  ): this {
+    return this.setDataSource(source);
+  }
+
+  setData(
+    data:
+      | { categories: string[]; series: IBoardChartSeries[] }
+      | Array<Array<string | number | boolean | null | undefined>>
+      | Record<string, unknown>
+  ): this {
+    return this.setDataSource(data);
   }
 
   setPosition(left: number, top: number): this {
@@ -1285,6 +1408,238 @@ export class FBoardChartBuilder extends FBase {
     this._spec.parentId = parentId;
     this._spec.laneId = laneId;
     return this;
+  }
+
+  setContainer(containerId: string | null): this {
+    if (!containerId) {
+      delete this._spec.parentId;
+      delete this._spec.laneId;
+    } else {
+      this._spec.parentId = containerId;
+    }
+    return this;
+  }
+
+  setLane(laneId: string | null): this {
+    if (!laneId) {
+      delete this._spec.laneId;
+    } else {
+      this._spec.laneId = laneId;
+    }
+    return this;
+  }
+
+  setZOrder(index: number): this {
+    this._spec.zOrder = index;
+    return this._patchExtra('zOrder', index);
+  }
+
+  setTheme(theme: string): this {
+    return this._patchExtra('theme', theme);
+  }
+
+  clearTheme(): this {
+    return this._deleteExtra('theme');
+  }
+
+  setPalette(palette: readonly string[]): this {
+    if (Array.isArray(palette) && palette.length > 0) {
+      this._spec.series = this._spec.series.map((s, idx) => ({
+        ...s,
+        color: palette[idx % palette.length],
+      }));
+    }
+    return this._patchExtra('palette', palette);
+  }
+
+  clearPalette(): this {
+    return this._deleteExtra('palette');
+  }
+
+  setLegend(legend: unknown): this {
+    return this._patchExtra('legend', legend);
+  }
+
+  clearLegend(): this {
+    return this._deleteExtra('legend');
+  }
+
+  setAppearance(targetOrSpec: unknown, spec?: unknown): this {
+    return this._patchExtra('appearance', spec !== undefined ? { target: targetOrSpec, spec } : targetOrSpec);
+  }
+
+  clearAppearance(target?: unknown): this {
+    return target !== undefined ? this._patchExtra('clearedAppearance', target) : this._deleteExtra('appearance');
+  }
+
+  setAllSeriesStyle(targetOrSpec: unknown, spec?: unknown): this {
+    return this._patchExtra('allSeriesStyle', spec !== undefined ? { target: targetOrSpec, spec } : targetOrSpec);
+  }
+
+  clearAllSeriesStyle(target?: unknown): this {
+    return target !== undefined ? this._patchExtra('clearedAllSeriesStyle', target) : this._deleteExtra('allSeriesStyle');
+  }
+
+  clearAllSeriesOverrides(): this {
+    return this._deleteExtra('seriesOverrides');
+  }
+
+  setSeriesToCategory(enabled = true): this {
+    return this._patchExtra('seriesToCategory', enabled);
+  }
+
+  setCategoryField(index: number): this {
+    return this._patchExtra('categoryField', index);
+  }
+
+  clearCategoryField(): this {
+    return this._deleteExtra('categoryField');
+  }
+
+  setCategoryFields(indexes: readonly number[]): this {
+    return this._patchExtra('categoryFields', [...indexes]);
+  }
+
+  clearCategoryFields(): this {
+    return this._deleteExtra('categoryFields');
+  }
+
+  setValueFields(indexes: readonly number[]): this {
+    return this._patchExtra('valueFields', [...indexes]);
+  }
+
+  clearValueFields(): this {
+    return this._deleteExtra('valueFields');
+  }
+
+  setAggregation(targetOrSpec: unknown, spec?: unknown): this {
+    return this._patchExtra('aggregation', spec !== undefined ? { target: targetOrSpec, spec } : targetOrSpec);
+  }
+
+  clearAggregation(target?: unknown): this {
+    return target !== undefined ? this._patchExtra('clearedAggregation', target) : this._deleteExtra('aggregation');
+  }
+
+  setInvalidValueStrategy(strategy: unknown): this {
+    return this._patchExtra('invalidValueStrategy', strategy);
+  }
+
+  resetInvalidValueStrategy(): this {
+    return this._deleteExtra('invalidValueStrategy');
+  }
+
+  setAutoGradientFill(enabled: boolean): this {
+    return this._patchExtra('autoGradientFill', enabled);
+  }
+
+  resetAutoGradientFill(): this {
+    return this._deleteExtra('autoGradientFill');
+  }
+
+  setXAxis(options: unknown): this {
+    return this._patchExtra('xAxis', options);
+  }
+
+  clearXAxis(): this {
+    return this._deleteExtra('xAxis');
+  }
+
+  setXAxisTitle(title: unknown): this {
+    return this._patchExtra('xAxisTitle', title);
+  }
+
+  clearXAxisTitle(): this {
+    return this._deleteExtra('xAxisTitle');
+  }
+
+  setYAxis(options: unknown): this {
+    return this._patchExtra('yAxis', options);
+  }
+
+  clearYAxis(): this {
+    return this._deleteExtra('yAxis');
+  }
+
+  setYAxisTitle(title: unknown): this {
+    return this._patchExtra('yAxisTitle', title);
+  }
+
+  clearYAxisTitle(): this {
+    return this._deleteExtra('yAxisTitle');
+  }
+
+  setRightYAxis(options: unknown): this {
+    return this._patchExtra('rightYAxis', options);
+  }
+
+  clearRightYAxis(): this {
+    return this._deleteExtra('rightYAxis');
+  }
+
+  setRightYAxisTitle(title: unknown): this {
+    return this._patchExtra('rightYAxisTitle', title);
+  }
+
+  clearRightYAxisTitle(): this {
+    return this._deleteExtra('rightYAxisTitle');
+  }
+
+  setAxisPointer(targetOrOptions: unknown, options?: unknown): this {
+    return this._patchExtra('axisPointer', options !== undefined ? { target: targetOrOptions, options } : targetOrOptions);
+  }
+
+  clearAxisPointer(target?: unknown): this {
+    return target !== undefined ? this._patchExtra('clearedAxisPointer', target) : this._deleteExtra('axisPointer');
+  }
+
+  setMultiLevelCategoryAxis(enabled: boolean): this {
+    return this._patchExtra('multiLevelCategoryAxis', enabled);
+  }
+
+  setUseDateAxis(enabled: boolean): this {
+    return this._patchExtra('useDateAxis', enabled);
+  }
+
+  resetUseDateAxis(): this {
+    return this._deleteExtra('useDateAxis');
+  }
+
+  setTrendline(seriesOrSpec: unknown, spec?: unknown): this {
+    return this._patchExtra('trendline', spec !== undefined ? { series: seriesOrSpec, spec } : seriesOrSpec);
+  }
+
+  removeTrendline(selector?: unknown): this {
+    if (selector === undefined) return this._deleteExtra('trendline');
+    return this._patchExtra('removedTrendline', selector);
+  }
+
+  clearTrendlines(): this {
+    return this._deleteExtra('trendline');
+  }
+
+  setErrorBars(seriesOrSpec: unknown, spec?: unknown): this {
+    return this._patchExtra('errorBars', spec !== undefined ? { series: seriesOrSpec, spec } : seriesOrSpec);
+  }
+
+  clearErrorBars(selector?: unknown): this {
+    if (selector === undefined) return this._deleteExtra('errorBars');
+    return this._patchExtra('clearedErrorBars', selector);
+  }
+
+  setMarkLines(lines: unknown): this {
+    return this._patchExtra('markLines', lines);
+  }
+
+  clearMarkLines(): this {
+    return this._deleteExtra('markLines');
+  }
+
+  setBar(options: unknown): this {
+    return this._patchExtra('bar', options);
+  }
+
+  clearBar(): this {
+    return this._deleteExtra('bar');
   }
 
   toSpec(): IBoardChartBuildSpec {
@@ -1323,11 +1678,18 @@ export class FBoardChartBuilder extends FBase {
           },
           ...(this._spec.parentId ? { parentId: this._spec.parentId } : {}),
           ...(this._spec.laneId ? { laneId: this._spec.laneId } : {}),
+          ...(this._spec.extraConfig && Object.keys(this._spec.extraConfig).length > 0
+            ? { chartConfig: Tools.deepClone(this._spec.extraConfig) }
+            : {}),
         },
       ],
     });
     if (!ok) return null;
-    return new FBoardChart(this._model, this._commandService, id);
+    const facade = new FBoardChart(this._model, this._commandService, id);
+    if (typeof this._spec.zOrder === 'number' && Number.isFinite(this._spec.zOrder)) {
+      facade.setZOrder(this._spec.zOrder);
+    }
+    return facade;
   }
 }
 
@@ -1338,6 +1700,47 @@ export class FBoardChart extends FBase {
     private readonly _elementId: string
   ) {
     super();
+  }
+
+  private _patchChartConfig(updater: (cfg: Record<string, unknown>) => void, extraPatch?: Record<string, unknown>): this {
+    const d = this.getData();
+    if (!d) return this;
+    const nextCfg: Record<string, unknown> = Tools.deepClone(d.chartConfig ?? {});
+    updater(nextCfg);
+    this._commandService.syncExecuteCommand(UpdateBoardElementsCommand.id, {
+      unitId: this._model.getUnitId(),
+      updates: [
+        {
+          id: this._elementId,
+          patch: {
+            chartConfig: nextCfg,
+            ...(extraPatch ?? {}),
+          },
+        },
+      ],
+    });
+    return this;
+  }
+
+  private _reorderInBoard(mode: 'front' | 'back' | 'forward' | 'backward' | number): this {
+    const order = [...this._model.getElementOrder()];
+    const idx = order.indexOf(this._elementId);
+    if (idx === -1) return this;
+    order.splice(idx, 1);
+    let targetIdx = idx;
+    if (mode === 'front') targetIdx = order.length;
+    else if (mode === 'back') targetIdx = 0;
+    else if (mode === 'forward') targetIdx = Math.min(order.length, idx + 1);
+    else if (mode === 'backward') targetIdx = Math.max(0, idx - 1);
+    else if (typeof mode === 'number') {
+      targetIdx = Math.max(0, Math.min(order.length, Math.floor(mode)));
+    }
+    order.splice(targetIdx, 0, this._elementId);
+    this._commandService.syncExecuteCommand(UpdateBoardPropsCommand.id, {
+      unitId: this._model.getUnitId(),
+      patch: { elementOrder: order },
+    });
+    return this;
   }
 
   get id(): string {
@@ -1373,6 +1776,14 @@ export class FBoardChart extends FBase {
     return this.getData();
   }
 
+  get chart(): IBoardChartDataPayload | undefined {
+    return this.getChart();
+  }
+
+  get dataSource(): { categories: string[]; series: IBoardChartSeries[] } {
+    return this.getDataSource();
+  }
+
   getChart(): IBoardChartDataPayload | undefined {
     const d = this.getData();
     if (!d) return undefined;
@@ -1393,18 +1804,30 @@ export class FBoardChart extends FBase {
     elementId: string;
     unitId: string;
     chartType: string;
+    type: string;
     title: string;
     subtitle?: string;
+    config: Record<string, unknown>;
+    dataSource: { categories: string[]; series: IBoardChartSeries[] };
     bounds: { left: number; top: number; width: number; height: number };
   } {
     const d = this.getData();
+    const chartType = d?.chartType ?? 'bar';
     return {
       chartId: this.chartId,
       elementId: this._elementId,
       unitId: this.unitId,
-      chartType: d?.chartType ?? 'bar',
+      chartType,
+      type: chartType,
       title: d?.title ?? '',
       ...(d?.subtitle ? { subtitle: d.subtitle } : {}),
+      config: {
+        type: chartType,
+        ...(d?.title ? { title: { text: d.title } } : {}),
+        ...(d?.subtitle ? { subtitle: { text: d.subtitle } } : {}),
+        ...(d?.chartConfig ? Tools.deepClone(d.chartConfig) : {}),
+      },
+      dataSource: this.getDataSource(),
       bounds: {
         left: d?.x ?? 0,
         top: d?.y ?? 0,
@@ -1414,6 +1837,15 @@ export class FBoardChart extends FBase {
     };
   }
 
+  getType(): BoardChartType {
+    return this.getChartType();
+  }
+
+  setType(type: ChartTypeString | BoardChartType): this {
+    this.setChartType(type);
+    return this;
+  }
+
   getDataSource(): { categories: string[]; series: IBoardChartSeries[] } {
     return {
       categories: this.getCategories(),
@@ -1421,26 +1853,315 @@ export class FBoardChart extends FBase {
     };
   }
 
-  setDataSource(dataSource: { categories: string[]; series: IBoardChartSeries[] }): boolean {
-    return this.updateData(dataSource.categories, dataSource.series);
+  setDataSource(
+    dataSource:
+      | { categories: string[]; series: IBoardChartSeries[] }
+      | Array<Array<string | number | boolean | null | undefined>>
+      | Record<string, unknown>
+  ): boolean {
+    const normalized = normalizeBoardChartDataInput(dataSource);
+    if (!normalized) return false;
+    return this.updateData(normalized.categories, normalized.series);
   }
 
   getTitle(): string {
     return this.getData()?.title ?? '';
   }
 
-  setTitle(title: string): boolean {
+  setTitle(title: string | { text?: string; [k: string]: unknown }): boolean {
+    const nextTitle = typeof title === 'string' ? title : String(title?.text ?? '');
     return this._commandService.syncExecuteCommand(UpdateBoardElementsCommand.id, {
       unitId: this._model.getUnitId(),
-      updates: [{ id: this._elementId, patch: { title } }],
+      updates: [{ id: this._elementId, patch: { title: nextTitle } }],
     });
   }
 
-  setSubtitle(subtitle: string): boolean {
+  clearTitle(): this {
+    return this._patchChartConfig(
+      (cfg) => {
+        delete cfg.titleSpec;
+      },
+      { title: '' }
+    );
+  }
+
+  setSubtitle(subtitle: string | { text?: string; [k: string]: unknown }): boolean {
+    const nextSubtitle = typeof subtitle === 'string' ? subtitle : String(subtitle?.text ?? '');
     return this._commandService.syncExecuteCommand(UpdateBoardElementsCommand.id, {
       unitId: this._model.getUnitId(),
-      updates: [{ id: this._elementId, patch: { subtitle } }],
+      updates: [{ id: this._elementId, patch: { subtitle: nextSubtitle } }],
     });
+  }
+
+  clearSubtitle(): this {
+    return this._patchChartConfig(
+      (cfg) => {
+        delete cfg.subtitleSpec;
+      },
+      { subtitle: undefined }
+    );
+  }
+
+  setLegend(value: unknown): this {
+    return this._patchChartConfig((cfg) => {
+      cfg.legend = Tools.deepClone(value);
+    });
+  }
+
+  clearLegend(): this {
+    return this._patchChartConfig((cfg) => {
+      delete cfg.legend;
+    });
+  }
+
+  setTheme(name: string): this {
+    return this._patchChartConfig((cfg) => {
+      cfg.theme = name;
+    });
+  }
+
+  clearTheme(): this {
+    return this._patchChartConfig((cfg) => {
+      delete cfg.theme;
+    });
+  }
+
+  setPalette(colors: readonly string[]): this {
+    const nextPalette = [...colors];
+    const currentSeries = this.getSeries();
+    const updatedSeries =
+      nextPalette.length > 0
+        ? currentSeries.map((s, idx) => ({
+            ...s,
+            values: [...s.values],
+            color: nextPalette[idx % nextPalette.length],
+          }))
+        : currentSeries;
+    return this._patchChartConfig(
+      (cfg) => {
+        cfg.palette = nextPalette;
+      },
+      nextPalette.length > 0 ? { series: updatedSeries } : undefined
+    );
+  }
+
+  clearPalette(): this {
+    return this._patchChartConfig((cfg) => {
+      delete cfg.palette;
+    });
+  }
+
+  setAppearance(value: Record<string, unknown>): this {
+    return this._patchChartConfig((cfg) => {
+      cfg.appearance = {
+        ...((cfg.appearance as Record<string, unknown>) ?? {}),
+        ...Tools.deepClone(value),
+      };
+    });
+  }
+
+  clearAppearance(target?: string): this {
+    return this._patchChartConfig((cfg) => {
+      if (!target) {
+        delete cfg.appearance;
+      } else if (cfg.appearance && typeof cfg.appearance === 'object') {
+        delete (cfg.appearance as Record<string, unknown>)[target];
+      }
+    });
+  }
+
+  setAutoGradientFill(enabled: boolean): this {
+    return this._patchChartConfig((cfg) => {
+      cfg.autoGradientFill = Boolean(enabled);
+    });
+  }
+
+  resetAutoGradientFill(): this {
+    return this._patchChartConfig((cfg) => {
+      delete cfg.autoGradientFill;
+    });
+  }
+
+  setInvalidValueStrategy(strategy: unknown): this {
+    return this._patchChartConfig((cfg) => {
+      cfg.invalidValueStrategy = strategy;
+    });
+  }
+
+  resetInvalidValueStrategy(): this {
+    return this._patchChartConfig((cfg) => {
+      delete cfg.invalidValueStrategy;
+    });
+  }
+
+  setCategoryField(index: number): this {
+    return this._patchChartConfig((cfg) => {
+      cfg.categoryField = index;
+      cfg.categoryFields = [index];
+    });
+  }
+
+  clearCategoryField(): this {
+    return this._patchChartConfig((cfg) => {
+      delete cfg.categoryField;
+      delete cfg.categoryFields;
+    });
+  }
+
+  setCategoryFields(indexes: readonly number[]): this {
+    return this._patchChartConfig((cfg) => {
+      cfg.categoryFields = [...indexes];
+    });
+  }
+
+  clearCategoryFields(): this {
+    return this._patchChartConfig((cfg) => {
+      delete cfg.categoryFields;
+    });
+  }
+
+  setMultiLevelCategoryAxis(enabled: boolean): this {
+    return this._patchChartConfig((cfg) => {
+      cfg.multiLevelCategoryAxis = Boolean(enabled);
+    });
+  }
+
+  setSeriesToCategory(mapping: unknown): this {
+    return this._patchChartConfig((cfg) => {
+      cfg.seriesToCategory = Tools.deepClone(mapping);
+    });
+  }
+
+  setValueFields(indexes: readonly number[]): this {
+    return this._patchChartConfig((cfg) => {
+      cfg.valueFields = [...indexes];
+    });
+  }
+
+  clearValueFields(): this {
+    return this._patchChartConfig((cfg) => {
+      delete cfg.valueFields;
+    });
+  }
+
+  setAggregation(value: Record<string, unknown>): this {
+    return this._patchChartConfig((cfg) => {
+      cfg.aggregation = {
+        ...((cfg.aggregation as Record<string, unknown>) ?? {}),
+        ...Tools.deepClone(value),
+      };
+    });
+  }
+
+  clearAggregation(target?: string): this {
+    return this._patchChartConfig((cfg) => {
+      if (!target) {
+        delete cfg.aggregation;
+      } else if (cfg.aggregation && typeof cfg.aggregation === 'object') {
+        delete (cfg.aggregation as Record<string, unknown>)[target];
+      }
+    });
+  }
+
+  setErrorBars(errorBars: unknown): this {
+    return this._patchChartConfig((cfg) => {
+      cfg.errorBars = Tools.deepClone(errorBars);
+    });
+  }
+
+  clearErrorBars(): this {
+    return this._patchChartConfig((cfg) => {
+      delete cfg.errorBars;
+    });
+  }
+
+  bringToFront(): this {
+    return this._reorderInBoard('front');
+  }
+
+  bringForward(): this {
+    return this._reorderInBoard('forward');
+  }
+
+  sendBackward(): this {
+    return this._reorderInBoard('backward');
+  }
+
+  sendToBack(): this {
+    return this._reorderInBoard('back');
+  }
+
+  setZOrder(index: number): this {
+    return this._reorderInBoard(index);
+  }
+
+  async exportImage(options?: {
+    format?: 'svg' | 'png' | string;
+    width?: number;
+    height?: number;
+  }): Promise<string> {
+    const d = this.getData();
+    const w = Math.max(80, Math.round(options?.width ?? d?.width ?? 480));
+    const h = Math.max(60, Math.round(options?.height ?? d?.height ?? 288));
+    const title = (d?.title ?? '').replace(/[<>&"]/g, '');
+    const categories = d?.categories ?? [];
+    const series = d?.series ?? [];
+    const firstValues = series[0]?.values ?? [];
+    const maxVal = Math.max(1, ...firstValues.map((v) => Math.abs(Number(v) || 0)));
+    const plotLeft = 40;
+    const plotTop = 36;
+    const plotW = Math.max(20, w - 60);
+    const plotH = Math.max(20, h - 64);
+    const barSlot = categories.length > 0 ? plotW / categories.length : plotW;
+    const barsSvg = firstValues
+      .map((raw, idx) => {
+        const val = Math.max(0, Number(raw) || 0);
+        const bh = Math.round((val / maxVal) * plotH);
+        const bx = Math.round(plotLeft + idx * barSlot + barSlot * 0.15);
+        const bw = Math.max(4, Math.round(barSlot * 0.7));
+        const by = plotTop + plotH - bh;
+        const color = series[0]?.color || '#2563EB';
+        return `<rect x="${bx}" y="${by}" width="${bw}" height="${bh}" fill="${color}" rx="2"/>`;
+      })
+      .join('');
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}"><rect width="${w}" height="${h}" fill="#FFFFFF"/><text x="16" y="24" font-family="sans-serif" font-size="14" font-weight="600" fill="#0F172A">${title}</text>${barsSvg}</svg>`;
+    const fmt = String(options?.format ?? 'svg').trim().toLowerCase();
+    const svgUri = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+    if (fmt === 'png' && typeof document !== 'undefined' && typeof Image !== 'undefined') {
+      try {
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          const pngUri = await new Promise<string | null>((resolve) => {
+            const timer = setTimeout(() => resolve(null), 150);
+            const img = new Image();
+            img.onload = () => {
+              clearTimeout(timer);
+              try {
+                ctx.fillStyle = '#FFFFFF';
+                ctx.fillRect(0, 0, w, h);
+                ctx.drawImage(img, 0, 0, w, h);
+                const out = canvas.toDataURL('image/png');
+                resolve(out.startsWith('data:image/png') ? out : null);
+              } catch {
+                resolve(null);
+              }
+            };
+            img.onerror = () => {
+              clearTimeout(timer);
+              resolve(null);
+            };
+            img.src = svgUri;
+          });
+          if (pngUri) return pngUri;
+        }
+      } catch {
+        // Fallback below
+      }
+    }
+    return svgUri;
   }
 
   getChartType(): BoardChartType {
@@ -1537,6 +2258,8 @@ export class FBoardChart extends FBase {
       top: number;
       width: number;
       height: number;
+      extraConfig: Record<string, unknown>;
+      chartConfig: Record<string, unknown>;
     }>
   ): boolean {
     const elementPatch: Record<string, unknown> = {};
@@ -1551,18 +2274,22 @@ export class FBoardChart extends FBase {
     if (patch.top !== undefined) elementPatch.y = patch.top;
     if (patch.width !== undefined) elementPatch.width = patch.width;
     if (patch.height !== undefined) elementPatch.height = patch.height;
+    const cfg = patch.chartConfig ?? patch.extraConfig;
+    if (cfg !== undefined) {
+      elementPatch.chartConfig = Tools.deepClone(cfg);
+    }
     return this._commandService.syncExecuteCommand(UpdateBoardElementsCommand.id, {
       unitId: this._model.getUnitId(),
       updates: [{ id: this._elementId, patch: elementPatch }],
     });
   }
 
-  toBuilder(): FBoardChartBuilder {
+  toBuilder(typeOverride?: ChartTypeString | BoardChartType): FBoardChartBuilder {
     const d = this.getData();
-    return new FBoardChartBuilder(this._model, this._commandService, {
+    const builder = new FBoardChartBuilder(this._model, this._commandService, {
       id: this._elementId,
       chartId: d?.chartId ?? this._elementId,
-      chartType: d?.chartType ?? 'bar',
+      chartType: typeOverride ?? d?.chartType ?? 'bar',
       title: d?.title ?? 'Chart',
       subtitle: d?.subtitle,
       categories: d?.categories ?? [],
@@ -1574,6 +2301,11 @@ export class FBoardChart extends FBase {
       parentId: d?.parentId,
       laneId: d?.laneId,
     });
+    if (d?.chartConfig) {
+      (builder as unknown as { _spec: { extraConfig?: Record<string, unknown> } })._spec.extraConfig =
+        Tools.deepClone(d.chartConfig);
+    }
+    return builder;
   }
 
   remove(): boolean {

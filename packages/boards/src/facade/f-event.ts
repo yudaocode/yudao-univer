@@ -24,13 +24,41 @@ export interface IBoardExportedEventParams extends IEventBase {
   byteLength: number;
 }
 
-export interface IFormulaShapeResultChangedEventParams extends IEventBase {
+export interface IShapeRef {
   unitId: string;
-  subUnitId?: string;
+  subUnitId: string;
+  shapeId: string;
+  elementId?: string;
+}
+
+export interface IFormulaShapeResult {
+  status: string;
+  value?: string | number | boolean | null;
+  displayText: string;
+  formatted?: string;
+}
+
+export interface IFormulaShapeFacadeRef {
+  getId(): string;
+  isFormulaShape(): boolean;
+  getFormula(): string | undefined;
+  getFormulaResult(): string | number | boolean | null | undefined;
+  getFormulaNumberFormat(): string | undefined;
+}
+
+export interface IFormulaShapeResultChangedEventParams extends IEventBase {
+  shape?: IFormulaShapeFacadeRef | null;
+  shapeRef: IShapeRef;
+  result: IFormulaShapeResult;
+  previousResult: IFormulaShapeResult;
+  unitId: string;
+  subUnitId: string;
   pageId?: string;
   elementId: string;
+  formula: string;
   status: string;
-  value?: unknown;
+  value?: string | number | boolean | null;
+  formatted?: string;
 }
 
 export interface IFBoardEventNameMixin {

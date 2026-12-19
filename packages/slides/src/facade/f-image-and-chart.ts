@@ -429,6 +429,21 @@ export function extractChartSeriesFromDataSource(
   categoryFields?: number[],
   valueFields?: number[]
 ): { categories: string[]; series: ISlideChartSeries[] } | null {
+  if (
+    source &&
+    !Array.isArray(source) &&
+    Array.isArray(source.categories) &&
+    Array.isArray(source.series)
+  ) {
+    return {
+      categories: [...source.categories],
+      series: source.series.map((s) => ({
+        name: s.name,
+        values: [...s.values],
+        ...(s.color ? { color: s.color } : {}),
+      })),
+    };
+  }
   const rows = Array.isArray(source) ? source : source?.values;
   if (!rows || rows.length < 2) return null;
   const header = rows[0] ?? [];
@@ -482,7 +497,7 @@ export class FSlideChartBuilder extends FBase {
           subUnitId,
           elementId: `el-${generateRandomId(6)}`,
           chartId: `chart-${generateRandomId(6)}`,
-          type: initialType,
+          type: initialType || ChartTypeString.Column,
           transform: {
             left: 80,
             top: 120,
@@ -497,6 +512,14 @@ export class FSlideChartBuilder extends FBase {
   setType(type: ChartTypeString | SlideChartType | string): this {
     this._info.type = type;
     return this;
+  }
+
+  get dataSource(): ISlideChartDataSource | undefined {
+    return this._info.source ? Tools.deepClone(this._info.source) : undefined;
+  }
+
+  getDataSource(): ISlideChartDataSource | undefined {
+    return this.dataSource;
   }
 
   setDataSource(source: ISlideChartDataSource): this {
@@ -639,6 +662,38 @@ export class FSlideChart extends FPageElement {
 
   override get unitId(): string {
     return this.getUnitId();
+  }
+
+  get chart(): ISlideChartInfo {
+    return this.getInfo();
+  }
+
+  get dataSource(): ISlideChartDataSource | undefined {
+    return this.getDataSource();
+  }
+
+  getChart(): ISlideChartInfo {
+    return this.getInfo();
+  }
+
+  getDataSource(): ISlideChartDataSource | undefined {
+    const info = this._readChartInfo();
+    if (info.source) {
+      return Tools.deepClone(info.source);
+    }
+    const ch = this.getChartData();
+    if (!ch) return undefined;
+    const categories = [...(ch.categories ?? [])];
+    const series = Tools.deepClone(ch.series ?? []);
+    const values: Array<Array<string | number | boolean | null>> = [
+      ['Category', ...series.map((s) => s.name)],
+      ...categories.map((cat, idx) => [cat, ...series.map((s) => s.values[idx] ?? 0)]),
+    ];
+    return {
+      values,
+      categories,
+      series,
+    };
   }
 
   getChartData(): ISlideChartElement | undefined {

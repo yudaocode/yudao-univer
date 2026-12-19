@@ -1039,8 +1039,8 @@ export class FSlidePage extends FBase {
   // Charts (`newChart`, `insertChart`, `getChart`, `getCharts`)
   // =========================================================================
 
-  newChart(type: ChartTypeString | SlideChartType | string = ChartTypeString.Column): FSlideChartBuilder {
-    return new FSlideChartBuilder(this.unitId, this._slideId, type);
+  newChart(type?: ChartTypeString | SlideChartType | string): FSlideChartBuilder {
+    return new FSlideChartBuilder(this.unitId, this._slideId, type || ChartTypeString.Column);
   }
 
   insertChart(

@@ -1,4 +1,5 @@
 import {
+  ICommandService,
   type ICreateUnitOptions,
   type IDocumentData,
   type Injector,
@@ -12,6 +13,7 @@ import {
   type BoardUnitModel,
   createDefaultBoardUnitData,
   exportBoardToPptxBytes,
+  FormulaShapeResultStatus,
   type IBoardData,
   IBoardIoService,
   IBoardSelectionService,
@@ -19,9 +21,10 @@ import {
   type IExportBoardPdfOptions,
   type IExportBoardPptxOptions,
   type IExportBoardSvgOptions,
+  UpdateBoardElementsCommand,
 } from '@yudaocode/univer-boards';
 import './f-enum';
-import './f-event';
+import { type IFormulaShapeResult } from './f-event';
 import { FBoard } from './f-board';
 
 export interface IFUniverBoardsMixin {
@@ -122,14 +125,90 @@ function wrapPptxBytesAsFile(bytes: Uint8Array, baseName: string): File | Uint8A
 
 export class FUniverBoardsMixin extends FUniver implements IFUniverBoardsMixin {
   private _boardEventsWired?: boolean;
+  private _boardFormulaPrevResults?: Map<string, IFormulaShapeResult>;
 
   private _ensureBoardEventWiring(injector: Injector = this._injector): void {
     if (this._boardEventsWired) return;
     if (!injector.has(IBoardIoService) || !injector.has(IBoardSelectionService)) return;
     this._boardEventsWired = true;
+    const prevResults = new Map<string, IFormulaShapeResult>();
+    this._boardFormulaPrevResults = prevResults;
 
     const ioService = injector.get(IBoardIoService);
     const selectionService = injector.get(IBoardSelectionService);
+
+    if (injector.has(ICommandService)) {
+      const commandService = injector.get(ICommandService);
+      const cmdDisp = commandService.onCommandExecuted((commandInfo) => {
+        if (commandInfo.id !== UpdateBoardElementsCommand.id) return;
+        const params = (commandInfo.params ?? {}) as {
+          unitId?: string;
+          updates?: Array<{ id: string }>;
+        };
+        const board = params.unitId ? this.getBoard(params.unitId) : this.getActiveBoard();
+        if (!board || !Array.isArray(params.updates)) return;
+        const unitId = board.getId();
+        const subUnitId = board.getActivePageId();
+
+        for (const upd of params.updates) {
+          const el = board.getElement(upd.id);
+          if (!el || el.type !== 'shape') continue;
+          const fb = el.shapeData?.formulaBinding;
+          if (!fb || typeof fb.formula !== 'string') continue;
+
+          const status = !fb.formula.trim()
+            ? FormulaShapeResultStatus.EMPTY
+            : fb.lastValue?.value === undefined
+              ? FormulaShapeResultStatus.PENDING
+              : String(fb.lastValue.formatted ?? '').startsWith('#')
+                ? FormulaShapeResultStatus.ERROR
+                : FormulaShapeResultStatus.SUCCESS;
+          const displayText = String(fb.lastValue?.formatted ?? fb.lastValue?.value ?? '');
+          const nextResult: IFormulaShapeResult = {
+            status,
+            value: fb.lastValue?.value ?? null,
+            displayText,
+            formatted: fb.lastValue?.formatted,
+          };
+          const cacheKey = `${unitId}:${subUnitId}:${upd.id}`;
+          const previousResult: IFormulaShapeResult = prevResults.get(cacheKey) ?? {
+            status: FormulaShapeResultStatus.EMPTY,
+            value: null,
+            displayText: '',
+          };
+          if (
+            prevResults.has(cacheKey) &&
+            previousResult.status === nextResult.status &&
+            previousResult.displayText === nextResult.displayText &&
+            previousResult.value === nextResult.value
+          ) {
+            continue;
+          }
+          prevResults.set(cacheKey, nextResult);
+
+          this.fireEvent(this.Event.FormulaShapeResultChanged, {
+            shape: board.getShape(upd.id),
+            shapeRef: {
+              unitId,
+              subUnitId,
+              shapeId: upd.id,
+              elementId: upd.id,
+            },
+            result: nextResult,
+            previousResult,
+            unitId,
+            subUnitId,
+            pageId: subUnitId,
+            elementId: upd.id,
+            formula: fb.formula,
+            status,
+            value: fb.lastValue?.value,
+            formatted: fb.lastValue?.formatted,
+          });
+        }
+      });
+      this.disposeWithMe(cmdDisp);
+    }
 
     const selSub = selectionService.selectedIds$.pipe(skip(1)).subscribe((ids) => {
       const board = this.getActiveBoard();

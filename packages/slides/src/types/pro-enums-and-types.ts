@@ -1460,6 +1460,8 @@ export type ISlideChartDataSource =
       id?: string;
       name?: string;
       values?: Array<Array<string | number | boolean | null>>;
+      categories?: string[];
+      series?: Array<{ name: string; values: number[]; color?: string }>;
       unit?: { selector: string; type: string };
       part?: { kind: string; sheetName?: string; range?: string; ref?: string };
     };

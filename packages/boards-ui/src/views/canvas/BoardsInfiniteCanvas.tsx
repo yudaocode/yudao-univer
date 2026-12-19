@@ -16,22 +16,27 @@ import {
   type BoardPortSide,
   type BoardShapeType,
   type BoardUnitModel,
+  buildPenSvgPath,
   buildShapeSvgPath,
   CastBoardSessionVoteCommand,
   computeBoardBounds,
   computeBoardConnectorPath,
   containsInlineLatexMath,
+  convertBrushModelToPenModel,
   createBoardContainerElement,
   createBoardSwimlaneElement,
   DeleteBoardElementsCommand,
   extractConnectorLabelText,
+  findClosestInkPenSegment,
   getElementPortPoint,
+  getInkModelBounds,
   type IBoardChartElement,
   type IBoardConnectorElement,
   type IBoardContainerElement,
   type IBoardElement,
   type IBoardEntityCardElement,
   type IBoardFrameElement,
+  type IBoardInkElement,
   type IBoardInkPoint,
   type IBoardLatexElement,
   type IBoardMindmapElement,
@@ -42,9 +47,14 @@ import {
   type IBoardSwimlaneElement,
   type IBoardTableElement,
   type IBoardUnitData,
+  type IInkPenHandleRef,
+  type IInkPenModel,
+  insertInkPenAnchorAt,
+  isInkPenHandleVisible,
   isMindmapNodeCollapsedHidden,
   isSpatialParentLink,
   isStickyMaskedForViewer,
+  moveInkPenAnchorPoint,
   renderBoardChartPlotSvg,
   renderBoardLatexSvg,
   renderTextWithInlineLatexSvg,
@@ -401,6 +411,14 @@ export const BoardsInfiniteCanvas: React.FC = () => {
     selectionService.laserStrokes$,
     selectionService.getActiveLaserStrokes()
   );
+  const inkAnchorEditId = useObservable(
+    selectionService.inkAnchorEditElementId$,
+    selectionService.getInkAnchorEditElementId()
+  );
+  const inkActiveAnchorIndex = useObservable(
+    selectionService.inkActiveAnchorIndex$,
+    selectionService.getInkActiveAnchorIndex()
+  );
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const vectorSvgRef = useRef<SVGSVGElement | null>(null);
@@ -460,6 +478,10 @@ export const BoardsInfiniteCanvas: React.FC = () => {
     currY: number;
   } | null>(null);
   const [inkDraft, setInkDraft] = useState<IBoardInkPoint[] | null>(null);
+  const [inkPenDraft, setInkPenDraft] = useState<{
+    elementId: string;
+    model: IInkPenModel;
+  } | null>(null);
   const [laserTrail, setLaserTrail] = useState<Array<{ x: number; y: number; ts: number }>>([]);
 
   const gestureRef = useRef<
@@ -496,6 +518,12 @@ export const BoardsInfiniteCanvas: React.FC = () => {
         startY: number;
       }
     | { kind: 'ink'; points: IBoardInkPoint[] }
+    | {
+        kind: 'ink-anchor';
+        elementId: string;
+        origModel: IInkPenModel;
+        handleRef: IInkPenHandleRef;
+      }
     | null
   >(null);
 
@@ -983,6 +1011,7 @@ export const BoardsInfiniteCanvas: React.FC = () => {
     }
 
     if (el.locked) return;
+    if (el.type === 'ink' && inkAnchorEditId === el.id) return;
 
     const boardPt = screenToBoard(e.clientX, e.clientY);
     const movableSet = new Set<string>(nextSel);
@@ -1171,6 +1200,9 @@ export const BoardsInfiniteCanvas: React.FC = () => {
       const pt: IBoardInkPoint = { x: boardPt.x, y: boardPt.y, pressure: e.pressure || 0.5 };
       g.points.push(pt);
       setInkDraft([...g.points]);
+    } else if (g.kind === 'ink-anchor') {
+      const nextModel = moveInkPenAnchorPoint(g.origModel, g.handleRef, boardPt);
+      setInkPenDraft({ elementId: g.elementId, model: nextModel });
     }
   };
 
@@ -1346,6 +1378,44 @@ export const BoardsInfiniteCanvas: React.FC = () => {
         });
       }
       setInkDraft(null);
+    } else if (g.kind === 'ink-anchor') {
+      const finalModel =
+        inkPenDraft?.elementId === g.elementId
+          ? inkPenDraft.model
+          : moveInkPenAnchorPoint(g.origModel, g.handleRef, boardPt);
+      const bounds = getInkModelBounds(finalModel);
+      const pathData = buildPenSvgPath(finalModel, { x: 0, y: 0 });
+      const nextW = Math.max(4, Math.round(bounds.width));
+      const nextH = Math.max(4, Math.round(bounds.height));
+      commandService.syncExecuteCommand(UpdateBoardElementsCommand.id, {
+        unitId,
+        updates: [
+          {
+            id: g.elementId,
+            patch: {
+              penModel: finalModel,
+              pathData,
+              closed: finalModel.closed,
+              points: finalModel.anchors.map((a) => ({
+                x: Number(a.x.toFixed(2)),
+                y: Number(a.y.toFixed(2)),
+              })),
+              x: Math.round(bounds.left),
+              y: Math.round(bounds.top),
+              width: nextW,
+              height: nextH,
+              transform: {
+                left: bounds.left,
+                top: bounds.top,
+                width: nextW,
+                height: nextH,
+                rotation: 0,
+              },
+            },
+          },
+        ],
+      });
+      setInkPenDraft(null);
     }
   };
 
@@ -2231,28 +2301,259 @@ export const BoardsInfiniteCanvas: React.FC = () => {
             );
           })}
 
-          {/* Freehand Ink Elements */}
+          {/* Freehand & Vector Cubic Bezier Ink Elements */}
           {orderedElements
-            .filter((el) => el.type === 'ink')
+            .filter((el): el is IBoardInkElement => el.type === 'ink')
             .map((ink) => {
-              if (ink.type !== 'ink' || ink.points.length === 0) return null;
-              const d = ink.points
-                .map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${p.x} ${p.y}`)
-                .join(' ');
+              const livePen =
+                inkPenDraft?.elementId === ink.id ? inkPenDraft.model : ink.penModel;
+              const hasPen = Boolean(livePen && livePen.anchors.length > 0);
+              if (!hasPen && ink.points.length === 0) return null;
+
+              const d = hasPen
+                ? inkPenDraft?.elementId === ink.id
+                  ? buildPenSvgPath(livePen!, { x: 0, y: 0 })
+                  : ink.pathData || buildPenSvgPath(livePen!, { x: 0, y: 0 })
+                : ink.points
+                    .map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${p.x} ${p.y}`)
+                    .join(' ') + (ink.closed && ink.points.length >= 3 ? ' Z' : '');
+
+              const isAnchorEditing = !isViewingMode && inkAnchorEditId === ink.id && hasPen;
+
+              const handleInkDoubleClick = (e: React.MouseEvent<SVGPathElement>) => {
+                e.stopPropagation();
+                if (isViewingMode || ink.locked) return;
+                const boardPt = screenToBoard(e.clientX, e.clientY);
+                let basePen = livePen;
+                if (!basePen || basePen.anchors.length === 0) {
+                  basePen = convertBrushModelToPenModel({
+                    kind: ink.tool === 'highlighter' ? 'highlighter' : 'brush',
+                    points: ink.points.map((pt, idx) => ({
+                      x: pt.x,
+                      y: pt.y,
+                      pressure: pt.pressure,
+                      t: idx,
+                    })),
+                    color: ink.stroke,
+                    width: ink.strokeWidth,
+                    opacity: ink.opacity,
+                    closed: ink.closed,
+                  });
+                }
+
+                let nextPen = basePen;
+                let nextActiveIdx = 0;
+                if (inkAnchorEditId === ink.id || ink.penModel) {
+                  const segHit = findClosestInkPenSegment(
+                    basePen,
+                    boardPt,
+                    Math.max(24, ink.strokeWidth + 18)
+                  );
+                  if (segHit) {
+                    nextPen = insertInkPenAnchorAt(basePen, segHit);
+                    nextActiveIdx = segHit.segmentIndex + 1;
+                  }
+                }
+
+                const bounds = getInkModelBounds(nextPen);
+                const nextPath = buildPenSvgPath(nextPen, { x: 0, y: 0 });
+                const nextW = Math.max(4, Math.round(bounds.width));
+                const nextH = Math.max(4, Math.round(bounds.height));
+                commandService.syncExecuteCommand(UpdateBoardElementsCommand.id, {
+                  unitId,
+                  updates: [
+                    {
+                      id: ink.id,
+                      patch: {
+                        penModel: nextPen,
+                        pathData: nextPath,
+                        closed: nextPen.closed,
+                        points: nextPen.anchors.map((a) => ({
+                          x: Number(a.x.toFixed(2)),
+                          y: Number(a.y.toFixed(2)),
+                        })),
+                        x: Math.round(bounds.left),
+                        y: Math.round(bounds.top),
+                        width: nextW,
+                        height: nextH,
+                        transform: {
+                          left: bounds.left,
+                          top: bounds.top,
+                          width: nextW,
+                          height: nextH,
+                          rotation: 0,
+                        },
+                      },
+                    },
+                  ],
+                });
+                selectionService.selectElements([ink.id]);
+                selectionService.setInkAnchorEditElementId(ink.id);
+                selectionService.setInkActiveAnchorIndex(nextActiveIdx);
+              };
+
               return (
-                <path
-                  key={ink.id}
-                  data-element-id={ink.id}
-                  d={d}
-                  fill="none"
-                  stroke={ink.stroke}
-                  strokeWidth={ink.strokeWidth}
-                  opacity={ink.opacity}
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  style={{ pointerEvents: 'stroke', cursor: 'pointer' }}
-                  onPointerDown={(e) => handleElementPointerDown(e, ink)}
-                />
+                <g key={ink.id} data-ink-group-id={ink.id}>
+                  <path
+                    data-testid={`board-ink-hit-path-${ink.id}`}
+                    d={d}
+                    fill="none"
+                    stroke="transparent"
+                    strokeWidth={Math.max(14, ink.strokeWidth + 10)}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    style={{ pointerEvents: 'stroke', cursor: 'pointer' }}
+                    onPointerDown={(e) => handleElementPointerDown(e, ink)}
+                    onDoubleClick={handleInkDoubleClick}
+                  />
+                  <path
+                    data-element-id={ink.id}
+                    data-testid={`board-ink-path-${ink.id}`}
+                    d={d}
+                    fill="none"
+                    stroke={ink.stroke}
+                    strokeWidth={ink.strokeWidth}
+                    opacity={ink.opacity}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    style={{ pointerEvents: 'stroke', cursor: 'pointer' }}
+                    onPointerDown={(e) => handleElementPointerDown(e, ink)}
+                    onDoubleClick={handleInkDoubleClick}
+                  />
+
+                  {isAnchorEditing && livePen && (
+                    <g data-testid="board-ink-anchor-overlay" data-element-id={ink.id}>
+                      {livePen.anchors.map((anchor, aIdx) => {
+                        const inPt = anchor.in ?? anchor.inHandle;
+                        const outPt = anchor.out ?? anchor.outHandle;
+                        const showIn =
+                          Boolean(inPt) && isInkPenHandleVisible(livePen, aIdx, 'in');
+                        const showOut =
+                          Boolean(outPt) && isInkPenHandleVisible(livePen, aIdx, 'out');
+                        const isActiveAnchor = (inkActiveAnchorIndex ?? 0) === aIdx;
+
+                        const startHandleDrag = (
+                          e: React.PointerEvent,
+                          kind: 'anchor' | 'in' | 'out'
+                        ) => {
+                          e.stopPropagation();
+                          if (isViewingMode || ink.locked) return;
+                          selectionService.selectElements([ink.id]);
+                          selectionService.setInkAnchorEditElementId(ink.id);
+                          selectionService.setInkActiveAnchorIndex(aIdx);
+                          gestureRef.current = {
+                            kind: 'ink-anchor',
+                            elementId: ink.id,
+                            origModel: Tools.deepClone(livePen),
+                            handleRef: {
+                              kind,
+                              anchorId: anchor.id,
+                              anchorIndex: aIdx,
+                            },
+                          };
+                        };
+
+                        return (
+                          <g key={anchor.id} data-anchor-id={anchor.id}>
+                            {showIn && inPt && (
+                              <>
+                                <line
+                                  data-testid="board-ink-tangent-line"
+                                  x1={anchor.x}
+                                  y1={anchor.y}
+                                  x2={inPt.x}
+                                  y2={inPt.y}
+                                  stroke="#6366F1"
+                                  strokeWidth={1.25}
+                                  strokeDasharray="3 2"
+                                />
+                                <circle
+                                  data-testid="board-ink-anchor-handle"
+                                  data-handle-kind="in"
+                                  data-anchor-id={anchor.id}
+                                  data-anchor-index={aIdx}
+                                  cx={inPt.x}
+                                  cy={inPt.y}
+                                  r={4.5}
+                                  fill="#FFFFFF"
+                                  stroke="#6366F1"
+                                  strokeWidth={1.75}
+                                  style={{ cursor: 'grab', pointerEvents: 'all' }}
+                                  onPointerDown={(e) => startHandleDrag(e, 'in')}
+                                />
+                              </>
+                            )}
+
+                            {showOut && outPt && (
+                              <>
+                                <line
+                                  data-testid="board-ink-tangent-line"
+                                  x1={anchor.x}
+                                  y1={anchor.y}
+                                  x2={outPt.x}
+                                  y2={outPt.y}
+                                  stroke="#6366F1"
+                                  strokeWidth={1.25}
+                                  strokeDasharray="3 2"
+                                />
+                                <circle
+                                  data-testid="board-ink-anchor-handle"
+                                  data-handle-kind="out"
+                                  data-anchor-id={anchor.id}
+                                  data-anchor-index={aIdx}
+                                  cx={outPt.x}
+                                  cy={outPt.y}
+                                  r={4.5}
+                                  fill="#FFFFFF"
+                                  stroke="#6366F1"
+                                  strokeWidth={1.75}
+                                  style={{ cursor: 'grab', pointerEvents: 'all' }}
+                                  onPointerDown={(e) => startHandleDrag(e, 'out')}
+                                />
+                              </>
+                            )}
+
+                            {anchor.pointType === 'corner' ? (
+                              <rect
+                                data-testid="board-ink-anchor-handle"
+                                data-handle-kind="anchor"
+                                data-anchor-id={anchor.id}
+                                data-anchor-index={aIdx}
+                                data-point-type={anchor.pointType}
+                                x={anchor.x - 4.5}
+                                y={anchor.y - 4.5}
+                                width={9}
+                                height={9}
+                                rx={1.5}
+                                fill={isActiveAnchor ? '#2563EB' : '#FFFFFF'}
+                                stroke="#2563EB"
+                                strokeWidth={1.8}
+                                style={{ cursor: 'move', pointerEvents: 'all' }}
+                                onPointerDown={(e) => startHandleDrag(e, 'anchor')}
+                              />
+                            ) : (
+                              <circle
+                                data-testid="board-ink-anchor-handle"
+                                data-handle-kind="anchor"
+                                data-anchor-id={anchor.id}
+                                data-anchor-index={aIdx}
+                                data-point-type={anchor.pointType}
+                                cx={anchor.x}
+                                cy={anchor.y}
+                                r={5}
+                                fill={isActiveAnchor ? '#2563EB' : '#FFFFFF'}
+                                stroke="#2563EB"
+                                strokeWidth={1.8}
+                                style={{ cursor: 'move', pointerEvents: 'all' }}
+                                onPointerDown={(e) => startHandleDrag(e, 'anchor')}
+                              />
+                            )}
+                          </g>
+                        );
+                      })}
+                    </g>
+                  )}
+                </g>
               );
             })}
 

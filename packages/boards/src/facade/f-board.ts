@@ -21,6 +21,7 @@ import {
   type BoardAlignmentMode,
   type BoardBackgroundImageFit,
   BoardBackgroundType,
+  type BoardChartType,
   BoardConnectorRouting,
   BoardConnectorRoutingMode,
   BoardConnectorSite,
@@ -48,6 +49,7 @@ import {
   type BoardUnitModel,
   captureBoardScreenshot,
   CastBoardSessionVoteCommand,
+  ChartTypeString,
   computeBoardBounds,
   computeBoardConnectorPath,
   computeBoardVotingLeaderboard,
@@ -3343,12 +3345,22 @@ export class FBoard extends FBase {
       .map((el) => new FBoardTable(this._model, this._commandService, el.id));
   }
 
-  newChart(initial?: Partial<IBoardChartBuildSpec>): FBoardChartBuilder {
+  newChart(
+    typeOrInitial?: ChartTypeString | BoardChartType | Partial<IBoardChartBuildSpec>
+  ): FBoardChartBuilder {
+    const initial: Partial<IBoardChartBuildSpec> | undefined =
+      typeof typeOrInitial === 'string'
+        ? { chartType: typeOrInitial || ChartTypeString.Column }
+        : typeOrInitial;
     return new FBoardChartBuilder(this._model, this._commandService, initial);
   }
 
   insertChart(
-    builderOrSpec?: FBoardChartBuilder | Partial<IBoardChartBuildSpec>
+    builderOrSpec?:
+      | FBoardChartBuilder
+      | ChartTypeString
+      | BoardChartType
+      | Partial<IBoardChartBuildSpec>
   ): FBoardChart | null {
     if (builderOrSpec instanceof FBoardChartBuilder) {
       return builderOrSpec.insert();

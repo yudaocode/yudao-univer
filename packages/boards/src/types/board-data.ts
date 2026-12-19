@@ -14,6 +14,10 @@ import {
   ShapeTypeEnum,
 } from './board-pro-enums';
 import type {
+  IInkBrushModel,
+  IInkPenModel,
+} from '../utils/ink-bezier-engine';
+import type {
   BoardConnectorMarkerType,
   BoardCustomData,
   BoardElementManagedBy,
@@ -340,6 +344,9 @@ export interface IBoardInkElement extends IBoardElementBase {
   tool?: BoardInkTool;
   closed?: boolean;
   strokePoints?: IBoardInkStrokePoint[];
+  penModel?: IInkPenModel;
+  brushModel?: IInkBrushModel;
+  pathData?: string;
 }
 
 export interface IBoardMindmapElement extends IBoardElementBase {
@@ -400,6 +407,7 @@ export interface IBoardChartElement extends IBoardElementBase {
   categories: string[];
   series: IBoardChartSeries[];
   chartData?: IBoardChartDataPayload;
+  chartConfig?: Record<string, unknown>;
   placeholder?: IBoardPlaceholderData;
   stroke?: IShapeLineStyle;
 }

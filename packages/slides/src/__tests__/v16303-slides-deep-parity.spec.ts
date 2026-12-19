@@ -2,6 +2,7 @@ import { ICommandService, Injector, LocaleService, LocaleType, Univer } from '@u
 import { FUniver } from '@univerjs/core/facade';
 import { describe, expect, it } from 'vitest';
 import {
+  ChartTypeString,
   decodePptx,
   encodePptx,
   exportSlidesToPdfBytes,
@@ -487,6 +488,71 @@ describe('@yudaocode/univer-slides v1.6.303 Deep Parity & Audit Suite', () => {
     expect(pdfHeader.startsWith('%PDF-')).toBe(true);
     expect(pdfBytes.byteLength).toBeGreaterThan(1500);
 
+    univer.dispose();
+  });
+
+  it('supports zero-arg slide.newChart(), FSlideChart chart/dataSource getters, and 1.6.3 FormulaShapeResultChanged shapeRef/previousResult', () => {
+    const univer = new Univer({ locale: LocaleType.EN_US });
+    univer.registerPlugin(UniverSlidesPlugin);
+    const univerAPI = FUniver.newAPI(univer);
+
+    const deck = univerAPI.createPresentation({ id: 'deck-v16304', name: 'Chart & Formula Deck' });
+    const slide = deck.getActiveSlide()!;
+
+    // Zero-arg slide.newChart() defaults to ChartTypeString.Column ('column')
+    const builder = slide.newChart();
+    expect(builder.build().type).toBe(ChartTypeString.Column);
+    builder.setDataSource({
+      categories: ['Q1', 'Q2'],
+      series: [{ name: 'Revenue', values: [120, 180] }],
+    });
+    expect(builder.dataSource).toBeDefined();
+
+    const chart = slide.insertChart(builder)!;
+    expect(chart.getType()).toBe('column');
+    expect(chart.chart.type).toBe('column');
+    expect(chart.dataSource).toBeDefined();
+
+    // FormulaShapeResultChanged 1.6.3 shapeRef + previousResult + result
+    const shape = slide.insertShape(ShapeTypeEnum.RoundRect, {
+      left: 80,
+      top: 80,
+      width: 240,
+      height: 80,
+    })!;
+
+    const observed: Array<{
+      shapeId: string;
+      prevDisplay: string;
+      nextDisplay: string;
+    }> = [];
+    const disp = univerAPI.addEvent(
+      univerAPI.Event.FormulaShapeResultChanged,
+      ({ shape: changedShape, shapeRef, previousResult, result }) => {
+        observed.push({
+          shapeId: changedShape?.getId() ?? shapeRef.shapeId,
+          prevDisplay: previousResult.displayText,
+          nextDisplay: result.displayText,
+        });
+      }
+    );
+
+    shape.setFormula({ formula: '=400+600', externalReferences: [] });
+    shape.setFormulaNumberFormat('$#,##0.00');
+
+    expect(observed).toHaveLength(2);
+    expect(observed[0]).toEqual({
+      shapeId: shape.getId(),
+      prevDisplay: '',
+      nextDisplay: '1000',
+    });
+    expect(observed[1]).toEqual({
+      shapeId: shape.getId(),
+      prevDisplay: '1000',
+      nextDisplay: '$1,000.00',
+    });
+
+    disp.dispose();
     univer.dispose();
   });
 });

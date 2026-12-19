@@ -32,6 +32,7 @@ import {
   UpdateSlideElementsCommand,
 } from '@yudaocode/univer-slides';
 import { FSlideDeck, type FSlidePage } from './f-slide-deck';
+import type { IFormulaShapeResult } from './f-event';
 
 export interface ISlideCommandTargetInfo {
   unitId: string;
@@ -205,6 +206,7 @@ function wrapPptxBytesAsFileOrBlob(bytes: Uint8Array, name = 'presentation.pptx'
 export class FUniverSlidesMixin extends FUniver implements IFUniverSlidesMixin {
   override _initialize(injector: Injector): void {
     const commandService = injector.get(ICommandService);
+    const prevFormulaResults = new Map<string, IFormulaShapeResult>();
     this.disposeWithMe(
       commandService.onCommandExecuted((commandInfo) => {
         const params = (commandInfo.params ?? {}) as Record<string, unknown>;
@@ -313,9 +315,36 @@ export class FUniverSlidesMixin extends FUniver implements IFUniverSlidesMixin {
                     : String(fb.lastValue.formatted ?? '').startsWith('#')
                       ? FormulaShapeResultStatus.ERROR
                       : FormulaShapeResultStatus.SUCCESS;
+                const displayText = String(
+                  fb.lastValue?.formatted ?? fb.lastValue?.value ?? ''
+                );
+                const nextResult: IFormulaShapeResult = {
+                  status,
+                  value: fb.lastValue?.value ?? null,
+                  displayText,
+                  formatted: fb.lastValue?.formatted,
+                };
+                const cacheKey = `${deck.getId()}:${slide.getId()}:${upd.id}`;
+                const previousResult: IFormulaShapeResult = prevFormulaResults.get(cacheKey) ?? {
+                  status: FormulaShapeResultStatus.EMPTY,
+                  value: null,
+                  displayText: '',
+                };
+                prevFormulaResults.set(cacheKey, nextResult);
+                const liveShape = slide.getShape(upd.id);
                 this.fireEvent(this.Event.FormulaShapeResultChanged, {
+                  shape: liveShape,
+                  shapeRef: {
+                    unitId: deck.getId(),
+                    subUnitId: slide.getId(),
+                    shapeId: upd.id,
+                    elementId: upd.id,
+                  },
+                  result: nextResult,
+                  previousResult,
                   unitId: deck.getId(),
                   subUnitId: slide.getId(),
+                  pageId: slide.getId(),
                   elementId: upd.id,
                   formula: fb.formula,
                   status,

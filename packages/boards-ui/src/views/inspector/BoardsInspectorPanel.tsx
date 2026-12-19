@@ -22,14 +22,22 @@ import {
   type BoardStickyColor,
   BoardSwimlaneOrientation,
   type BoardUnitModel,
+  buildPenSvgPath,
+  convertBrushModelToPenModel,
+  cycleInkPenAnchorPointType,
   DeleteBoardElementsCommand,
+  deleteInkPenAnchor,
+  getInkModelBounds,
   GroupBoardElementsInFrameCommand,
   type IBoardContainerElement,
   type IBoardElement,
   type IBoardEntityField,
   type IBoardFrameElement,
+  type IBoardInkElement,
   IBoardSelectionService,
   type IBoardSwimlaneLane,
+  type IInkBrushModel,
+  type IInkPenModel,
   LayoutBoardMindmapCommand,
   ShapeFillEnum,
   ShapeLineTypeEnum,
@@ -118,6 +126,14 @@ export const BoardsInspectorPanel: React.FC = () => {
   const selectedIds = useObservable(
     selectionService.selectedIds$,
     selectionService.getSelectedIds()
+  );
+  const inkAnchorEditId = useObservable(
+    selectionService.inkAnchorEditElementId$,
+    selectionService.getInkAnchorEditElementId()
+  );
+  const inkActiveAnchorIndex = useObservable(
+    selectionService.inkActiveAnchorIndex$,
+    selectionService.getInkActiveAnchorIndex()
   );
 
   const currentSnap = snapshot ?? unit?.getSnapshot() ?? null;
@@ -1050,6 +1066,217 @@ export const BoardsInspectorPanel: React.FC = () => {
           </label>
         </div>
       )}
+
+      {/* Vector Ink Pen & Cubic Bezier Anchor Editor Inspector */}
+      {primary?.type === 'ink' && (() => {
+        const inkEl = primary as IBoardInkElement;
+        const isAnchorEditing = inkAnchorEditId === inkEl.id;
+        const penModel = inkEl.penModel;
+        const anchorCount = penModel?.anchors.length ?? 0;
+        const safeAnchorIdx =
+          anchorCount > 0
+            ? Math.max(0, Math.min(anchorCount - 1, inkActiveAnchorIndex ?? 0))
+            : 0;
+        const activeAnchor = penModel?.anchors[safeAnchorIdx] ?? null;
+
+        const buildPatchFromPen = (nextPen: IInkPenModel): Partial<IBoardInkElement> => {
+          const bounds = getInkModelBounds(nextPen);
+          const pathData = buildPenSvgPath(nextPen, { x: 0, y: 0 });
+          const nextW = Math.max(4, Math.round(bounds.width));
+          const nextH = Math.max(4, Math.round(bounds.height));
+          return {
+            penModel: nextPen,
+            pathData,
+            closed: nextPen.closed,
+            points: nextPen.anchors.map((a) => ({
+              x: Number(a.x.toFixed(2)),
+              y: Number(a.y.toFixed(2)),
+            })),
+            x: Math.round(bounds.left),
+            y: Math.round(bounds.top),
+            width: nextW,
+            height: nextH,
+            transform: {
+              left: bounds.left,
+              top: bounds.top,
+              width: nextW,
+              height: nextH,
+              rotation: 0,
+            },
+          };
+        };
+
+        const convertCurrentInkToPen = (): IInkPenModel => {
+          const brush: IInkBrushModel = {
+            kind: inkEl.tool === 'highlighter' ? 'highlighter' : 'brush',
+            points: inkEl.points.map((pt, idx) => ({
+              x: pt.x,
+              y: pt.y,
+              pressure: pt.pressure,
+              t: idx,
+            })),
+            color: inkEl.stroke,
+            width: inkEl.strokeWidth,
+            opacity: inkEl.opacity,
+            closed: inkEl.closed,
+          };
+          const converted = convertBrushModelToPenModel(brush);
+          patchElement(inkEl.id, {
+            brushModel: inkEl.brushModel ?? brush,
+            ...buildPatchFromPen(converted),
+          });
+          return converted;
+        };
+
+        return (
+          <div className="yudao-boards-inspector-group" data-testid="boards-ink-inspector">
+            <div className="yudao-boards-inspector-heading">矢量画笔与贝塞尔路径编辑</div>
+
+            <label className="yudao-boards-field-row">
+              <span>笔触颜色</span>
+              <input
+                type="color"
+                data-testid="board-ink-stroke-color"
+                value={inkEl.stroke.startsWith('#') ? inkEl.stroke : '#2563EB'}
+                onChange={(e) => patchElement(inkEl.id, { stroke: e.target.value })}
+              />
+            </label>
+
+            <label className="yudao-boards-field-row">
+              <span>笔触线宽</span>
+              <input
+                type="number"
+                data-testid="board-ink-stroke-width"
+                min={1}
+                max={48}
+                value={inkEl.strokeWidth}
+                onChange={(e) =>
+                  patchElement(inkEl.id, {
+                    strokeWidth: Math.max(1, Math.min(48, Number(e.target.value) || 2)),
+                  })
+                }
+              />
+            </label>
+
+            <label className="yudao-boards-checkbox-label">
+              <input
+                type="checkbox"
+                data-testid="board-ink-closed-toggle"
+                checked={Boolean(penModel ? penModel.closed : inkEl.closed)}
+                onChange={(e) => {
+                  const nextClosed = e.target.checked;
+                  if (penModel) {
+                    patchElement(
+                      inkEl.id,
+                      buildPatchFromPen({ ...penModel, closed: nextClosed })
+                    );
+                  } else {
+                    patchElement(inkEl.id, { closed: nextClosed });
+                  }
+                }}
+              />
+              <span>闭合路径 (Closed Path)</span>
+            </label>
+
+            <div className="yudao-boards-inline-actions" style={{ flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="yudao-boards-mini-btn"
+                data-testid="board-ink-convert-to-pen"
+                title="Convert to Pen Path"
+                onClick={() => {
+                  convertCurrentInkToPen();
+                  selectionService.setInkAnchorEditElementId(inkEl.id);
+                  selectionService.setInkActiveAnchorIndex(0);
+                }}
+              >
+                转为贝塞尔钢笔路径 (Convert to Pen Path)
+              </button>
+
+              <button
+                type="button"
+                className={`yudao-boards-mini-btn ${isAnchorEditing ? 'is-primary' : ''}`}
+                data-testid="board-ink-toggle-anchor-edit"
+                aria-pressed={isAnchorEditing}
+                title="Edit Anchors"
+                onClick={() => {
+                  if (isAnchorEditing) {
+                    selectionService.setInkAnchorEditElementId(null);
+                  } else {
+                    if (!penModel || penModel.anchors.length === 0) {
+                      convertCurrentInkToPen();
+                    }
+                    selectionService.setInkAnchorEditElementId(inkEl.id);
+                    selectionService.setInkActiveAnchorIndex(0);
+                  }
+                }}
+              >
+                {isAnchorEditing ? '退出编辑锚点 (Exit Edit Anchors)' : '编辑锚点 (Edit Anchors)'}
+              </button>
+            </div>
+
+            {penModel && anchorCount > 0 && (
+              <div data-testid="board-ink-anchor-controls">
+                <label className="yudao-boards-field-row" style={{ marginTop: 8 }}>
+                  <span>当前锚点 ({anchorCount})</span>
+                  <select
+                    data-testid="board-ink-active-anchor-select"
+                    value={safeAnchorIdx}
+                    onChange={(e) =>
+                      selectionService.setInkActiveAnchorIndex(Number(e.target.value) || 0)
+                    }
+                  >
+                    {penModel.anchors.map((a, idx) => (
+                      <option key={a.id} value={idx}>
+                        #{idx + 1} ({a.pointType})
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                {activeAnchor && (
+                  <div className="yudao-boards-hint-box" data-testid="board-ink-active-anchor-info">
+                    锚点 #{safeAnchorIdx + 1} 类型：{activeAnchor.pointType}（双击画布路径线段可精确插入新锚点）
+                  </div>
+                )}
+
+                <div className="yudao-boards-inline-actions" style={{ marginTop: 6 }}>
+                  <button
+                    type="button"
+                    className="yudao-boards-mini-btn"
+                    data-testid="board-ink-cycle-anchor-type"
+                    title="Cycle Anchor Point Type"
+                    onClick={() => {
+                      const cycled = cycleInkPenAnchorPointType(penModel, safeAnchorIdx);
+                      patchElement(inkEl.id, buildPatchFromPen(cycled));
+                    }}
+                  >
+                    切换锚点类型 ({activeAnchor?.pointType ?? 'corner'})
+                  </button>
+
+                  <button
+                    type="button"
+                    className="yudao-boards-mini-btn is-danger"
+                    data-testid="board-ink-delete-anchor"
+                    title="Delete Active Anchor"
+                    disabled={anchorCount <= 2}
+                    onClick={() => {
+                      if (anchorCount <= 2) return;
+                      const deleted = deleteInkPenAnchor(penModel, safeAnchorIdx);
+                      patchElement(inkEl.id, buildPatchFromPen(deleted));
+                      selectionService.setInkActiveAnchorIndex(
+                        Math.max(0, Math.min(deleted.anchors.length - 1, safeAnchorIdx))
+                      );
+                    }}
+                  >
+                    <BoardTrashIcon /> 删除锚点
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {/* Extended 16 Chart Types Inspector */}
       {primary?.type === 'chart' && (

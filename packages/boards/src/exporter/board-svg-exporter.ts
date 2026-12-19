@@ -27,6 +27,7 @@ import {
   isElementConcealedByFrame,
   resolveStickyPalette,
 } from '../types/board-data';
+import { buildPenSvgPath, getInkModelBounds } from '../utils/ink-bezier-engine';
 
 export interface IExportBoardSvgOptions {
   frameId?: string;
@@ -96,12 +97,20 @@ export function computeBoardBounds(
       minY = Math.min(minY, routed.bounds.y);
       maxX = Math.max(maxX, routed.bounds.x + routed.bounds.width);
       maxY = Math.max(maxY, routed.bounds.y + routed.bounds.height);
-    } else if (el.type === 'ink' && el.points.length > 0) {
-      for (const p of el.points) {
-        minX = Math.min(minX, p.x - el.strokeWidth);
-        minY = Math.min(minY, p.y - el.strokeWidth);
-        maxX = Math.max(maxX, p.x + el.strokeWidth);
-        maxY = Math.max(maxY, p.y + el.strokeWidth);
+    } else if (el.type === 'ink' && (el.penModel || el.points.length > 0)) {
+      if (el.penModel && el.penModel.anchors.length > 0) {
+        const b = getInkModelBounds(el.penModel);
+        minX = Math.min(minX, b.left - el.strokeWidth);
+        minY = Math.min(minY, b.top - el.strokeWidth);
+        maxX = Math.max(maxX, b.left + b.width + el.strokeWidth);
+        maxY = Math.max(maxY, b.top + b.height + el.strokeWidth);
+      } else {
+        for (const p of el.points) {
+          minX = Math.min(minX, p.x - el.strokeWidth);
+          minY = Math.min(minY, p.y - el.strokeWidth);
+          maxX = Math.max(maxX, p.x + el.strokeWidth);
+          maxY = Math.max(maxY, p.y + el.strokeWidth);
+        }
       }
     } else {
       minX = Math.min(minX, el.x);
@@ -1040,6 +1049,14 @@ function renderConnectorSvg(
 }
 
 function renderInkSvg(el: IBoardInkElement): string {
+  const bezierPath =
+    el.pathData ||
+    (el.penModel && el.penModel.anchors.length > 0
+      ? buildPenSvgPath(el.penModel, { x: 0, y: 0 })
+      : '');
+  if (bezierPath) {
+    return `<path data-element-id="${escapeXml(el.id)}" d="${escapeXml(bezierPath)}" fill="none" stroke="${escapeXml(el.stroke)}" stroke-width="${n(el.strokeWidth)}" stroke-linecap="round" stroke-linejoin="round" opacity="${n(el.opacity)}"/>`;
+  }
   if (el.points.length === 0) return '';
   const d =
     el.points.length === 1
