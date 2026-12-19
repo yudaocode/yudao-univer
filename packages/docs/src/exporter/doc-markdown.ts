@@ -963,6 +963,16 @@ function serializeSpanToMarkdownInline(
       r.startIndex >= start &&
       r.endIndex < endExclusive
   );
+  const inlineLatexRanges = (body.customRanges ?? []).filter((r) => {
+    const props = r.properties as Record<string, any> | undefined;
+    return (
+      props?.inlineRichTextLatex === true &&
+      typeof props.latex === 'string' &&
+      r.startIndex >= start &&
+      r.endIndex < endExclusive &&
+      stream[r.startIndex] !== DataStreamTreeTokenType.CUSTOM_BLOCK
+    );
+  });
   const blocks = body.customBlocks ?? [];
   const drawings = (snapshot.drawings ?? {}) as Record<string, any>;
 
@@ -1027,6 +1037,17 @@ function serializeSpanToMarkdownInline(
       continue;
     }
 
+    // 2.5. Inline RichTextBuilder LaTeX custom range -> `$...$`
+    const inlineLatexRange = inlineLatexRanges.find((r) => r.startIndex === cursor);
+    if (inlineLatexRange) {
+      const ltxExpr = String((inlineLatexRange.properties as any)?.latex || '').trim();
+      if (ltxExpr) {
+        out += `$${ltxExpr}$`;
+      }
+      cursor = inlineLatexRange.endIndex + 1;
+      continue;
+    }
+
     // 3. Inline custom block (`\b`) -> LaTeX `$...$` / `$$...$$` or Image `![alt](src)`
     if (stream[cursor] === DataStreamTreeTokenType.CUSTOM_BLOCK) {
       const blk = blocks.find((b) => b.startIndex === cursor);
@@ -1056,7 +1077,8 @@ function serializeSpanToMarkdownInline(
     const nextSpecial = Math.min(
       endExclusive,
       ...linkRanges.filter((r) => r.startIndex > cursor).map((r) => r.startIndex),
-      ...noteRanges.filter((r) => r.startIndex > cursor).map((r) => r.startIndex)
+      ...noteRanges.filter((r) => r.startIndex > cursor).map((r) => r.startIndex),
+      ...inlineLatexRanges.filter((r) => r.startIndex > cursor).map((r) => r.startIndex)
     );
     const ts = findStyle(cursor);
     let runEnd = cursor + 1;

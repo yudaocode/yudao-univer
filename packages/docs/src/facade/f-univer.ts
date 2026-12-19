@@ -5,6 +5,8 @@ import {
   ICommandService,
   type ICreateUnitOptions,
   type IDocumentData,
+  type Injector,
+  IUniverInstanceService,
   Tools,
   UniverInstanceType,
 } from '@univerjs/core';
@@ -15,6 +17,8 @@ import {
   type DocExportFormat,
   type DocIoTarget,
   ensureDocsExtCoreBootstrapped,
+  EvaluateDocTableFormulasCommand,
+  FillDocDatasetCommand,
   type IDocAiCopilotAdapter,
   IDocAiCopilotService,
   type IDocAiRiskFinding,
@@ -24,9 +28,14 @@ import {
   IDocSdtService,
   type IDocTemplateMetadata,
   type IDocTrackRevision,
+  listLiveDocShapes,
+  RecalculateAllDocLiveFormulasCommand,
+  RecalculateDocInlineFormulasCommand,
   ReplaceDocUnitSnapshotCommand,
+  UpdateDocSdtValueCommand,
 } from '@yudaocode/univer-docs';
-import { ExchangeDocType } from './f-doc-enums';
+import { FShape } from './f-doc-blocks';
+import { ExchangeDocType, registerDocsFacadeInstanceForEvents } from './f-doc-enums';
 import { FEnterpriseDoc } from './f-doc-ext';
 
 export interface IExchangeDocImportOption {
@@ -208,7 +217,56 @@ export interface IFUniverDocsExtMixin {
   asEnterpriseDoc(docOrUnitId?: { getId(): string } | FEnterpriseDoc | string): FEnterpriseDoc | null;
 }
 
+const DOCS_FORMULA_SHAPE_WATCHERS = new WeakSet<Injector>();
+const FORMULA_TRIGGER_COMMAND_IDS = new Set<string>([
+  FillDocDatasetCommand.id,
+  EvaluateDocTableFormulasCommand.id,
+  RecalculateAllDocLiveFormulasCommand.id,
+  RecalculateDocInlineFormulasCommand.id,
+  UpdateDocSdtValueCommand.id,
+]);
+
 export class FUniverDocsExtMixin extends FUniver implements IFUniverDocsExtMixin {
+  override _initialize(injector: Injector): void {
+    registerDocsFacadeInstanceForEvents(injector, this);
+    if (!DOCS_FORMULA_SHAPE_WATCHERS.has(injector)) {
+      DOCS_FORMULA_SHAPE_WATCHERS.add(injector);
+      try {
+        if (injector.has(ICommandService) && injector.has(IUniverInstanceService)) {
+          const cmdSvc = injector.get(ICommandService);
+          const instSvc = injector.get(IUniverInstanceService);
+          let reentrant = false;
+          const disp = cmdSvc.onCommandExecuted((cmdInfo) => {
+            if (reentrant || !FORMULA_TRIGGER_COMMAND_IDS.has(cmdInfo.id)) return;
+            reentrant = true;
+            try {
+              const targetUnitId = (cmdInfo.params as { unitId?: string } | undefined)?.unitId;
+              const docs: DocumentDataModel[] = targetUnitId
+                ? ([instSvc.getUnit<DocumentDataModel>(targetUnitId, UniverInstanceType.UNIVER_DOC)].filter(
+                    Boolean
+                  ) as DocumentDataModel[])
+                : instSvc.getAllUnitsForType<DocumentDataModel>(UniverInstanceType.UNIVER_DOC);
+              for (const docModel of docs) {
+                const shapes = listLiveDocShapes(docModel.getSnapshot());
+                for (const s of shapes) {
+                  const fShape = new FShape(s.id, docModel, cmdSvc, injector);
+                  if (fShape.isFormulaShape()) {
+                    fShape._recalculateFormulaIfBound();
+                  }
+                }
+              }
+            } finally {
+              reentrant = false;
+            }
+          });
+          this.disposeWithMe(disp);
+        }
+      } catch {
+        // Ignore in minimal headless test environments
+      }
+    }
+  }
+
   private _ensureCore(): void {
     ensureDocsExtCoreBootstrapped(this._injector);
   }

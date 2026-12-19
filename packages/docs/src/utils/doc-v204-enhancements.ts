@@ -851,12 +851,26 @@ export function listLiveLatexFormulas(snapshot: Partial<IDocumentData> | null | 
   for (const r of body?.customRanges ?? []) {
     const props = r.properties as Record<string, any> | undefined;
     if (props?.yudaoBlockKind === 'latexFormula' && props.blockId && props.spec) {
-      if (liveBlockIds.has(props.blockId)) {
+      if (liveBlockIds.has(props.blockId) || props.inlineRichTextLatex === true) {
         fromRanges.set(props.blockId, {
           order: r.startIndex,
           spec: Tools.deepClone(props.spec) as IDocLatexFormulaSpec,
         });
       }
+    } else if (
+      props?.inlineRichTextLatex === true &&
+      typeof props.latex === 'string' &&
+      props.latex.trim().length > 0
+    ) {
+      const id = String(props.blockId || r.rangeId);
+      fromRanges.set(id, {
+        order: r.startIndex,
+        spec: {
+          id,
+          latex: props.latex,
+          displayMode: Boolean(props.displayMode),
+        },
+      });
     }
   }
 

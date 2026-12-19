@@ -35,6 +35,7 @@ import {
   type DocEmbeddedChartType,
   type DocEmbeddedShapeKind,
   evaluateLiveDocFormula,
+  formatExcelTextPattern,
   getColumnGroupConfigFromSnapshot,
   getDocTableCellProperties,
   type IDocCalloutBlock,
@@ -94,10 +95,16 @@ import {
   DocsTableRowInsertPosition,
   DocsTableSelectionKind,
   DocsTableSortDirection,
+  buildDocFormulaShapeResult,
+  fireDocsProEvent,
+  FormulaShapeResultStatus,
+  type IFormulaShapeResult,
+  type IShapeRef,
   ShapeArrowSizeEnum,
   ShapeArrowTypeEnum,
   ShapeTypeEnum,
 } from './f-doc-enums';
+import { mergeLiveUniverSheetsIntoExternalContext } from './f-doc-formula';
 import type {
   IDocConnectorArrowSpec,
   IDocConnectorData,
@@ -3617,11 +3624,25 @@ export class FDocumentChartBuilder {
 export interface IFacadeThreadCommentInfo {
   id: string;
   threadId: string;
+  unitId?: string;
+  subUnitId?: string;
   drawingId?: string;
   text: string;
+  body?: IDocumentBody;
   author?: string;
+  personId?: string;
+  dT?: string;
   createdAt?: string;
   resolved?: boolean;
+  attachments?: string[];
+  anchorKind?: string | null;
+  anchor?: {
+    kind: string;
+    elementId: string;
+    pageId?: string;
+  } | null;
+  relativeUserIds?: string[];
+  children?: IFacadeThreadCommentInfo[];
 }
 
 const ELEMENT_COMMENTS_RESOURCE = 'DOCS_ELEMENT_COMMENTS_PLUGIN';
@@ -3875,7 +3896,10 @@ export interface IPersistedShapeExtra {
   formula?: {
     formula: string;
     externalReferences?: Array<Record<string, unknown>>;
+    numberFormat?: string | null;
   };
+  formulaNumberFormat?: string | null;
+  formulaResult?: IFormulaShapeResult;
   customGeometry?: Record<string, unknown> | null;
   isConnector?: boolean;
   adjustValues?: Record<string, number>;
@@ -4684,13 +4708,175 @@ export class FShape {
     return this._getExtra().customGeometry ?? null;
   }
 
-  setFormula(spec: { formula: string; externalReferences?: Array<Record<string, unknown>> }): this {
+  isFormulaShape(): boolean {
+    const f = this._getExtra().formula;
+    return Boolean(f && typeof f.formula === 'string' && f.formula.trim().length > 0);
+  }
+
+  getShapeRef(): IShapeRef {
+    const unitId = this._docModel.getUnitId();
+    return {
+      unitId,
+      subUnitId: unitId,
+      shapeId: this._id,
+      hostType: 'doc',
+    };
+  }
+
+  getFormulaResult(): IFormulaShapeResult {
+    const extra = this._getExtra();
+    if (extra.formulaResult) {
+      return Tools.deepClone(extra.formulaResult);
+    }
+    if (!extra.formula?.formula) {
+      return {
+        status: FormulaShapeResultStatus.EMPTY,
+        value: null,
+        displayText: '',
+      };
+    }
+    return this._computeFormulaShapeResult(
+      extra.formula.formula,
+      extra.formulaNumberFormat ?? extra.formula.numberFormat ?? null
+    );
+  }
+
+  private _computeFormulaShapeResult(
+    cleanExpr: string,
+    numberFormat: string | null | undefined
+  ): IFormulaShapeResult {
+    const extCtx = this._injector
+      ? mergeLiveUniverSheetsIntoExternalContext(this._injector)
+      : undefined;
+    const evaluated = evaluateLiveDocFormula(this._docModel.getSnapshot(), cleanExpr, extCtx);
+    const rawStr = String(evaluated.evaluatedString ?? '');
+    const isErr = /^#(?:DIV\/0!|VALUE!|REF!|NAME\?|NUM!|N\/A|NULL!|ERROR!|CALC!)/i.test(
+      rawStr.trim()
+    );
+    const displayText =
+      !isErr && numberFormat && String(numberFormat).trim().length > 0
+        ? formatExcelTextPattern(evaluated.rawValue ?? rawStr, String(numberFormat))
+        : rawStr;
+    return buildDocFormulaShapeResult(displayText, evaluated.rawValue, isErr);
+  }
+
+  private _emitFormulaResultChangeIfNeeded(
+    previousResult: IFormulaShapeResult,
+    nextResult: IFormulaShapeResult,
+    formulaText: string
+  ): void {
+    if (
+      previousResult.status === nextResult.status &&
+      previousResult.displayText === nextResult.displayText &&
+      previousResult.value === nextResult.value
+    ) {
+      return;
+    }
+    const shapeRef = this.getShapeRef();
+    fireDocsProEvent(this._injector, 'FormulaShapeResultChanged', {
+      shape: this,
+      shapeRef,
+      result: Tools.deepClone(nextResult),
+      previousResult: Tools.deepClone(previousResult),
+      unitId: shapeRef.unitId,
+      subUnitId: shapeRef.subUnitId,
+      shapeId: shapeRef.shapeId,
+      formula: formulaText,
+      displayText: nextResult.displayText,
+      previousDisplayText: previousResult.displayText,
+    });
+  }
+
+  setFormula(spec: {
+    formula: string;
+    externalReferences?: Array<Record<string, unknown>>;
+    numberFormat?: string | null;
+  }): this {
     if (this._isReadOnlyLocked()) return this;
-    const cleanExpr = spec.formula.trim().startsWith('=') ? spec.formula.trim() : `=${spec.formula.trim()}`;
-    const evaluated = evaluateLiveDocFormula(this._docModel.getSnapshot(), cleanExpr);
-    this._patchExtra({ formula: { ...Tools.deepClone(spec), formula: cleanExpr } });
-    this._patchShape({ text: evaluated.evaluatedString ?? '' });
+    const previousResult = this.getFormulaResult();
+    const rawTrimmed = String(spec?.formula ?? '').trim();
+    if (!rawTrimmed) {
+      return this.clearFormula();
+    }
+    const cleanExpr = rawTrimmed.startsWith('=') ? rawTrimmed : `=${rawTrimmed}`;
+    const extra = this._getExtra();
+    const effectiveFormat =
+      spec.numberFormat !== undefined
+        ? spec.numberFormat
+        : (extra.formulaNumberFormat ?? extra.formula?.numberFormat ?? null);
+    const nextResult = this._computeFormulaShapeResult(cleanExpr, effectiveFormat);
+    this._patchExtra({
+      formula: {
+        ...Tools.deepClone(spec),
+        formula: cleanExpr,
+        ...(effectiveFormat !== undefined ? { numberFormat: effectiveFormat } : {}),
+      },
+      formulaNumberFormat: effectiveFormat,
+      formulaResult: Tools.deepClone(nextResult),
+    });
+    this._patchShape({ text: nextResult.displayText });
+    this._emitFormulaResultChangeIfNeeded(previousResult, nextResult, cleanExpr);
     return this;
+  }
+
+  setFormulaNumberFormat(numberFormat: string | null): this {
+    if (this._isReadOnlyLocked()) return this;
+    const extra = this._getExtra();
+    const previousResult = this.getFormulaResult();
+    const fmt = numberFormat && numberFormat.trim().length > 0 ? numberFormat.trim() : null;
+    if (!extra.formula?.formula) {
+      this._patchExtra({ formulaNumberFormat: fmt });
+      return this;
+    }
+    const nextResult = this._computeFormulaShapeResult(extra.formula.formula, fmt);
+    this._patchExtra({
+      formula: { ...extra.formula, numberFormat: fmt },
+      formulaNumberFormat: fmt,
+      formulaResult: Tools.deepClone(nextResult),
+    });
+    this._patchShape({ text: nextResult.displayText });
+    this._emitFormulaResultChangeIfNeeded(previousResult, nextResult, extra.formula.formula);
+    return this;
+  }
+
+  getFormulaNumberFormat(): string | null {
+    const extra = this._getExtra();
+    return extra.formulaNumberFormat ?? extra.formula?.numberFormat ?? null;
+  }
+
+  clearFormula(): this {
+    if (this._isReadOnlyLocked()) return this;
+    const previousResult = this.getFormulaResult();
+    const emptyResult: IFormulaShapeResult = {
+      status: FormulaShapeResultStatus.EMPTY,
+      value: null,
+      displayText: '',
+    };
+    this._patchExtra({
+      formula: undefined,
+      formulaResult: emptyResult,
+    });
+    this._patchShape({ text: '' });
+    this._emitFormulaResultChangeIfNeeded(previousResult, emptyResult, '');
+    return this;
+  }
+
+  /** @internal */
+  _recalculateFormulaIfBound(): void {
+    const extra = this._getExtra();
+    if (!extra.formula?.formula) return;
+    const previousResult = this.getFormulaResult();
+    const fmt = extra.formulaNumberFormat ?? extra.formula.numberFormat ?? null;
+    const nextResult = this._computeFormulaShapeResult(extra.formula.formula, fmt);
+    if (
+      previousResult.status !== nextResult.status ||
+      previousResult.displayText !== nextResult.displayText ||
+      previousResult.value !== nextResult.value
+    ) {
+      this._patchExtra({ formulaResult: Tools.deepClone(nextResult) });
+      this._patchShape({ text: nextResult.displayText });
+      this._emitFormulaResultChangeIfNeeded(previousResult, nextResult, extra.formula.formula);
+    }
   }
 
   getFormula(): { formula: string; externalReferences?: Array<Record<string, unknown>> } | null {

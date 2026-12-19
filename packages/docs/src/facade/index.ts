@@ -2,6 +2,7 @@ import '@univerjs/docs/facade';
 import './f-doc-enums';
 import './f-document-pro-mixin';
 import './f-univer';
+import './f-doc-image-and-latex';
 
 export {
   ChartAggregationTarget,
@@ -61,8 +62,14 @@ export {
   FDocsProEnumMixin,
   FDocsProEventNameMixin,
   FormulaShapeResultStatus,
+  FShapeFormulaEventNameMixin,
   type IFDocsProEnumMixin,
   type IFDocsProEventNameMixin,
+  type IFShapeFormulaEventNameMixin,
+  type IFormulaShapeResult,
+  type IFormulaShapeResultChangedEventParams,
+  type IShapeFormulaEventParamConfig,
+  type IShapeRef,
   ListGlyphType,
   PresetListType,
   ShapeArrowSizeEnum,
@@ -197,3 +204,15 @@ export {
   type ISnapshotBlockJson,
   type ISnapshotBlockJsonResponse,
 } from './f-univer';
+export {
+  FDocDrawing,
+  FDocumentImage,
+  FDocumentImageThreadCommentMixin,
+  type IFDocumentImageFacadeMixin,
+  type IFDocumentImageThreadCommentMixin,
+  type IFDocumentInsertImageOptions,
+  type IFloatingElementCommentCreateOptions,
+  type IRichTextLatexMixin,
+  type IRichTextLatexOptions,
+  type ThreadCommentContent,
+} from './f-doc-image-and-latex';

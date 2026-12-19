@@ -1,10 +1,12 @@
 import {
   DashStyleType as CoreDashStyleType,
+  type Injector,
   ListGlyphType,
   PositionedObjectLayoutType,
   PresetListType,
 } from '@univerjs/core';
-import { FEnum, FEventName } from '@univerjs/core/facade';
+import { FEnum, FEventName, type FUniver, type IEventBase } from '@univerjs/core/facade';
+import type { FShape } from './f-doc-blocks';
 
 export enum DocsChartInsertAnchorKind {
   Selection = 'selection',
@@ -1223,7 +1225,46 @@ if (enumSingleton) {
   }
 }
 
-export interface IFDocsProEventNameMixin {
+export interface IShapeRef {
+  unitId: string;
+  subUnitId: string;
+  shapeId: string;
+  hostType?: string;
+}
+
+export interface IFormulaShapeResult {
+  status: FormulaShapeResultStatus;
+  value: unknown;
+  displayText: string;
+}
+
+/** Event payload emitted after a Formula Shape result actually changes. */
+export interface IFormulaShapeResultChangedEventParams extends IEventBase {
+  /** Live host-neutral Shape facade. */
+  shape: FShape;
+  /** Stable host and Shape identity. */
+  shapeRef: IShapeRef;
+  /** Newly applied result. */
+  result: IFormulaShapeResult;
+  /** Result visible before this change. */
+  previousResult: IFormulaShapeResult;
+  unitId?: string;
+  subUnitId?: string;
+  shapeId?: string;
+  formula?: string;
+  displayText?: string;
+  previousDisplayText?: string;
+}
+
+export interface IFShapeFormulaEventNameMixin {
+  readonly FormulaShapeResultChanged: 'FormulaShapeResultChanged';
+}
+
+export interface IShapeFormulaEventParamConfig {
+  FormulaShapeResultChanged: IFormulaShapeResultChangedEventParams;
+}
+
+export interface IFDocsProEventNameMixin extends IFShapeFormulaEventNameMixin {
   readonly FormulaShapeResultChanged: 'FormulaShapeResultChanged';
 }
 
@@ -1232,6 +1273,9 @@ export class FDocsProEventNameMixin extends FEventName implements IFDocsProEvent
     return 'FormulaShapeResultChanged' as const;
   }
 }
+
+export const FShapeFormulaEventNameMixin = FDocsProEventNameMixin;
+export type FShapeFormulaEventNameMixin = FDocsProEventNameMixin;
 
 for (const name of Object.getOwnPropertyNames(FDocsProEventNameMixin.prototype)) {
   if (name === 'constructor') continue;
@@ -1255,9 +1299,81 @@ if (eventNameSingleton) {
   }
 }
 
+const DOCS_FUNIVER_EVENT_TARGETS = new WeakMap<Injector, Set<FUniver>>();
+
+export function registerDocsFacadeInstanceForEvents(injector: Injector, api: FUniver): void {
+  let set = DOCS_FUNIVER_EVENT_TARGETS.get(injector);
+  if (!set) {
+    set = new Set<FUniver>();
+    DOCS_FUNIVER_EVENT_TARGETS.set(injector, set);
+  }
+  set.add(api);
+  api.disposeWithMe({
+    dispose: () => {
+      set?.delete(api);
+    },
+  });
+}
+
+export function fireDocsProEvent<K extends keyof IShapeFormulaEventParamConfig>(
+  injector: Injector | undefined,
+  eventName: K,
+  params: IShapeFormulaEventParamConfig[K]
+): boolean {
+  if (!injector) return Boolean(params.cancel);
+  const targets = DOCS_FUNIVER_EVENT_TARGETS.get(injector);
+  if (!targets || targets.size === 0) return Boolean(params.cancel);
+  for (const api of targets) {
+    api.fireEvent(eventName as any, params as any);
+  }
+  return Boolean(params.cancel);
+}
+
+export function buildDocFormulaShapeResult(
+  displayText: string | undefined | null,
+  rawValue?: unknown,
+  hasError?: boolean
+): IFormulaShapeResult {
+  const text = String(displayText ?? '');
+  if (!text && (rawValue === undefined || rawValue === null || rawValue === '')) {
+    return {
+      status: FormulaShapeResultStatus.EMPTY,
+      value: null,
+      displayText: '',
+    };
+  }
+  if (
+    hasError ||
+    /^#(?:DIV\/0!|VALUE!|REF!|NAME\?|NUM!|N\/A|NULL!|ERROR!|CALC!)/i.test(text.trim())
+  ) {
+    return {
+      status: FormulaShapeResultStatus.ERROR,
+      value: rawValue !== undefined ? rawValue : text,
+      displayText: text,
+    };
+  }
+  if (rawValue !== undefined) {
+    return {
+      status: FormulaShapeResultStatus.SUCCESS,
+      value: rawValue,
+      displayText: text,
+    };
+  }
+  const trimmed = text.trim();
+  const parsedNum = Number(trimmed);
+  const resolvedValue = trimmed !== '' && !Number.isNaN(parsedNum) ? parsedNum : text;
+  return {
+    status: FormulaShapeResultStatus.SUCCESS,
+    value: resolvedValue,
+    displayText: text,
+  };
+}
+
 declare module '@univerjs/core/facade' {
   // eslint-disable-next-line ts/naming-convention
   interface FEnum extends IFDocsProEnumMixin {}
   // eslint-disable-next-line ts/naming-convention
   interface FEventName extends IFDocsProEventNameMixin {}
+  // eslint-disable-next-line ts/naming-convention
+  interface IEventParamConfig extends IShapeFormulaEventParamConfig {}
 }
